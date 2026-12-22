@@ -1,26 +1,12 @@
 import {
-  ACCOUNTS, FISCAL_START, PARTIES,
-  type Account, type JEntry, type JLine, type EntryType, type Item, type Warehouse,
+  ACCOUNTS, CLOSED_THROUGH, DEMO_TODAY, FISCAL_START, ITEMS, PARTIES,
+  type Account, type JEntry, type JLine, type EntryType,
 } from "./demo-data";
 import { AR_MONTHS, CURRENCIES, round2, type CurCode } from "./format";
-import { lowStockItems } from "./inventory";
 
 export const accMap = new Map<string, Account>(ACCOUNTS.map((a) => [a.code, a]));
-
-/** Replace the chart used by accounting validations and balance helpers. */
-export function registerAccounts(accounts: Account[]) {
-  accMap.clear();
-  for (const account of accounts) accMap.set(account.code, account);
-  leafAccounts = accounts.filter((account) => account.leaf);
-}
-
-export let leafAccounts = ACCOUNTS.filter((a) => a.leaf);
-export const partyMap = new Map(PARTIES.map((p) => [p.id, { ...p, active: p.active ?? true }]));
-/** Replace the party registry after local restore or a customer/supplier change. */
-export function registerParties(parties: import("./demo-data").Party[]) {
-  partyMap.clear();
-  for (const party of parties) partyMap.set(party.id, { ...party, active: party.active ?? true });
-}
+export const leafAccounts = ACCOUNTS.filter((a) => a.leaf);
+export const partyMap = new Map(PARTIES.map((p) => [p.id, p]));
 export const accName = (code: string) => accMap.get(code)?.name ?? code;
 export const partyName = (id?: string) => (id ? partyMap.get(id)?.name ?? id : "");
 
@@ -30,8 +16,7 @@ export const posted = (es: JEntry[]) => es.filter((e) => e.status === "posted");
 const inRange = (d: string, r?: Range) => !r || (d >= r.from && d <= r.to);
 
 export function lineBase(e: JEntry, l: JLine) {
-  const rate = e.baseRate ?? e.rate;
-  return { dr: round2(l.dr * rate), cr: round2(l.cr * rate) };
+  return { dr: round2(l.dr * e.rate), cr: round2(l.cr * e.rate) };
 }
 export function entryTotalBase(e: JEntry) {
   return e.lines.reduce((s, l) => s + lineBase(e, l).dr, 0);
@@ -99,19 +84,14 @@ export function partyBalances(es: JEntry[], kind: "customer" | "supplier"): Map<
 export type PeriodKey = "month" | "lastMonth" | "ytd";
 const pad = (n: number) => String(n).padStart(2, "0");
 const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
-const todayISO = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-};
 
-export function rangeFor(p: PeriodKey, fiscalStart = FISCAL_START): { cur: Range; prev: Range | null; label: string } {
-  const today = todayISO();
-  const [y, m, d] = today.split("-").map(Number);
-  if (p === "ytd") return { cur: { from: fiscalStart, to: today }, prev: null, label: "منذ بداية السنة المالية" };
+export function rangeFor(p: PeriodKey): { cur: Range; prev: Range | null; label: string } {
+  const [y, m, d] = DEMO_TODAY.split("-").map(Number);
+  if (p === "ytd") return { cur: { from: FISCAL_START, to: DEMO_TODAY }, prev: null, label: "منذ بداية السنة المالية" };
   if (p === "month") {
     const pm = m === 1 ? 12 : m - 1, py = m === 1 ? y - 1 : y;
     return {
-      cur: { from: `${y}-${pad(m)}-01`, to: today },
+      cur: { from: `${y}-${pad(m)}-01`, to: DEMO_TODAY },
       prev: { from: `${py}-${pad(pm)}-01`, to: `${py}-${pad(pm)}-${pad(Math.min(d, lastDay(py, pm)))}` },
       label: `${AR_MONTHS[m - 1]} ${y} (حتى ${d})`,
     };
@@ -152,7 +132,7 @@ export function pctChange(cur: number, prev: number | undefined): number | null 
 }
 
 export function dailySales(es: JEntry[], days = 14): { date: string; value: number }[] {
-  const end = Date.parse(`${todayISO()}T00:00:00Z`);
+  const end = Date.parse(`${DEMO_TODAY}T00:00:00Z`);
   const out: { date: string; value: number }[] = [];
   for (let i = days - 1; i >= 0; i--) {
     const date = new Date(end - i * 86_400_000).toISOString().slice(0, 10);
@@ -163,7 +143,7 @@ export function dailySales(es: JEntry[], days = 14): { date: string; value: numb
 }
 
 export function monthlySeries(es: JEntry[]) {
-  const [y, m] = todayISO().split("-").map(Number);
+  const [y, m] = DEMO_TODAY.split("-").map(Number);
   const out: { label: string; revenue: number; expenses: number; profit: number; range: Range }[] = [];
   for (let i = 1; i <= m; i++) {
     const range = { from: `${y}-${pad(i)}-01`, to: `${y}-${pad(i)}-${lastDay(y, i)}` };
@@ -177,18 +157,14 @@ export function monthlySeries(es: JEntry[]) {
 
 export interface EntryInput {
   date: string; desc: string; type: EntryType; cur: CurCode; rate: number;
-  lines: JLine[]; auto: boolean; reverses?: string; openingKey?: string;
-  document?: import("./demo-data").SourceDocument;
+  lines: JLine[]; auto: boolean; reverses?: string;
 }
 
 export function validateEntry(inp: EntryInput, mode: "post" | "draft"): string[] {
   const errs: string[] = [];
-  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(inp.date) &&
-    Number.isFinite(Date.parse(`${inp.date}T00:00:00Z`)) &&
-    new Date(`${inp.date}T00:00:00Z`).toISOString().slice(0, 10) === inp.date;
-  if (!validDate) errs.push("تاريخ القيد غير صالح. استخدم تاريخاً صحيحاً بصيغة سنة-شهر-يوم.");
+  if (!inp.date) errs.push("يرجى تحديد تاريخ القيد.");
   if (!inp.desc.trim()) errs.push("يرجى كتابة بيان القيد.");
-  if (!Number.isFinite(inp.rate) || inp.rate <= 0) errs.push("سعر الصرف غير صالح.");
+  if (!(inp.rate > 0)) errs.push("سعر الصرف غير صالح.");
   const lines = inp.lines.filter((l) => l.acc || l.dr || l.cr);
   if (lines.length < 2) errs.push("القيد يجب أن يحتوي على سطرين على الأقل.");
   lines.forEach((l, i) => {
@@ -197,37 +173,20 @@ export function validateEntry(inp: EntryInput, mode: "post" | "draft"): string[]
     if (!a) errs.push(`السطر ${n}: اختر حساباً.`);
     else {
       if (!a.leaf) errs.push(`السطر ${n}: الحساب «${a.name}» حساب رئيسي، اختر حساباً فرعياً.`);
-      if (a.cur && a.cur !== inp.cur)
-        errs.push(`السطر ${n}: الحساب «${a.name}» مخصص لعملة ${a.cur} ولا يقبل قيداً بعملة ${inp.cur}.`);
       if ((a.role === "ar" || a.role === "ap") && !l.party)
         errs.push(`السطر ${n}: يجب تحديد ${a.role === "ar" ? "العميل" : "المورد"} لهذا الحساب.`);
-      if (a.role !== "ar" && a.role !== "ap" && l.party)
-        errs.push(`السطر ${n}: لا يمكن ربط طرف بهذا الحساب.`);
-    }
-    if (!Number.isFinite(l.dr) || !Number.isFinite(l.cr)) {
-      errs.push(`السطر ${n}: المبلغ يجب أن يكون رقماً صالحاً ومحدوداً.`);
-      return;
     }
     if (l.dr > 0 && l.cr > 0) errs.push(`السطر ${n}: لا يجوز إدخال مدين ودائن في نفس السطر.`);
     if (l.dr < 0 || l.cr < 0) errs.push(`السطر ${n}: لا يجوز إدخال مبلغ سالب.`);
-    if (l.dr > Number.MAX_SAFE_INTEGER || l.cr > Number.MAX_SAFE_INTEGER)
-      errs.push(`السطر ${n}: المبلغ أكبر من الحد الآمن للأرقام.`);
     if (!(l.dr > 0) && !(l.cr > 0)) errs.push(`السطر ${n}: أدخل مبلغاً مديناً أو دائناً.`);
-    if (a?.role === "ar" && l.party && !(partyMap.get(l.party)?.kind === "customer" && partyMap.get(l.party)?.active !== false))
-      errs.push(`السطر ${n}: الطرف المحدد ليس عميلاً مسجلاً.`);
-    if (a?.role === "ap" && l.party && !(partyMap.get(l.party)?.kind === "supplier" && partyMap.get(l.party)?.active !== false))
-      errs.push(`السطر ${n}: الطرف المحدد ليس مورداً مسجلاً.`);
   });
   if (mode === "post") {
-    if (!["YER", "SAR", "USD"].includes(inp.cur))
-      errs.push("عملة القيد غير مدعومة.");
     const t = entryTotals(lines);
-    if (!Number.isFinite(t.dr) || !Number.isFinite(t.cr) || !Number.isFinite(t.diff))
-      errs.push("إجمالي القيد يتجاوز النطاق الرقمي المسموح.");
     if (t.dr <= 0) errs.push("إجمالي القيد يجب أن يكون أكبر من صفر.");
     if (Math.abs(t.diff) >= 0.005)
       errs.push(`القيد غير متوازن: المدين ${t.dr.toLocaleString("en-US")} والدائن ${t.cr.toLocaleString("en-US")} (الفرق ${Math.abs(t.diff).toLocaleString("en-US")}). لا يمكن ترحيل قيد غير متوازن.`);
-
+    if (inp.date && inp.date <= CLOSED_THROUGH)
+      errs.push(`الفترة المالية حتى ${CLOSED_THROUGH} مقفلة. استخدم قيد تسوية في فترة مفتوحة.`);
   }
   return errs;
 }
@@ -243,89 +202,6 @@ export function nextNo(es: JEntry[], prefix: string): string {
 export function nextId(es: JEntry[]): string {
   const max = es.reduce((m, e) => Math.max(m, Number(e.id.slice(1))), 0);
   return `E${String(max + 1).padStart(5, "0")}`;
-}
-
-
-export type EntryBuildResult =
-  | { ok: true; entry: JEntry }
-  | { ok: false; errors: string[] };
-
-/** Build one entry against the latest ledger snapshot; callers append synchronously. */
-export function buildEntry(entries: JEntry[], inp: EntryInput, mode: "post" | "draft", user: string): EntryBuildResult {
-  const errors = validateEntry(inp, mode);
-  const openingKey = inp.type === "opening" ? (inp.openingKey ?? `opening:${inp.date}:${inp.cur}`) : inp.openingKey;
-  if (openingKey && entries.some((entry) => entry.type === "opening" && entry.openingKey === openingKey)) {
-    errors.push("يوجد قيد افتتاحي مسجل بالفعل لهذا التاريخ وهذه العملة. افتح القيد الموجود بدلاً من تكراره.");
-  }
-  if (errors.length) return { ok: false, errors };
-  return {
-    ok: true,
-    entry: {
-      id: nextId(entries),
-      no: nextNo(entries, TYPE_PREFIX[inp.type]),
-      date: inp.date,
-      desc: inp.desc.trim(),
-      type: inp.type,
-      cur: inp.cur,
-      rate: inp.rate,
-      lines: inp.lines.filter((line) => line.acc),
-      status: mode === "post" ? "posted" : "draft",
-      auto: inp.auto,
-      user,
-      reverses: inp.reverses,
-      openingKey,
-      document: inp.document,
-    },
-  };
-}
-
-export type ReversalBuildResult =
-  | { ok: true; entry: JEntry }
-  | { ok: false; error: string };
-
-/** Build a validated, one-time reversal without mutating the source entry. */
-export function buildReversalEntry(
-  original: JEntry,
-  entries: JEntry[],
-  date: string,
-  user: string,
-  reason?: string,
-): ReversalBuildResult {
-  if (!entries.some((entry) => entry.id === original.id) ||
-      original.status !== "posted" ||
-      original.reversedBy ||
-      original.type === "reversal" ||
-      Boolean(original.reverses) ||
-      entries.some((entry) => entry.reverses === original.id)) {
-    return { ok: false, error: "يسمح بعكس القيد المرحّل الأصلي مرة واحدة فقط، ولا يمكن عكس قيد عكسي." };
-  }
-  const reversal: JEntry = {
-    id: nextId(entries),
-    no: nextNo(entries, "JV"),
-    date,
-    desc: `قيد عكسي للقيد ${original.no}${reason ? ` – السبب: ${reason}` : ""}`,
-    type: "reversal",
-    cur: original.cur,
-    rate: original.rate,
-    lines: original.lines.map((line) => ({ ...line, dr: line.cr, cr: line.dr })),
-    status: "posted",
-    auto: true,
-    user,
-    reverses: original.id,
-  };
-  const errors = validateEntry({
-    date: reversal.date,
-    desc: reversal.desc,
-    type: reversal.type,
-    cur: reversal.cur,
-    rate: reversal.rate,
-    lines: reversal.lines,
-    auto: reversal.auto,
-    reverses: reversal.reverses,
-  }, "post");
-  return errors.length
-    ? { ok: false, error: errors[0] }
-    : { ok: true, entry: reversal };
 }
 
 export const TYPE_LABEL: Record<EntryType, string> = {
@@ -388,7 +264,7 @@ export interface CreditRow { party: string; name: string; balance: number; limit
 
 export function creditStatus(es: JEntry[]): CreditRow[] {
   const bal = partyBalances(es, "customer");
-  return [...partyMap.values()].filter((p) => p.kind === "customer" && p.active !== false).map((p) => {
+  return PARTIES.filter((p) => p.kind === "customer").map((p) => {
     const balance = bal.get(p.id) ?? 0;
     const limit = p.limit ?? 0;
     return { party: p.id, name: p.name, balance, limit, over: Math.max(0, balance - limit), usage: limit ? balance / limit : 0 };
@@ -400,20 +276,20 @@ export interface AppAlert {
   target?: { kind: "kpi"; key: string } | { kind: "entry"; id: string };
 }
 
-export function buildAlerts(es: JEntry[], items: Item[] = [], warehouses: Warehouse[] = []): AppAlert[] {
+export function buildAlerts(es: JEntry[]): AppAlert[] {
   const out: AppAlert[] = [];
   const credit = creditStatus(es).filter((c) => c.over > 0);
   for (const c of credit)
     out.push({ id: `cr-${c.party}`, level: "danger", title: `تجاوز حد الائتمان: ${c.name}`, detail: `الرصيد ${Math.round(c.balance).toLocaleString("en-US")} من حد ${c.limit.toLocaleString("en-US")} (تجاوز ${Math.round(c.over).toLocaleString("en-US")})`, target: { kind: "kpi", key: "ar" } });
   for (const a of findAnomalies(es))
     out.push({ id: a.id, level: a.level, title: a.level === "danger" ? "قيد غير متوازن" : "قيد غير طبيعي", detail: a.text, target: { kind: "entry", id: a.entryId } });
-  const low = lowStockItems(es, items, warehouses);
+  const low = ITEMS.filter((i) => i.stock <= i.reorder);
   if (low.length)
     out.push({ id: "low-stock", level: "warn", title: `${low.length} أصناف وصلت لحد إعادة الطلب`, detail: low.map((i) => i.name).slice(0, 3).join("، ") + (low.length > 3 ? " …" : ""), target: { kind: "kpi", key: "inventory" } });
-  const hasDepr = posted(es).some((e) => e.type === "depreciation" && e.date.startsWith(todayISO().slice(0, 7)));
+  const hasDepr = posted(es).some((e) => e.type === "depreciation" && e.date.startsWith(DEMO_TODAY.slice(0, 7)));
   if (!hasDepr)
     out.push({ id: "depr", level: "info", title: "قيد الإهلاك الشهري لم يُنشأ بعد", detail: "يُنشأ قيد إهلاك الأصول الثابتة آلياً في نهاية الشهر الحالي." });
-  out.push({ id: "period", level: "info", title: "الفترات المالية", detail: "إدارة إقفال الفترات المالية لم تُفعّل بعد؛ لا يفرض النظام تاريخ إقفال تجريبياً على القيود." });
+  out.push({ id: "period", level: "info", title: "الفترات المالية", detail: `الفترات حتى ${CLOSED_THROUGH} مقفلة. فترات فبراير–مايو مفتوحة.` });
   return out;
 }
 
@@ -434,7 +310,7 @@ export const ASSISTANT_QUESTIONS = [
   "هل توجد أخطاء أو قيود غير طبيعية؟",
 ];
 
-export function answerQuestion(q: string, es: JEntry[], money: (v: number) => string, items: Item[] = []): AssistantAnswer {
+export function answerQuestion(q: string, es: JEntry[], money: (v: number) => string): AssistantAnswer {
   const t = q.replace(/[؟?]/g, "").trim();
   const r = rangeFor("month");
   if (/(ربح|أرباح|صافي)/.test(t)) {
@@ -465,27 +341,12 @@ export function answerQuestion(q: string, es: JEntry[], money: (v: number) => st
     };
   }
   if (/(صنف|أصناف|مبيع)/.test(t) && !/(مصروف)/.test(t)) {
-    const soldByItem = new Map<string, number>();
-    for (const entry of posted(es)) {
-      if (entry.reversedBy || !entry.document) continue;
-      const direction = entry.document.kind === "sale" ? 1 : entry.document.kind === "salesReturn" ? -1 : 0;
-      if (!direction) continue;
-      for (const line of entry.document.lines) {
-        soldByItem.set(line.itemCode, (soldByItem.get(line.itemCode) ?? 0) + direction * line.quantity);
-      }
-    }
-    const rows = items.map((item) => ({ ...item, sold: Math.max(0, soldByItem.get(item.code) ?? 0) }))
-      .filter((item) => item.sold > 0).sort((a, b) => b.sold - a.sold).slice(0, 5);
-    if (!rows.length) return {
-      title: "أكثر الأصناف مبيعاً",
-      lines: ["لا توجد حركات بيع أصناف مرحّلة ومرتبطة بمستندات فعلية ضمن البيانات الحالية."],
-      source: "مستندات البيع والمرتجعات المرحّلة فقط",
-    };
+    const rows = [...ITEMS].sort((a, b) => b.sold - a.sold).slice(0, 5);
     return {
-      title: "أكثر الأصناف مبيعاً",
-      lines: ["الترتيب بحسب صافي الكميات المباعة بعد خصم مرتجعات المبيعات."],
-      table: { head: ["الصنف", "صافي الكمية", "القيمة التقديرية"], rows: rows.map((item) => [item.name, item.sold.toLocaleString("en-US"), money(item.sold * item.price)]) },
-      source: "مستندات البيع ومرتجعات البيع المرحّلة، بعد استبعاد القيود المعكوسة",
+      title: "أكثر الأصناف مبيعاً (منذ بداية السنة)",
+      lines: ["الترتيب بحسب الكمية المباعة."],
+      table: { head: ["الصنف", "الكمية", "القيمة التقديرية"], rows: rows.map((i) => [i.name, i.sold.toLocaleString("en-US"), money(i.sold * i.price)]) },
+      source: "بطاقات الأصناف (بيانات عرض – سيُربط لاحقاً بحركة المخزون)",
     };
   }
   if (/(مصروف|ارتفع|زياد)/.test(t)) {

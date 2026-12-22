@@ -10,12 +10,12 @@ import { useApp } from "../AppProvider";
 import { Badge, Btn, Panel } from "../ui/ui";
 import { DataTable, type Col } from "../ui/DataTable";
 import { DailyChart, MonthlyChart } from "./Charts";
-import type { JEntry } from "@/lib/demo-data";
+import { ACCOUNTS, COMPANY, DEMO_TODAY, type JEntry } from "@/lib/demo-data";
 import {
   accountBalance, accountOriginalBalance, creditStatus, dailySales, entryTotalBase, monthlySeries, partyBalances,
   pctChange, periodStats, rangeFor, TYPE_LABEL, type PeriodKey,
 } from "@/lib/accounting";
-import { CURRENCIES, fmtDate, fmtDateLong, fmtNum, localISODate } from "@/lib/format";
+import { CURRENCIES, fmtDate, fmtDateLong, fmtNum } from "@/lib/format";
 
 const PERIODS: { k: PeriodKey; l: string }[] = [
   { k: "month", l: "هذا الشهر" }, { k: "lastMonth", l: "الشهر السابق" }, { k: "ytd", l: "منذ بداية السنة" },
@@ -47,16 +47,16 @@ function Kpi({ title, value, icon, sub, change, goodWhenUp = true, accent, onCli
 }
 
 export function Dashboard() {
-  const { entries, money, openModal, alerts, displayCur, company, accounts } = useApp();
+  const { entries, money, openModal, alerts, displayCur } = useApp();
   const [period, setPeriod] = useState<PeriodKey>("month");
-  const R = useMemo(() => rangeFor(period, company.fiscalYearStart), [period, company.fiscalYearStart]);
+  const R = useMemo(() => rangeFor(period), [period]);
   const st = useMemo(() => periodStats(entries, R.cur), [entries, R]);
   const pst = useMemo(() => (R.prev ? periodStats(entries, R.prev) : null), [entries, R]);
   const monthly = useMemo(() => monthlySeries(entries), [entries]);
   const daily = useMemo(() => dailySales(entries), [entries]);
   const credit = useMemo(() => creditStatus(entries), [entries]);
 
-  const cashAccs = accounts.filter((a) => a.leaf && (a.role === "cash" || a.role === "bank"));
+  const cashAccs = ACCOUNTS.filter((a) => a.leaf && (a.role === "cash" || a.role === "bank"));
   const cashTotal = cashAccs.reduce((s, a) => s + accountBalance(entries, a.code), 0);
   const ar = accountBalance(entries, "1121");
   const ap = accountBalance(entries, "2101");
@@ -83,8 +83,8 @@ export function Dashboard() {
   return (
     <div className="mx-auto max-w-[1500px]">
       <div className="print-only mb-3 border-b-2 border-navy-900 pb-2 text-center">
-        <div className="text-lg font-extrabold">{company.name} – لوحة التحكم المالية</div>
-        <div className="text-xs">{R.label} • طُبع بتاريخ {fmtDateLong(localISODate())}</div>
+        <div className="text-lg font-extrabold">{COMPANY.name} – لوحة التحكم المالية</div>
+        <div className="text-xs">{R.label} • طُبع بتاريخ {fmtDateLong(DEMO_TODAY)} • بيانات عرض</div>
       </div>
 
       {/* العنوان والأدوات */}
@@ -92,7 +92,7 @@ export function Dashboard() {
         <div>
           <nav aria-label="مسار التنقل" className="no-print mb-0.5 text-xs text-muted">الرئيسية / <span className="font-bold text-navy-800">لوحة التحكم</span></nav>
           <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">لوحة التحكم المالية</h1>
-          <p className="text-xs text-muted">{company.name} • {company.branch} • اليوم {fmtDateLong(localISODate())} • العرض بـ{CURRENCIES[displayCur].name}</p>
+          <p className="text-xs text-muted">{COMPANY.name} • {COMPANY.branch} • اليوم {fmtDateLong(DEMO_TODAY)} • العرض بـ{CURRENCIES[displayCur].name}</p>
         </div>
         <div className="no-print flex flex-wrap items-center gap-2">
           <div role="tablist" aria-label="الفترة" className="flex rounded-md border border-line bg-white p-0.5">
@@ -139,7 +139,7 @@ export function Dashboard() {
         <Panel className="lg:col-span-2" title="مقارنة الإيرادات والمصروفات الشهرية" bodyClass="p-3 md:p-4"
           actions={<div className="flex items-center gap-3 text-[11px] font-semibold text-muted"><span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-navy-600" />الإيرادات</span><span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-[#7ea6dc]" />المصروفات والتكاليف</span></div>}>
           <MonthlyChart data={monthly} fmt={money} onSelect={() => openModal({ kind: "kpi", key: "profit", period: "ytd" })} />
-          <p className="mt-1 text-[11px] text-muted">الرقم الأخضر أسفل كل شهر هو صافي الربح. الشهر الحالي حتى {localISODate().slice(8, 10)} منه فقط.</p>
+          <p className="mt-1 text-[11px] text-muted">الرقم الأخضر أسفل كل شهر هو صافي الربح. شهر مايو حتى {DEMO_TODAY.slice(8)} منه فقط.</p>
         </Panel>
         <Panel title="المبيعات اليومية – آخر 14 يوماً" bodyClass="p-3 md:p-4">
           <DailyChart data={daily} fmt={money} />

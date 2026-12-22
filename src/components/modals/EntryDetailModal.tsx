@@ -4,11 +4,12 @@ import { useState } from "react";
 import { CheckCircle2, Lock, Printer, ReceiptText, Undo2 } from "lucide-react";
 import { useApp } from "../AppProvider";
 import { Badge, Btn, Modal, inputCls, printModal } from "../ui/ui";
+import { COMPANY } from "@/lib/demo-data";
 import { accName, entryTotals, lineBase, partyName, TYPE_LABEL } from "@/lib/accounting";
 import { CURRENCIES, fmtDate, fmtNum } from "@/lib/format";
 
 export function EntryDetailModal({ id }: { id: string }) {
-  const { entries, closeModal, openModal, reverseEntry, postDraft, company } = useApp();
+  const { entries, closeModal, openModal, reverseEntry, postDraft } = useApp();
   const [reasonOpen, setReasonOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [err, setErr] = useState("");
@@ -16,7 +17,7 @@ export function EntryDetailModal({ id }: { id: string }) {
   if (!e) return <Modal title="القيد غير موجود" onClose={closeModal}>تعذّر العثور على القيد.</Modal>;
 
   const t = entryTotals(e.lines);
-  const foreign = e.cur !== company.baseCurrency;
+  const foreign = e.cur !== "YER";
   const rev = e.reversedBy ? entries.find((x) => x.id === e.reversedBy) : undefined;
   const orig = e.reverses ? entries.find((x) => x.id === e.reverses) : undefined;
   const canReverse = e.status === "posted" && !e.reversedBy && e.type !== "reversal" && e.type !== "opening";
@@ -32,7 +33,7 @@ export function EntryDetailModal({ id }: { id: string }) {
         {e.status === "posted" ? <Badge tone="green">مرحّل</Badge> : <Badge tone="amber">مسودة</Badge>}
         {e.reversedBy && <Badge tone="red">معكوس</Badge>}
         {e.auto && <Badge tone="blue">آلي</Badge>}</span>}
-      subtitle={`${TYPE_LABEL[e.type]} • ${company.name}`}
+      subtitle={`${TYPE_LABEL[e.type]} • ${COMPANY.name}`}
       headerExtra={<>
         <Btn size="sm" onClick={() => printModal(false)}><Printer size={14} /> طباعة A4</Btn>
         <Btn size="sm" className="hidden sm:inline-flex" onClick={() => printModal(true)}><ReceiptText size={14} /> حرارية</Btn>
@@ -48,8 +49,8 @@ export function EntryDetailModal({ id }: { id: string }) {
         </div>
       </>}>
       <div className="print-only mb-3 border-b-2 border-navy-900 pb-2 text-center">
-        <div className="text-lg font-extrabold">{company.name}</div>
-        <div className="text-xs">سند قيد يومية – ميزان الذكي</div>
+        <div className="text-lg font-extrabold">{COMPANY.name}</div>
+        <div className="text-xs">سند قيد يومية – ميزان الذكي (بيانات عرض)</div>
       </div>
 
       <dl className="mb-4 grid grid-cols-2 gap-x-4 gap-y-3 text-sm md:grid-cols-4">
@@ -75,8 +76,8 @@ export function EntryDetailModal({ id }: { id: string }) {
               <th className="px-3 py-2 text-start">الطرف</th>
               <th className="px-3 py-2 text-end">مدين</th>
               <th className="px-3 py-2 text-end">دائن</th>
-              {foreign && <th className="px-3 py-2 text-end">مدين ({CURRENCIES[company.baseCurrency].symbol})</th>}
-              {foreign && <th className="px-3 py-2 text-end">دائن ({CURRENCIES[company.baseCurrency].symbol})</th>}
+              {foreign && <th className="px-3 py-2 text-end">مدين (ر.ي)</th>}
+              {foreign && <th className="px-3 py-2 text-end">دائن (ر.ي)</th>}
             </tr>
           </thead>
           <tbody>

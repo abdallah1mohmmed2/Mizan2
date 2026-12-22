@@ -9,7 +9,7 @@ import { Badge } from "../ui/ui";
 interface Msg { q: string; a: AssistantAnswer }
 
 export function AssistantDrawer() {
-  const { assistant, setAssistant, entries, money, items } = useApp();
+  const { assistant, setAssistant, entries, money } = useApp();
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState("");
   const end = useRef<HTMLDivElement>(null);
@@ -19,7 +19,7 @@ export function AssistantDrawer() {
   if (!assistant) return null;
   const ask = (q: string) => {
     if (!q.trim()) return;
-    setMsgs((m) => [...m, { q, a: answerQuestion(q, entries, money, items) }]);
+    setMsgs((m) => [...m, { q, a: answerQuestion(q, entries, money) }]);
     setText("");
   };
 

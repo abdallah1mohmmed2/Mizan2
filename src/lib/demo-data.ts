@@ -18,18 +18,6 @@ export const COMPANY = {
   role: "محاسب رئيسي",
 };
 
-export interface CompanyProfile {
-  name: string;
-  activity: string;
-  phone: string;
-  address: string;
-  baseCurrency: CurCode;
-  fiscalYearStart: string;
-  branch: string;
-  user: string;
-  role: string;
-}
-
 export type AccType = "asset" | "liability" | "equity" | "revenue" | "expense";
 export type AccRole =
   | "cash" | "bank" | "ar" | "ap" | "inventory" | "cogs" | "sales" | "salesReturn" | "fxGain" | "fxLoss";
@@ -73,7 +61,6 @@ export const ACCOUNTS: Account[] = [
   { code: "4102", name: "مردودات المبيعات", type: "revenue", parent: "41", leaf: true, role: "salesReturn", nature: "dr" },
   { code: "42", name: "إيرادات أخرى", type: "revenue", parent: "4", leaf: false },
   { code: "4201", name: "أرباح فروق العملة", type: "revenue", parent: "42", leaf: true, role: "fxGain" },
-  { code: "4202", name: "أرباح تسوية المخزون", type: "revenue", parent: "42", leaf: true },
   { code: "5", name: "التكاليف والمصروفات", type: "expense", leaf: false },
   { code: "51", name: "تكلفة المبيعات", type: "expense", parent: "5", leaf: false },
   { code: "5101", name: "تكلفة البضاعة المباعة", type: "expense", parent: "51", leaf: true, role: "cogs" },
@@ -87,7 +74,6 @@ export const ACCOUNTS: Account[] = [
   { code: "5207", name: "اتصالات وإنترنت", type: "expense", parent: "52", leaf: true },
   { code: "5208", name: "مصروفات عامة وإدارية", type: "expense", parent: "52", leaf: true },
   { code: "5209", name: "خسائر فروق العملة", type: "expense", parent: "52", leaf: true, role: "fxLoss" },
-  { code: "5210", name: "خسائر وتسويات المخزون", type: "expense", parent: "52", leaf: true },
 ];
 
 export interface Party {
@@ -98,7 +84,6 @@ export interface Party {
   city: string;
   phone: string;
   cur?: CurCode;
-  active?: boolean;
 }
 
 export const PARTIES: Party[] = [
@@ -132,31 +117,6 @@ export interface JLine {
   memo?: string;
 }
 
-export interface SourceDocumentLine {
-  itemCode: string;
-  itemName: string;
-  unit: string;
-  quantity: number;
-  unitPrice: number;
-  lineTotal: number;
-  costTotal?: number;
-}
-
-export interface SourceDocument {
-  kind: "sale" | "purchase" | "salesReturn" | "purchaseReturn" | "receipt" | "payment" | "stockIn" | "stockOut" | "transfer";
-  partyId: string;
-  partyName: string;
-  paidAmount: number;
-  dueAmount: number;
-  settlementAccount?: string;
-  warehouseId?: string;
-  originalEntryId?: string;
-  allocatedAmount?: number;
-  fromWarehouseId?: string;
-  toWarehouseId?: string;
-  lines: SourceDocumentLine[];
-}
-
 export interface JEntry {
   id: string;
   no: string;
@@ -164,21 +124,13 @@ export interface JEntry {
   desc: string;
   type: EntryType;
   cur: CurCode;
-  rate: number; // سعر الصرف التاريخي الأصلي وقت العملية
-  /** السعر المكافئ بوحدة العملة الأساسية الحالية؛ لا يستبدل rate التاريخي. */
-  baseRate?: number;
-  /** العملة الأساسية التي كان rate التاريخي مقوماً بها. */
-  rateBaseCurrency?: CurCode;
-  /** العملة التي يمثلها baseRate الحالي. */
-  baseRateCurrency?: CurCode;
+  rate: number; // سعر الصرف المحفوظ وقت العملية
   lines: JLine[];
   status: "posted" | "draft";
   auto: boolean;
   user: string;
   reverses?: string;
   reversedBy?: string;
-  openingKey?: string;
-  document?: SourceDocument;
 }
 
 export interface Item {
@@ -192,19 +144,7 @@ export interface Item {
   reorder: number;
   sold: number; // الكمية المباعة منذ بداية السنة (عرض)
   prevSold: number;
-  active?: boolean;
 }
-
-export interface Warehouse {
-  id: string;
-  name: string;
-  location: string;
-  active: boolean;
-}
-
-export const DEFAULT_WAREHOUSES: Warehouse[] = [
-  { id: "WH-MAIN", name: "المستودع الرئيسي", location: "", active: true },
-];
 
 export const ITEMS: Item[] = [
   { code: "P001", barcode: "6281000000011", name: "أرز بسمتي 5 كجم", unit: "كيس", cost: 6200, price: 7400, stock: 840, reorder: 300, sold: 5240, prevSold: 0 },

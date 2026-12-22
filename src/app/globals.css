@@ -73,9 +73,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   #app-root { display: block !important; }
   main { padding: 0 !important; overflow: visible !important; }
   .print-card { break-inside: avoid; box-shadow: none !important; }
-  .statement-table-wrap { overflow: visible !important; }
-  .statement-table { min-width: 0 !important; width: 100% !important; font-size: 9px !important; }
-  .statement-table th, .statement-table td { padding: 5px 4px !important; }
   .print-flat { overflow: visible !important; max-height: none !important; }
   body.print-modal #app-root { display: none !important; }
   body.print-modal .modal-root { position: static !important; display: block !important; background: #fff !important; padding: 0 !important; }

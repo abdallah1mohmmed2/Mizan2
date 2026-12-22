@@ -4,38 +4,35 @@ import { useMemo, useState } from "react";
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import { useApp } from "../AppProvider";
 import { Btn, ErrorList, Field, Modal, inputCls } from "../ui/ui";
-import type { SourceDocumentLine } from "@/lib/demo-data";
-import { itemWarehouseBalance } from "@/lib/inventory";
+import { DEMO_TODAY, ITEMS, PARTIES } from "@/lib/demo-data";
 import { partyBalances } from "@/lib/accounting";
-import { CURRENCIES, fmtNum, localISODate, round2 } from "@/lib/format";
+import { fmtNum } from "@/lib/format";
 
 interface L { item: string; qty: string; price: string }
+const CASH = [["1101", "الصندوق الرئيسي"], ["1102", "صندوق فرع عدن"], ["1111", "بنك الكريمي"]] as const;
 
 export function InvoiceModal({ kind }: { kind: "sale" | "purchase" }) {
-  const { entries, submitEntry, closeModal, toast, money, items, warehouses, parties, accounts, company } = useApp();
+  const { entries, submitEntry, closeModal, toast, money } = useApp();
   const sale = kind === "sale";
-  const [date, setDate] = useState(localISODate);
+  const [date, setDate] = useState(DEMO_TODAY);
   const [pay, setPay] = useState<"cash" | "credit">("credit");
   const [party, setParty] = useState("");
-  const [cash, setCash] = useState(() => accounts.find((account) => account.leaf && (account.role === "cash" || account.role === "bank") && (!account.cur || (account.cur ?? company.baseCurrency) === company.baseCurrency))?.code ?? "");
-  const [warehouseId, setWarehouseId] = useState(warehouses.find((w) => w.active)?.id ?? "");
+  const [cash, setCash] = useState("1101");
   const [lines, setLines] = useState<L[]>([{ item: "", qty: "1", price: "" }]);
   const [override, setOverride] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
 
-  const availableParties = parties.filter((p) => p.kind === (sale ? "customer" : "supplier") && p.active !== false);
-  const availableItems = items.filter((item) => item.active !== false);
-  const availableWarehouses = warehouses.filter((warehouse) => warehouse.active);
-  const cashAccounts = accounts.filter((account) => account.leaf && (account.role === "cash" || account.role === "bank") && (!account.cur || account.cur === "YER"));
+  const parties = PARTIES.filter((p) => p.kind === (sale ? "customer" : "supplier"));
   const bal = useMemo(() => partyBalances(entries, sale ? "customer" : "supplier"), [entries, sale]);
   const total = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.price) || 0), 0);
-  const p = availableParties.find((x) => x.id === party);
+  const cogs = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (ITEMS.find((i) => i.code === l.item)?.cost ?? 0), 0);
+  const p = PARTIES.find((x) => x.id === party);
   const newBal = (bal.get(party) ?? 0) + total;
   const overLimit = sale && pay === "credit" && !!p?.limit && newBal > p.limit;
 
   const upd = (i: number, v: Partial<L>) => setLines((ls) => ls.map((l, k) => (k === i ? { ...l, ...v } : l)));
   const pickItem = (i: number, code: string) => {
-    const it = availableItems.find((x) => x.code === code);
+    const it = ITEMS.find((x) => x.code === code);
     upd(i, { item: code, price: it ? String(sale ? it.price : it.cost) : "" });
   };
 
@@ -43,42 +40,20 @@ export function InvoiceModal({ kind }: { kind: "sale" | "purchase" }) {
     const errs: string[] = [];
     const valid = lines.filter((l) => l.item);
     if (!valid.length) errs.push("أضف صنفاً واحداً على الأقل.");
-    const requestedByItem = new Map<string, number>();
     valid.forEach((l, i) => {
-      const it = availableItems.find((x) => x.code === l.item);
-      if (!it) { errs.push(`السطر ${i + 1}: الصنف المحدد غير موجود أو غير نشط.`); return; }
-      if (!(Number(l.qty) > 0) || !Number.isFinite(Number(l.qty))) errs.push(`السطر ${i + 1}: الكمية يجب أن تكون أكبر من صفر.`);
-      if (!(Number(l.price) > 0) || !Number.isFinite(Number(l.price))) errs.push(`السطر ${i + 1}: السعر يجب أن يكون أكبر من صفر.`);
-      if (Number.isFinite(Number(l.qty)) && Number(l.qty) > 0) requestedByItem.set(it.code, (requestedByItem.get(it.code) ?? 0) + Number(l.qty));
+      const it = ITEMS.find((x) => x.code === l.item)!;
+      if (!(Number(l.qty) > 0)) errs.push(`السطر ${i + 1}: الكمية يجب أن تكون أكبر من صفر.`);
+      if (!(Number(l.price) > 0)) errs.push(`السطر ${i + 1}: السعر يجب أن يكون أكبر من صفر.`);
+      if (sale && Number(l.qty) > it.stock) errs.push(`السطر ${i + 1}: الكمية المطلوبة من «${it.name}» أكبر من المتوفر في المخزون (${it.stock}).`);
     });
-    if (sale) for (const [code, quantity] of requestedByItem) {
-      const item = availableItems.find((candidate) => candidate.code === code);
-      if (item && quantity > itemWarehouseBalance(entries, items, warehouses, code, warehouseId)) {
-        errs.push(`إجمالي الكمية المطلوبة من «${item.name}» يتجاوز الرصيد المتاح في المستودع المحدد.`);
-      }
-    }
-    if (pay === "credit" && !p) errs.push(`يرجى اختيار ${sale ? "عميلاً" : "مورداً"} نشطاً للفاتورة الآجلة.`);
-    if (!availableWarehouses.some((w) => w.id === warehouseId)) errs.push("اختر مستودعاً نشطاً.");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date + "T00:00:00Z")) ||
-      new Date(date + "T00:00:00Z").toISOString().slice(0, 10) !== date) errs.push("تاريخ الفاتورة غير صالح.");
-    if (pay === "cash" && !cashAccounts.some((a) => a.code === cash)) errs.push("اختر صندوقاً أو بنكاً نشطاً.");
+    if (pay === "credit" && !party) errs.push(`يرجى اختيار ${sale ? "العميل" : "المورد"} للفاتورة الآجلة.`);
     if (overLimit && !override) errs.push("هذه الفاتورة تتجاوز حد الائتمان للعميل. أكّد التجاوز بصلاحية المدير للمتابعة.");
     if (errs.length) { setErrors(errs); return; }
 
+    const t = Math.round(total);
+    const c = Math.round(cogs);
     const partyId = pay === "credit" ? party : undefined;
     const name = p?.name ?? (sale ? "عميل نقدي" : "مورد نقدي");
-    const documentLines: SourceDocumentLine[] = valid.map((line) => {
-      const item = availableItems.find((candidate) => candidate.code === line.item)!;
-      const quantity = Number(line.qty);
-      const unitPrice = Number(line.price);
-      return {
-        itemCode: item.code, itemName: item.name, unit: item.unit, quantity, unitPrice,
-        lineTotal: round2(quantity * unitPrice),
-        ...(sale ? { costTotal: round2(quantity * item.cost) } : {}),
-      };
-    });
-    const t = round2(documentLines.reduce((sum, line) => sum + line.lineTotal, 0));
-    const c = round2(documentLines.reduce((sum, line) => sum + (line.costTotal ?? 0), 0));
     const lns = sale
       ? [
           pay === "cash" ? { acc: cash, dr: t, cr: 0 } : { acc: "1121", dr: t, cr: 0, party: partyId },
@@ -91,12 +66,7 @@ export function InvoiceModal({ kind }: { kind: "sale" | "purchase" }) {
         ];
     const r = submitEntry({
       date, desc: `${sale ? "فاتورة بيع" : "فاتورة شراء"} ${pay === "cash" ? "نقدي" : "آجل"} – ${name}`,
-      type: sale ? "sales" : "purchase", cur: company.baseCurrency, rate: 1, lines: lns, auto: true,
-      document: {
-        kind: sale ? "sale" : "purchase", partyId: partyId ?? "", partyName: name,
-        paidAmount: pay === "cash" ? t : 0, dueAmount: pay === "credit" ? t : 0,
-        settlementAccount: pay === "cash" ? cash : undefined, warehouseId, lines: documentLines,
-      },
+      type: sale ? "sales" : "purchase", cur: "YER", rate: 1, lines: lns, auto: true,
     }, "post");
     if (!r.ok) { setErrors(r.errors); return; }
     toast("success", `تم إصدار ${sale ? "فاتورة البيع" : "فاتورة الشراء"} وترحيلها`, `رقم الفاتورة ${r.entry!.no} – القيد المحاسبي مُولَّد تلقائياً ومتوازن.`);
@@ -107,7 +77,7 @@ export function InvoiceModal({ kind }: { kind: "sale" | "purchase" }) {
     <Modal title={sale ? "فاتورة بيع جديدة" : "فاتورة شراء جديدة"} size="lg" onClose={closeModal}
       subtitle={sale ? "تُولِّد قيد الإيراد وقيد تكلفة البضاعة المباعة تلقائياً" : "تُولِّد قيد المخزون والذمم الدائنة تلقائياً"}
       footer={<>
-        <div className="text-sm font-bold text-navy-900">الإجمالي: <span className="num text-lg">{fmtNum(total)}</span> {CURRENCIES[company.baseCurrency].symbol}</div>
+        <div className="text-sm font-bold text-navy-900">الإجمالي: <span className="num text-lg">{fmtNum(total)}</span> ر.ي</div>
         <div className="flex gap-2"><Btn onClick={closeModal}>إلغاء</Btn><Btn variant="primary" onClick={submit}>إصدار وترحيل</Btn></div>
       </>}>
       <ErrorList errors={errors} />
@@ -122,19 +92,17 @@ export function InvoiceModal({ kind }: { kind: "sale" | "purchase" }) {
           <Field label={sale ? "العميل" : "المورد"} className="col-span-2">
             <select value={party} onChange={(e) => setParty(e.target.value)} className={inputCls}>
               <option value="">اختر…</option>
-              {availableParties.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              {parties.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
           </Field>
         ) : (
           <Field label={sale ? "الإيداع في" : "الدفع من"} className="col-span-2">
             <select value={cash} onChange={(e) => setCash(e.target.value)} className={inputCls}>
-              {cashAccounts.map((account) => <option key={account.code} value={account.code}>{account.name}</option>)}
+              {CASH.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
             </select>
           </Field>
         )}
       </div>
-
-      <Field label="المستودع" className="mb-3 max-w-sm"><select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputCls}><option value="">اختر مستودعاً نشطاً</option>{availableWarehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></Field>
 
       <div className="rounded-lg border border-line">
         <div className="hidden grid-cols-[2fr_.7fr_1fr_1fr_40px] gap-2 rounded-t-lg bg-navy-50 px-3 py-2 text-xs font-bold text-navy-900 md:grid">
@@ -145,7 +113,7 @@ export function InvoiceModal({ kind }: { kind: "sale" | "purchase" }) {
             <div key={i} className="grid grid-cols-3 items-center gap-2 p-3 md:grid-cols-[2fr_.7fr_1fr_1fr_40px]">
               <select value={l.item} onChange={(e) => pickItem(i, e.target.value)} aria-label="الصنف" className={`${inputCls} col-span-3 md:col-span-1`}>
                 <option value="">اختر الصنف…</option>
-                {availableItems.map((it) => <option key={it.code} value={it.code}>{it.name} {sale ? `(متوفر ${itemWarehouseBalance(entries, items, warehouses, it.code, warehouseId)})` : ""}</option>)}
+                {ITEMS.map((it) => <option key={it.code} value={it.code}>{it.name} {sale ? `(متوفر ${it.stock})` : ""}</option>)}
               </select>
               <input type="number" min={0} aria-label="الكمية" value={l.qty} onChange={(e) => upd(i, { qty: e.target.value })} className={`${inputCls} num`} />
               <input type="number" min={0} aria-label="السعر" value={l.price} onChange={(e) => upd(i, { price: e.target.value })} className={`${inputCls} num`} />
