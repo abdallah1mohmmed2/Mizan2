@@ -1,11 +1,26 @@
-<div align="center">
+# ميزان الذكي – Mizan Smart ERP
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+نظام محاسبي عربي قيد التطوير. التوجه المعماري المعتمد هو Local-First مع مزامنة سحابية اختيارية في مرحلة لاحقة.
 
-  <h1>Built with AI Studio</h2>
+## التشغيل
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+يتطلب Node.js وnpm:
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+```bash
+npm install
+npm run dev
+```
 
-</div>
+## الفحوصات
+
+```bash
+npm run typecheck
+npm run lint
+npm run build
+```
+
+## التخزين
+
+يحفظ إصدار الويب الحالي بياناته محلياً في IndexedDB داخل المتصفح. لا يحتاج إلى PostgreSQL أو Firebase لتخزين بيانات الواجهة الحالية. بيانات البداية تجريبية وليست بيانات شركة فعلية.
+
+راجع `docs/architecture.md` لمعرفة ما اكتمل وما بقي قبل الاستخدام الإنتاجي.

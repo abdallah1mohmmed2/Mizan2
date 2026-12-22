@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Cairo", "Tajawal", "Segoe UI", Tahoma, system-ui, sans-serif;
+
+  /* الهوية: أزرق كحلي أساسي + أزرق متوسط ثانوي */
+  --color-navy-50: #eef2f9;
+  --color-navy-100: #d9e2f1;
+  --color-navy-200: #b3c4e0;
+  --color-navy-600: #153a77;
+  --color-navy-700: #0f2f66;
+  --color-navy-800: #0b2554;
+  --color-navy-900: #081c40;
+  --color-navy-950: #051330;
+
+  --color-blue-mid: #2a65b5;
+  --color-blue-soft: #e8f0fb;
+
+  --color-paper: #f3f5f9;
+  --color-line: #dde3ee;
+  --color-ink: #1b2437;
+  --color-muted: #66728a;
+
+  --color-ok: #14803c;
+  --color-ok-soft: #e6f5ec;
+  --color-bad: #b42318;
+  --color-bad-soft: #fdeceb;
+  --color-warn: #a15c07;
+  --color-warn-soft: #fdf3dc;
+}
+
+html, body { height: 100%; }
+body {
+  font-family: var(--font-sans);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* الأرقام: لاتينية، موحّدة العرض، ومعزولة اتجاهياً */
+.num { font-variant-numeric: tabular-nums; unicode-bidi: isolate; }
+
+.scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: #c4cde0; border-radius: 8px; }
+.scroll-thin::-webkit-scrollbar-track { background: transparent; }
+
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 2px solid var(--color-blue-mid);
+  outline-offset: 1px;
+}
+
+@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(8px) scale(.98) } to { opacity: 1; transform: none } }
+@keyframes slide-up { from { transform: translateY(100%) } to { transform: none } }
+@keyframes slide-in-end { from { transform: translateX(-100%) } to { transform: none } }
+@keyframes slide-in-start { from { transform: translateX(100%) } to { transform: none } }
+.anim-fade { animation: fade-in .15s ease-out; }
+.anim-pop { animation: pop-in .18s ease-out; }
+.anim-sheet { animation: slide-up .22s ease-out; }
+.anim-drawer { animation: slide-in-start .2s ease-out; }
+.modal-panel { animation: slide-up .22s ease-out; }
+@media (min-width: 768px) { .modal-panel { animation: pop-in .18s ease-out; } }
+.anim-drawer-end { animation: slide-in-end .2s ease-out; }
+
+/* ----------------------------- الطباعة ----------------------------- */
+.print-only { display: none; }
+@media print {
+  @page { size: A4; margin: 12mm; }
+  body { background: #fff !important; font-size: 12px; }
+  .no-print { display: none !important; }
+  .print-only { display: block !important; }
+  #app-root { display: block !important; }
+  main { padding: 0 !important; overflow: visible !important; }
+  .print-card { break-inside: avoid; box-shadow: none !important; }
+  .statement-table-wrap { overflow: visible !important; }
+  .statement-table { min-width: 0 !important; width: 100% !important; font-size: 9px !important; }
+  .statement-table th, .statement-table td { padding: 5px 4px !important; }
+  .print-flat { overflow: visible !important; max-height: none !important; }
+  body.print-modal #app-root { display: none !important; }
+  body.print-modal .modal-root { position: static !important; display: block !important; background: #fff !important; padding: 0 !important; }
+  body.print-modal .modal-panel { box-shadow: none !important; border: 0 !important; max-height: none !important; width: 100% !important; max-width: none !important; border-radius: 0 !important; }
+  body.print-modal .modal-body { overflow: visible !important; max-height: none !important; }
+  body.print-thermal .modal-panel { width: 76mm !important; margin: 0 auto !important; font-size: 10px !important; }
+  body.print-thermal .th-hide { display: none !important; }
+}
