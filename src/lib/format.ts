@@ -58,3 +58,11 @@ export function plain(s: string): string {
 export function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
+
+
+/** تاريخ اليوم المحلي بصيغة ISO دون تحويل المنطقة الزمنية. */
+export function localISODate(): string {
+  const now = new Date();
+  const offset = now.getTimezoneOffset() * 60_000;
+  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
+}
