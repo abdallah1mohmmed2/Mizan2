@@ -139,7 +139,7 @@ try {
 
   assert.deepEqual(pageErrors, [], `Browser runtime errors detected: ${pageErrors.join(" | ")}`);
   await context.close();
-  console.log("Browser smoke passed: RTL dashboard, invoice modal, balanced journal posting, IndexedDB persistence after reload, and mobile quick actions.");
+  console.log("Browser smoke passed: RTL dashboard, sale/purchase invoice posting, stock decrement/increment, balanced journal posting, IndexedDB persistence, protected currency migration, and mobile quick actions.");
 } finally {
   if (browser) await browser.close();
   server.kill("SIGTERM");
