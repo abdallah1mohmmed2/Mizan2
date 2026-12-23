@@ -71,7 +71,8 @@ try {
   await page.getByText(description, { exact: true }).waitFor();
 
   // Verify the small-screen quick-action sheet and journal modal.
-  const mobile = await context.newPage({ viewport: { width: 390, height: 844 } });
+  const mobile = await context.newPage();
+  await mobile.setViewportSize({ width: 390, height: 844 });
   mobile.on("pageerror", (error) => pageErrors.push(error.message));
   await mobile.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await mobile.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
