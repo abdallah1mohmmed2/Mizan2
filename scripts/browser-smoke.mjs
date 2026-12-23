@@ -80,7 +80,7 @@ try {
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
   await page.getByText(/تم ترحيل الفاتورة .* بنجاح/).waitFor();
-  console.log("Purchase page after posting:", (await page.locator("body").innerText()).slice(-1600));
+  console.log("Sales invoice page after posting:", (await page.locator("body").innerText()).slice(-1600));
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
