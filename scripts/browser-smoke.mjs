@@ -39,6 +39,7 @@ try {
   const context = await browser.newContext({ viewport: { width: 1365, height: 900 }, locale: "ar" });
   const page = await context.newPage();
   const pageErrors = [];
+  page.setDefaultTimeout(15000);
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
@@ -73,12 +74,13 @@ try {
   // Verify the small-screen quick-action sheet and journal modal.
   const mobile = await context.newPage();
   await mobile.setViewportSize({ width: 390, height: 844 });
+  mobile.setDefaultTimeout(15000);
   mobile.on("pageerror", (error) => pageErrors.push(error.message));
   await mobile.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await mobile.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
   await mobile.getByRole("button", { name: "عملية جديدة" }).click();
   await mobile.getByRole("heading", { name: "عملية جديدة" }).waitFor();
-  await mobile.getByRole("button", { name: "قيد يومية", exact: true }).click();
+  await mobile.getByRole("button", { name: /قيد يومية/ }).last().click();
   await mobile.getByRole("heading", { name: "قيد يومية جديد" }).waitFor();
 
   assert.deepEqual(pageErrors, [], `Browser runtime errors detected: ${pageErrors.join(" | ")}`);
