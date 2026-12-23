@@ -46,13 +46,13 @@ try {
   await page.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
 
   // Verify invoice modal opens and closes without a client-side runtime error.
-  await page.getByRole("button", { name: "فاتورة بيع", exact: true }).click();
+  await page.getByRole("button", { name: /فاتورة بيع/ }).click();
   await page.getByRole("heading", { name: "فاتورة بيع جديدة" }).waitFor();
   await page.getByRole("button", { name: "إلغاء", exact: true }).click();
 
   // Post a balanced journal entry, then reload and verify IndexedDB persistence.
   const description = "اختبار متصفح آلي – قيد يومية";
-  await page.getByRole("button", { name: "قيد يومية", exact: true }).click();
+  await page.getByRole("button", { name: /قيد يومية/ }).click();
   await page.getByRole("heading", { name: "قيد يومية جديد" }).waitFor();
   await page.locator('input[placeholder*="مثال: تسوية"]').fill(description);
   const accountSelects = page.locator('select[aria-label="الحساب"]');
