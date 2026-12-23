@@ -12,7 +12,7 @@ import {
   readLocalSnapshot, writeLocalSnapshot, writeCurrencyMigrationAtomically,
 } from "@/lib/local-store";
 import {
-  buildAlerts, buildEntry, buildReversalEntry, type AppAlert, type EntryInput,
+  buildAlerts, buildEntry, buildReversalEntry, validateEntry, type AppAlert, type EntryInput,
 } from "@/lib/accounting";
 import { buildCurrencyMigration, type CurrencyMigrationResult } from "@/lib/currency-migration";
 import { verifyManagerPassword } from "@/lib/manager-auth";
@@ -160,7 +160,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
   }, [entries, rates, displayCur, accounts, parties, items, warehouses, company, storageReady, storageError]);
 
-  const alerts = useMemo(() => buildAlerts(entries), [entries]);
+  const alerts = useMemo(() => buildAlerts(entries, items, warehouses), [entries, items, warehouses]);
 
   const toast = useCallback((kind: Toast["kind"], title: string, text?: string) => {
     const id = Date.now() + Math.random();
