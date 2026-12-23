@@ -71,6 +71,60 @@ try {
   await page.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
   await page.getByText(description, { exact: true }).waitFor();
 
+  // Exercise a real sales invoice and verify that it reduces the stock ledger.
+  await page.goto(`${baseUrl}/sales`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "فواتير المبيعات" }).waitFor();
+  await page.getByLabel("العميل").selectOption({ index: 1 });
+  await page.getByLabel("المستودع").selectOption("WH-001");
+  await page.locator("tbody select").first().selectOption("P001");
+  await page.locator('tbody input[type="number"]').first().fill("1");
+  await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
+  await page.getByText(/تم ترحيل الفاتورة .* بنجاح/).waitFor();
+
+  await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
+  const stockRowAfterSale = page.getByRole("row").filter({ hasText: "P001" });
+  await stockRowAfterSale.waitFor();
+  assert.match(await stockRowAfterSale.innerText(), /839/, "Sales invoice should decrease P001 stock from 840 to 839.");
+
+  // Exercise a purchase invoice and verify that it restores one unit.
+  await page.goto(`${baseUrl}/purchases`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "فواتير المشتريات" }).waitFor();
+  await page.getByLabel("المورد").selectOption({ index: 1 });
+  await page.getByLabel("المستودع").selectOption("WH-001");
+  await page.locator("tbody select").first().selectOption("P001");
+  await page.locator('tbody input[type="number"]').first().fill("1");
+  await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
+  await page.getByText(/تم ترحيل الفاتورة .* بنجاح/).waitFor();
+
+  await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
+  const stockRowAfterPurchase = page.getByRole("row").filter({ hasText: "P001" });
+  await stockRowAfterPurchase.waitFor();
+  assert.match(await stockRowAfterPurchase.innerText(), /840/, "Purchase invoice should restore P001 stock to 840.");
+
+  // Exercise a protected currency migration in this isolated browser profile.
+  await page.goto(`${baseUrl}/company`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "ملف الشركة" }).waitFor();
+  await page.getByRole("button", { name: "إنشاء معاينة الترحيل" }).click();
+  await page.getByRole("heading", { name: "مراجعة ما قبل الاعتماد" }).waitFor();
+  const managerPassword = "TestManager2026!";
+  await page.getByLabel("كلمة مرور المدير").fill(managerPassword);
+  await page.getByLabel("تأكيد كلمة المرور").fill(managerPassword);
+  await page.getByRole("button", { name: "إعداد كلمة مرور المدير" }).click();
+  await page.getByText(/تم إعداد كلمة مرور المدير على هذا الجهاز/).waitFor();
+  await page.getByLabel(/أؤكد أنني راجعت سعر التحويل/).check();
+  await page.getByLabel("أعد إدخال كلمة مرور المدير").fill(managerPassword);
+  await page.getByRole("button", { name: "اعتماد الترحيل وحفظ النسخة الاحتياطية" }).click();
+  await page.getByLabel("العملة الأساسية").waitFor();
+  await page.waitForFunction(() => {
+    const field = [...document.querySelectorAll("label")].find((label) => label.textContent?.includes("العملة الأساسية"));
+    return field?.querySelector("select")?.value === "SAR";
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "ملف الشركة" }).waitFor();
+  assert.equal(await page.getByLabel("العملة الأساسية").inputValue(), "SAR", "Approved currency migration should persist after reload.");
+
   // Verify the small-screen quick-action sheet and journal modal.
   const mobile = await context.newPage();
   await mobile.setViewportSize({ width: 390, height: 844 });
