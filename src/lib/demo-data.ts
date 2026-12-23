@@ -117,6 +117,22 @@ export interface JLine {
   memo?: string;
 }
 
+export interface SourceDocumentLine {
+  itemCode: string; itemName: string; unit: string; quantity: number;
+  unitPrice: number; lineTotal: number; costTotal?: number;
+}
+export interface SourceDocument {
+  kind: "purchase" | "purchaseReturn" | "sale" | "salesReturn" | "receipt" | "payment" | "stockIn" | "stockOut" | "transfer";
+  partyId: string; partyName: string; paidAmount: number; dueAmount: number;
+  warehouseId?: string; fromWarehouseId?: string; toWarehouseId?: string;
+  originalEntryId?: string; allocatedAmount?: number; lines: SourceDocumentLine[];
+}
+export interface Warehouse { id: string; name: string; location: string; active: boolean }
+export interface CompanyProfile {
+  name: string; activity: string; phone: string; address: string; baseCurrency: CurCode;
+  fiscalYearStart: string; branch: string; user: string; role: string;
+}
+
 export interface JEntry {
   id: string;
   no: string;
@@ -131,6 +147,11 @@ export interface JEntry {
   user: string;
   reverses?: string;
   reversedBy?: string;
+  document?: SourceDocument;
+  openingKey?: string;
+  baseRate?: number;
+  rateBaseCurrency?: CurCode;
+  baseRateCurrency?: CurCode;
 }
 
 export interface Item {
@@ -144,6 +165,7 @@ export interface Item {
   reorder: number;
   sold: number; // الكمية المباعة منذ بداية السنة (عرض)
   prevSold: number;
+  active?: boolean;
 }
 
 export const ITEMS: Item[] = [
