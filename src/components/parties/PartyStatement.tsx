@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { useParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { ArrowRight, Printer, CalendarDays, FileText } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { accName, lineBase, TYPE_LABEL } from "@/lib/accounting";
@@ -22,8 +22,8 @@ function validDate(value: string) {
 }
 
 export function PartyStatement() {
-  const params = useParams<{ id: string }>();
-  const partyId = decodeURIComponent(params.id);
+  const searchParams = useSearchParams();
+  const partyId = searchParams.get("id") ?? "";
   const { parties, entries, company, storageReady, storageError } = useApp();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
