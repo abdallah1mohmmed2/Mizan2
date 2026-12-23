@@ -16,7 +16,8 @@ export const posted = (es: JEntry[]) => es.filter((e) => e.status === "posted");
 const inRange = (d: string, r?: Range) => !r || (d >= r.from && d <= r.to);
 
 export function lineBase(e: JEntry, l: JLine) {
-  return { dr: round2(l.dr * e.rate), cr: round2(l.cr * e.rate) };
+  const rate = e.baseRate ?? e.rate;
+  return { dr: round2(l.dr * rate), cr: round2(l.cr * rate) };
 }
 export function entryTotalBase(e: JEntry) {
   return e.lines.reduce((s, l) => s + lineBase(e, l).dr, 0);
@@ -85,9 +86,9 @@ export type PeriodKey = "month" | "lastMonth" | "ytd";
 const pad = (n: number) => String(n).padStart(2, "0");
 const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 
-export function rangeFor(p: PeriodKey): { cur: Range; prev: Range | null; label: string } {
+export function rangeFor(p: PeriodKey, fiscalYearStart = FISCAL_START): { cur: Range; prev: Range | null; label: string } {
   const [y, m, d] = DEMO_TODAY.split("-").map(Number);
-  if (p === "ytd") return { cur: { from: FISCAL_START, to: DEMO_TODAY }, prev: null, label: "منذ بداية السنة المالية" };
+  if (p === "ytd") return { cur: { from: fiscalYearStart, to: DEMO_TODAY }, prev: null, label: "منذ بداية السنة المالية" };
   if (p === "month") {
     const pm = m === 1 ? 12 : m - 1, py = m === 1 ? y - 1 : y;
     return {
@@ -158,6 +159,7 @@ export function monthlySeries(es: JEntry[]) {
 export interface EntryInput {
   date: string; desc: string; type: EntryType; cur: CurCode; rate: number;
   lines: JLine[]; auto: boolean; reverses?: string;
+  document?: import("./demo-data").SourceDocument; openingKey?: string;
 }
 
 export function validateEntry(inp: EntryInput, mode: "post" | "draft"): string[] {
@@ -276,14 +278,14 @@ export interface AppAlert {
   target?: { kind: "kpi"; key: string } | { kind: "entry"; id: string };
 }
 
-export function buildAlerts(es: JEntry[]): AppAlert[] {
+export function buildAlerts(es: JEntry[], items = ITEMS, _warehouses: import("./demo-data").Warehouse[] = []): AppAlert[] {
   const out: AppAlert[] = [];
   const credit = creditStatus(es).filter((c) => c.over > 0);
   for (const c of credit)
     out.push({ id: `cr-${c.party}`, level: "danger", title: `تجاوز حد الائتمان: ${c.name}`, detail: `الرصيد ${Math.round(c.balance).toLocaleString("en-US")} من حد ${c.limit.toLocaleString("en-US")} (تجاوز ${Math.round(c.over).toLocaleString("en-US")})`, target: { kind: "kpi", key: "ar" } });
   for (const a of findAnomalies(es))
     out.push({ id: a.id, level: a.level, title: a.level === "danger" ? "قيد غير متوازن" : "قيد غير طبيعي", detail: a.text, target: { kind: "entry", id: a.entryId } });
-  const low = ITEMS.filter((i) => i.stock <= i.reorder);
+  const low = items.filter((i) => i.stock <= i.reorder);
   if (low.length)
     out.push({ id: "low-stock", level: "warn", title: `${low.length} أصناف وصلت لحد إعادة الطلب`, detail: low.map((i) => i.name).slice(0, 3).join("، ") + (low.length > 3 ? " …" : ""), target: { kind: "kpi", key: "inventory" } });
   const hasDepr = posted(es).some((e) => e.type === "depreciation" && e.date.startsWith(DEMO_TODAY.slice(0, 7)));
@@ -380,3 +382,78 @@ export function answerQuestion(q: string, es: JEntry[], money: (v: number) => st
 }
 
 export const currencySymbol = (c: CurCode) => CURRENCIES[c].symbol;
+
+
+export type BuildEntryResult =
+  | { ok: true; entry: JEntry }
+  | { ok: false; errors: string[] };
+
+export function buildEntry(
+  entries: JEntry[],
+  input: EntryInput,
+  mode: "post" | "draft",
+  user: string,
+): BuildEntryResult {
+  const errors = validateEntry(input, mode);
+  if (errors.length) return { ok: false, errors };
+  const entry: JEntry = {
+    id: nextId(entries),
+    no: nextNo(entries, TYPE_PREFIX[input.type]),
+    date: input.date,
+    desc: input.desc.trim(),
+    type: input.type,
+    cur: input.cur,
+    rate: input.rate,
+    lines: input.lines.filter((line) => line.acc || line.dr || line.cr).map((line) => ({ ...line })),
+    status: mode === "post" ? "posted" : "draft",
+    auto: input.auto,
+    user,
+    reverses: input.reverses,
+    document: input.document,
+    openingKey: input.openingKey,
+  };
+  return { ok: true, entry };
+}
+
+export type BuildReversalResult =
+  | { ok: true; entry: JEntry }
+  | { ok: false; error: string };
+
+export function buildReversalEntry(
+  original: JEntry,
+  entries: JEntry[],
+  date: string,
+  user: string,
+  reason = "عكس القيد",
+): BuildReversalResult {
+  if (original.status !== "posted") return { ok: false, error: "لا يمكن عكس قيد غير مرحّل." };
+  if (original.type === "reversal" || original.reverses) return { ok: false, error: "لا يمكن عكس قيد عكسي." };
+  if (original.reversedBy || entries.some((entry) => entry.reverses === original.id)) {
+    return { ok: false, error: "تم عكس هذا القيد مسبقاً." };
+  }
+  if (!date || !reason.trim()) return { ok: false, error: "تاريخ وسبب العكس مطلوبان." };
+  const lines = original.lines.map((line) => ({
+    ...line, dr: line.cr, cr: line.dr,
+  }));
+  const totals = entryTotals(lines);
+  if (Math.abs(totals.diff) >= 0.005 || totals.dr <= 0) {
+    return { ok: false, error: "تعذر إنشاء قيد عكسي متوازن." };
+  }
+  const entry: JEntry = {
+    id: nextId(entries),
+    no: nextNo(entries, TYPE_PREFIX.reversal),
+    date,
+    desc: `${reason.trim()} – عكس ${original.no}`,
+    type: "reversal",
+    cur: original.cur,
+    rate: original.rate,
+    ...(original.baseRate === undefined ? {} : { baseRate: original.baseRate, baseRateCurrency: original.baseRateCurrency, rateBaseCurrency: original.rateBaseCurrency }),
+    lines,
+    status: "posted",
+    auto: true,
+    user,
+    reverses: original.id,
+    document: original.document,
+  };
+  return { ok: true, entry };
+}
