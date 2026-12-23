@@ -80,6 +80,7 @@ try {
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
   await page.getByText(/تم ترحيل الفاتورة .* بنجاح/).waitFor();
+  console.log("Purchase page after posting:", (await page.locator("body").innerText()).slice(-1600));
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
@@ -101,6 +102,7 @@ try {
   await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
   const stockRowAfterPurchase = page.getByRole("row").filter({ hasText: "P001" });
   await stockRowAfterPurchase.waitFor();
+  console.log("Inventory row after purchase:", await stockRowAfterPurchase.innerText());
   assert.match(await stockRowAfterPurchase.innerText(), /840/, "Purchase invoice should restore P001 stock to 840.");
 
   // Exercise a protected currency migration in this isolated browser profile.
