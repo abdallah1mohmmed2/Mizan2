@@ -453,7 +453,24 @@ export function buildReversalEntry(
     auto: true,
     user,
     reverses: original.id,
-    document: original.document,
+    document: original.document ? {
+      ...original.document,
+      kind: ({
+        purchase: "purchaseReturn",
+        purchaseReturn: "purchase",
+        sale: "salesReturn",
+        salesReturn: "sale",
+        stockIn: "stockOut",
+        stockOut: "stockIn",
+        transfer: "transfer",
+        receipt: "receipt",
+        payment: "payment",
+      } as const)[original.document.kind],
+      ...(original.document.kind === "transfer" ? {
+        fromWarehouseId: original.document.toWarehouseId,
+        toWarehouseId: original.document.fromWarehouseId,
+      } : {}),
+    } : undefined,
   };
   return { ok: true, entry };
 }
