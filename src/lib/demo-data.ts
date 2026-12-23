@@ -84,6 +84,7 @@ export interface Party {
   city: string;
   phone: string;
   cur?: CurCode;
+  active?: boolean;
 }
 
 export const PARTIES: Party[] = [
@@ -125,7 +126,7 @@ export interface SourceDocument {
   kind: "purchase" | "purchaseReturn" | "sale" | "salesReturn" | "receipt" | "payment" | "stockIn" | "stockOut" | "transfer";
   partyId: string; partyName: string; paidAmount: number; dueAmount: number;
   warehouseId?: string; fromWarehouseId?: string; toWarehouseId?: string;
-  originalEntryId?: string; allocatedAmount?: number; lines: SourceDocumentLine[];
+  originalEntryId?: string; allocatedAmount?: number; settlementAccount?: string; lines: SourceDocumentLine[];
 }
 export interface Warehouse { id: string; name: string; location: string; active: boolean }
 export interface CompanyProfile {
