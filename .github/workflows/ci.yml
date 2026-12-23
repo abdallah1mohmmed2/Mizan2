@@ -34,3 +34,7 @@ jobs:
         run: npm run lint
       - name: Production build
         run: npm run build
+      - name: Install Chromium for browser smoke tests
+        run: npx playwright install --with-deps chromium
+      - name: Production browser smoke test
+        run: npm run test:e2e
