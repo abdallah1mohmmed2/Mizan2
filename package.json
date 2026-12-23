@@ -8,13 +8,16 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "test:e2e": "node scripts/browser-smoke.mjs"
+    "test:e2e": "node scripts/browser-smoke.mjs",
+    "build:android": "BUILD_TARGET=android next build"
   },
   "dependencies": {
     "lucide-react": "^1.94.0",
     "next": "16.4.6",
     "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react-dom": "19.2.6",
+    "@capacitor/core": "^7.4.3",
+    "@capacitor/android": "^7.4.3"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.1.17",
@@ -28,6 +31,7 @@
     "typescript": "5.9.3",
     "fake-indexeddb": "^6.2.4",
     "tsx": "^4.20.6",
-    "playwright": "^1.56.1"
+    "playwright": "^1.56.1",
+    "@capacitor/cli": "^7.4.3"
   }
 }
