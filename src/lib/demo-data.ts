@@ -61,6 +61,7 @@ export const ACCOUNTS: Account[] = [
   { code: "4102", name: "مردودات المبيعات", type: "revenue", parent: "41", leaf: true, role: "salesReturn", nature: "dr" },
   { code: "42", name: "إيرادات أخرى", type: "revenue", parent: "4", leaf: false },
   { code: "4201", name: "أرباح فروق العملة", type: "revenue", parent: "42", leaf: true, role: "fxGain" },
+  { code: "4202", name: "إيرادات تسوية المخزون", type: "revenue", parent: "42", leaf: true },
   { code: "5", name: "التكاليف والمصروفات", type: "expense", leaf: false },
   { code: "51", name: "تكلفة المبيعات", type: "expense", parent: "5", leaf: false },
   { code: "5101", name: "تكلفة البضاعة المباعة", type: "expense", parent: "51", leaf: true, role: "cogs" },
@@ -74,6 +75,7 @@ export const ACCOUNTS: Account[] = [
   { code: "5207", name: "اتصالات وإنترنت", type: "expense", parent: "52", leaf: true },
   { code: "5208", name: "مصروفات عامة وإدارية", type: "expense", parent: "52", leaf: true },
   { code: "5209", name: "خسائر فروق العملة", type: "expense", parent: "52", leaf: true, role: "fxLoss" },
+  { code: "5210", name: "خسائر تسوية المخزون", type: "expense", parent: "52", leaf: true },
 ];
 
 export interface Party {
