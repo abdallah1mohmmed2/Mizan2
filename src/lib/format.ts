@@ -8,6 +8,14 @@ export const CURRENCIES: Record<CurCode, { name: string; symbol: string; dec: nu
 
 export const CUR_CODES: CurCode[] = ["YER", "SAR", "USD"];
 
+/** Local calendar date (not UTC), suitable for date inputs and journal documents. */
+export function localISODate(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export const AR_MONTHS = [
   "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
   "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",

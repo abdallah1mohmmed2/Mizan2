@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Plus, Printer, Ruler, Share2, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { CheckCircle2, Download, Eye, Pencil, Plus, Printer, Ruler, Search, Share2, Trash2 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
-import { Badge, Btn, ErrorList, Field, Panel, inputCls } from "@/components/ui/ui";
+import { Badge, Btn, ErrorList, Field, Modal, Panel, inputCls } from "@/components/ui/ui";
 import {
   computeMeteringLine,
   loadMeteringAccounts,
@@ -16,6 +16,7 @@ import {
   type MeteringLine,
 } from "@/lib/extra-modules-store";
 import { buildWhatsAppUrl, loadPrintSettings } from "@/lib/app-prefs";
+import { downloadCsv } from "@/lib/reports";
 import { CURRENCIES, CUR_CODES, fmtDate, fmtMoney, localISODate, round2, type CurCode } from "@/lib/format";
 
 const makeMeteringId = (prefix: string) =>
@@ -28,7 +29,8 @@ export function MeteringManager() {
   const [tab, setTab] = useState<"invoice" | "accounts">("invoice");
   const [errors, setErrors] = useState<string[]>([]);
 
-  // New Metering Account
+  // Metering Account form (add/edit)
+  const [editingAccId, setEditingAccId] = useState<string | null>(null);
   const [accName, setAccName] = useState("");
   const [accNote, setAccNote] = useState("");
   const [accFormula, setAccFormula] = useState<"lxw" | "axh" | "custom">("lxw");
@@ -43,12 +45,23 @@ export function MeteringManager() {
   const [cur, setCur] = useState<CurCode>(company.baseCurrency);
   const [unit, setUnit] = useState<"m" | "cm">("m");
   const [roundUnderOne, setRoundUnderOne] = useState(true);
+  const [discount, setDiscount] = useState("0");
+  const [taxRate, setTaxRate] = useState(() => String(company.defaultTaxRate ?? 0));
+  const [invNote, setInvNote] = useState("");
   const [dim1, setDim1] = useState("1");
   const [dim2, setDim2] = useState("1");
   const [qty, setQty] = useState("1");
   const [pricePerMeter, setPricePerMeter] = useState("0");
   const [lineNote, setLineNote] = useState("");
   const [lines, setLines] = useState<MeteringLine[]>([]);
+
+  // Saved invoices filters & modal
+  const [invSearch, setInvSearch] = useState("");
+  const [invStatus, setInvStatus] = useState<"all" | "posted" | "draft">("all");
+  const [invAccFilter, setInvAccFilter] = useState("all");
+  const [invFrom, setInvFrom] = useState("");
+  const [invTo, setInvTo] = useState("");
+  const [viewingInv, setViewingInv] = useState<MeteringInvoice | null>(null);
 
   useEffect(() => {
     let cancel = false;
@@ -74,25 +87,70 @@ export function MeteringManager() {
 
   const totalMeters = round2(lines.reduce((s, l) => s + l.totalMeters, 0));
   const totalQty = round2(lines.reduce((s, l) => s + l.qty, 0));
-  const totalAmount = round2(lines.reduce((s, l) => s + l.lineTotal, 0));
+  const subtotal = round2(lines.reduce((s, l) => s + l.lineTotal, 0));
+  const discountVal = round2(Math.min(subtotal, Math.max(0, Number(discount) || 0)));
+  const taxRateVal = Math.min(100, Math.max(0, Number(taxRate) || 0));
+  const taxable = round2(Math.max(0, subtotal - discountVal));
+  const taxAmount = taxRateVal > 0 ? round2((taxable * taxRateVal) / 100) : 0;
+  const totalAmount = round2(taxable + taxAmount);
 
-  const addAccount = () => {
-    if (!accName.trim()) { setErrors(["أدخل اسم حساب التمتير."]); return; }
-    const next: MeteringAccount = {
-      id: `MA-${Date.now()}`,
-      name: accName.trim(),
-      note: accNote.trim(),
-      formula: accFormula,
-      dim1Label: accDim1.trim() || "البعد الأول",
-      dim2Label: accDim2.trim() || "البعد الثاني",
-    };
-    const updated = [...mAccounts, next];
-    setMAccounts(updated);
-    saveMeteringAccounts(activeCompanyId, updated);
+  const resetAccForm = () => {
+    setEditingAccId(null);
     setAccName("");
     setAccNote("");
+    setAccFormula("lxw");
+    setAccDim1("الطول");
+    setAccDim2("العرض");
+  };
+
+  const saveAccount = () => {
+    if (!accName.trim()) { setErrors(["أدخل اسم حساب التمتير."]); return; }
+    let updated: MeteringAccount[];
+    if (editingAccId) {
+      updated = mAccounts.map((a) => a.id === editingAccId ? {
+        ...a,
+        name: accName.trim(),
+        note: accNote.trim(),
+        formula: accFormula,
+        dim1Label: accDim1.trim() || "البعد الأول",
+        dim2Label: accDim2.trim() || "البعد الثاني",
+      } : a);
+      toast("success", "تم تحديث حساب التمتير");
+    } else {
+      const next: MeteringAccount = {
+        id: makeMeteringId("MA"),
+        name: accName.trim(),
+        note: accNote.trim(),
+        formula: accFormula,
+        dim1Label: accDim1.trim() || "البعد الأول",
+        dim2Label: accDim2.trim() || "البعد الثاني",
+      };
+      updated = [...mAccounts, next];
+      toast("success", "تمت إضافة حساب التمتير");
+    }
+    setMAccounts(updated);
+    saveMeteringAccounts(activeCompanyId, updated);
+    resetAccForm();
     setErrors([]);
-    toast("success", "تمت إضافة حساب التمتير");
+  };
+
+  const startEditAccount = (a: MeteringAccount) => {
+    setEditingAccId(a.id);
+    setAccName(a.name);
+    setAccNote(a.note);
+    setAccFormula(a.formula);
+    setAccDim1(a.dim1Label);
+    setAccDim2(a.dim2Label);
+  };
+
+  const deleteAccount = (a: MeteringAccount) => {
+    if (mAccounts.length <= 1) { toast("warn", "يجب إبقاء حساب تمتير واحد على الأقل"); return; }
+    const updated = mAccounts.filter((x) => x.id !== a.id);
+    setMAccounts(updated);
+    saveMeteringAccounts(activeCompanyId, updated);
+    if (selectedAccId === a.id) setSelectedAccId(updated[0].id);
+    if (editingAccId === a.id) resetAccForm();
+    toast("info", "تم حذف حساب التمتير", a.name);
   };
 
   const addLine = () => {
@@ -101,7 +159,7 @@ export function MeteringManager() {
     setLines((prev) => [
       ...prev,
       {
-        id: `ML-${Date.now()}-${prev.length}`,
+        id: makeMeteringId("ML"),
         dim1: Number(dim1) || 0,
         dim2: Number(dim2) || 0,
         qty: Number(qty) || 0,
@@ -113,33 +171,35 @@ export function MeteringManager() {
     setLineNote("");
   };
 
+  const postEntryForInvoice = (inv: MeteringInvoice): { ok: true; entryNo: string } | { ok: false; errors: string[] } => {
+    const rate = inv.cur === company.baseCurrency ? 1 : rates[inv.cur];
+    const netRevenue = round2((inv.subtotal ?? inv.totalAmount) - (inv.discount ?? 0));
+    const vat = round2(inv.taxAmount ?? 0);
+    const entryLines = [
+      { acc: inv.partyId ? "1121" : "1101", dr: inv.totalAmount, cr: 0, party: inv.partyId || undefined, memo: inv.no },
+      { acc: "4101", dr: 0, cr: netRevenue > 0 ? netRevenue : inv.totalAmount, memo: `${inv.totalMeters} متر` },
+      ...(vat > 0 ? [{ acc: "2103", dr: 0, cr: vat, memo: `ضريبة تمتير (${inv.taxRate ?? 0}%)` }] : []),
+    ];
+    const res = submitEntry(
+      {
+        date: inv.date,
+        type: "sales",
+        cur: inv.cur,
+        rate,
+        auto: false,
+        desc: `فاتورة تمتير ومقاسات ${inv.no} — ${inv.customerName}${inv.jobName ? ` (${inv.jobName})` : ""}`,
+        lines: entryLines,
+      },
+      "post",
+    );
+    if (!res.ok || !res.entry) return { ok: false, errors: res.errors };
+    return { ok: true, entryNo: res.entry.no };
+  };
+
   const saveAndPostInvoice = (postEntry: boolean) => {
     if (lines.length === 0) { setErrors(["أضف سطر مقاسات واحد على الأقل."]); return; }
     const cust = customerName.trim() || parties.find((p) => p.id === partyId)?.name || "عميل نقدي";
     const no = `MTR-${String(invoices.length + 1).padStart(4, "0")}`;
-    let postedEntryNo: string | undefined;
-
-    if (postEntry) {
-      const rate = cur === company.baseCurrency ? 1 : rates[cur];
-      const res = submitEntry(
-        {
-          date: localISODate(),
-          type: "sales",
-          cur,
-          rate,
-          auto: false,
-          desc: `فاتورة تمتير ومقاسات ${no} — ${cust}${jobName ? ` (${jobName})` : ""}`,
-          lines: [
-            { acc: partyId ? "1121" : "1101", dr: totalAmount, cr: 0, party: partyId || undefined, memo: no },
-            { acc: "4101", dr: 0, cr: totalAmount, memo: `${totalMeters} متر` },
-          ],
-        },
-        "post",
-      );
-      if (!res.ok) { setErrors(res.errors); return; }
-      postedEntryNo = res.entry?.no;
-    }
-
     const inv: MeteringInvoice = {
       id: makeMeteringId("MI"),
       no,
@@ -154,16 +214,40 @@ export function MeteringManager() {
       lines,
       totalMeters,
       totalQty,
+      subtotal,
+      discount: discountVal,
+      taxRate: taxRateVal,
+      taxAmount,
       totalAmount,
-      postedEntryNo,
+      note: invNote.trim() || undefined,
     };
+
+    if (postEntry) {
+      const posted = postEntryForInvoice(inv);
+      if (!posted.ok) { setErrors(posted.errors); return; }
+      inv.postedEntryNo = posted.entryNo;
+    }
+
     const next = [inv, ...invoices];
     setInvoices(next);
     saveMeteringInvoices(activeCompanyId, next);
     setLines([]);
     setJobName("");
+    setDiscount("0");
+    setInvNote("");
     setErrors([]);
-    toast("success", postEntry ? "تم حفظ وترحيل فاتورة التمتير" : "تم حفظ مسودة التمتير", postedEntryNo || no);
+    toast("success", postEntry ? "تم حفظ وترحيل فاتورة التمتير" : "تم حفظ مسودة التمتير", inv.postedEntryNo || no);
+  };
+
+  const postSavedDraft = (inv: MeteringInvoice) => {
+    if (inv.postedEntryNo) return;
+    const posted = postEntryForInvoice(inv);
+    if (!posted.ok) { toast("error", "تعذر ترحيل المسودة", posted.errors[0]); return; }
+    const next = invoices.map((r) => r.id === inv.id ? { ...r, postedEntryNo: posted.entryNo } : r);
+    setInvoices(next);
+    saveMeteringInvoices(activeCompanyId, next);
+    if (viewingInv?.id === inv.id) setViewingInv({ ...inv, postedEntryNo: posted.entryNo });
+    toast("success", "تم ترحيل فاتورة التمتير للحسابات", posted.entryNo);
   };
 
   const deleteInvoice = (inv: MeteringInvoice) => {
@@ -178,27 +262,71 @@ export function MeteringManager() {
     const next = invoices.filter((r) => r.id !== inv.id);
     setInvoices(next);
     saveMeteringInvoices(activeCompanyId, next);
+    if (viewingInv?.id === inv.id) setViewingInv(null);
     toast("info", "نُقلت إلى سلة المحذوفات", inv.no);
   };
 
-  const shareWhatsApp = (inv: MeteringInvoice) => {
+  const filteredInvoices = useMemo(() => {
+    const q = invSearch.trim().toLowerCase();
+    return invoices
+      .filter((inv) => (invStatus === "all" ? true : invStatus === "posted" ? Boolean(inv.postedEntryNo) : !inv.postedEntryNo))
+      .filter((inv) => (invAccFilter === "all" ? true : inv.accountId === invAccFilter))
+      .filter((inv) => (!invFrom || inv.date >= invFrom) && (!invTo || inv.date <= invTo))
+      .filter((inv) => !q || `${inv.no} ${inv.customerName} ${inv.jobName} ${inv.note ?? ""}`.toLowerCase().includes(q));
+  }, [invoices, invSearch, invStatus, invAccFilter, invFrom, invTo]);
+
+  const exportInvoicesCsv = () => {
+    downloadCsv(
+      `metering-invoices-${localISODate()}`,
+      ["الرقم", "التاريخ", "الحساب", "الزبون", "العمل", "الأمتار", "القطع", "المجموع", "الخصم", "الضريبة", "الإجمالي", "العملة", "القيد"],
+      filteredInvoices.map((inv) => [
+        inv.no,
+        inv.date,
+        mAccounts.find((a) => a.id === inv.accountId)?.name ?? inv.accountId,
+        inv.customerName,
+        inv.jobName,
+        inv.totalMeters,
+        inv.totalQty,
+        inv.subtotal ?? inv.totalAmount,
+        inv.discount ?? 0,
+        inv.taxAmount ?? 0,
+        inv.totalAmount,
+        inv.cur,
+        inv.postedEntryNo ?? "مسودة",
+      ]),
+    );
+  };
+
+  const getWhatsAppHref = (inv: MeteringInvoice) => {
     const p = parties.find((x) => x.id === inv.partyId);
     const ps = loadPrintSettings();
     const txt = `فاتورة تمتير ومقاسات ${inv.no}\nالعميل: ${inv.customerName}\nالعمل: ${inv.jobName || "—"}\nإجمالي الأمتار: ${inv.totalMeters} م²\nعدد القطع: ${inv.totalQty}\nالإجمالي: ${fmtMoney(inv.totalAmount, inv.cur)}\n${company.name}`;
-    window.open(buildWhatsAppUrl(p?.phone || "", txt, ps.whatsappCountryCode), "_blank", "noopener,noreferrer");
+    return buildWhatsAppUrl(p?.phone || "", txt, ps.whatsappCountryCode);
   };
+
+  const accNameById = (id: string) => mAccounts.find((a) => a.id === id)?.name ?? "—";
 
   return (
     <div className="mx-auto max-w-[1200px] space-y-4">
+      <div className="print-only mb-3 border-b-2 border-accent pb-2 text-center">
+        {company.logoDataUrl && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={company.logoDataUrl} alt={company.name} className="mx-auto mb-1 h-12 object-contain" />
+        )}
+        <div className="text-lg font-extrabold">{company.name} — سجل فواتير التمتير والمقاسات</div>
+        <div className="text-xs">عدد الفواتير: {filteredInvoices.length}</div>
+      </div>
+
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <nav className="mb-0.5 text-xs text-muted">المبيعات والمشتريات / <span className="font-bold text-navy-800">التمتير والمقاسات</span></nav>
+          <nav className="no-print mb-0.5 text-xs text-muted">المبيعات والمشتريات / <span className="font-bold text-navy-800">التمتير والمقاسات</span></nav>
           <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">وحدة التمتير والمقاسات</h1>
-          <p className="text-xs text-muted">تخصيص صيغ الأبعاد (طول × عرض / مساحة × ارتفاع / أخرى)، قاعدة تقريب أقل من متر إلى متر، وترحيل فوري إلى الحسابات.</p>
+          <p className="text-xs text-muted">تخصيص صيغ الأبعاد، الخصم والضريبة، تقريب أقل من متر إلى متر، معاينة وطباعة الفواتير المفردة، وترحيل فوري إلى الحسابات.</p>
         </div>
-        <div className="flex gap-1.5">
+        <div className="no-print flex flex-wrap gap-1.5">
           <Btn size="sm" variant={tab === "invoice" ? "primary" : "ghost"} onClick={() => setTab("invoice")}>فاتورة مقاسات</Btn>
-          <Btn size="sm" variant={tab === "accounts" ? "primary" : "ghost"} onClick={() => setTab("accounts")}>حسابات التمتير</Btn>
+          <Btn size="sm" variant={tab === "accounts" ? "primary" : "ghost"} onClick={() => setTab("accounts")}>حسابات التمتير ({mAccounts.length})</Btn>
+          <Btn size="sm" onClick={exportInvoicesCsv} disabled={filteredInvoices.length === 0}><Download size={14} /> تصدير</Btn>
           <Btn size="sm" onClick={() => window.print()}><Printer size={14} /> طباعة</Btn>
         </div>
       </header>
@@ -206,7 +334,7 @@ export function MeteringManager() {
       <ErrorList errors={errors} />
 
       {tab === "accounts" && (
-        <Panel title="إضافة حساب / صيغة تمتير جديدة" icon={<Ruler size={16} className="text-blue-mid" />} bodyClass="p-4 space-y-4">
+        <Panel title={editingAccId ? "تعديل حساب / صيغة تمتير" : "إضافة حساب / صيغة تمتير جديدة"} icon={<Ruler size={16} className="text-blue-mid" />} bodyClass="p-4 space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 items-end">
             <Field label="اسم الحساب"><input value={accName} onChange={(e) => setAccName(e.target.value)} className={inputCls} placeholder="رخام، ألمنيوم، زجاج…" /></Field>
             <Field label="صيغة الأبعاد">
@@ -223,15 +351,26 @@ export function MeteringManager() {
             </Field>
             <Field label="مسمى البعد الأول"><input value={accDim1} onChange={(e) => setAccDim1(e.target.value)} className={inputCls} /></Field>
             <Field label="مسمى البعد الثاني"><input value={accDim2} onChange={(e) => setAccDim2(e.target.value)} className={inputCls} /></Field>
-            <Btn variant="primary" onClick={addAccount}><Plus size={14} /> إضافة الحساب</Btn>
+            <div className="flex gap-1.5">
+              <Btn variant="primary" onClick={saveAccount} className="flex-1"><Plus size={14} /> {editingAccId ? "حفظ" : "إضافة"}</Btn>
+              {editingAccId && <Btn onClick={resetAccForm}>إلغاء</Btn>}
+            </div>
           </div>
           <Field label="ملاحظة"><input value={accNote} onChange={(e) => setAccNote(e.target.value)} className={inputCls} /></Field>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {mAccounts.map((a) => (
-              <div key={a.id} className="rounded-lg border border-line bg-slate-50 p-3">
-                <div className="font-bold text-navy-900">{a.name}</div>
-                <div className="mt-1 text-xs text-muted">{a.dim1Label} × {a.dim2Label}</div>
-                {a.note && <div className="mt-1 text-[11px] text-muted">{a.note}</div>}
+              <div key={a.id} className={`rounded-lg border p-3 ${editingAccId === a.id ? "border-blue-mid bg-blue-soft/30" : "border-line bg-slate-50"}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-navy-900">{a.name}</div>
+                    <div className="mt-1 text-xs text-muted">{a.dim1Label} × {a.dim2Label}</div>
+                    {a.note && <div className="mt-1 text-[11px] text-muted">{a.note}</div>}
+                  </div>
+                  <div className="flex shrink-0 gap-1">
+                    <Btn size="sm" variant="ghost" onClick={() => startEditAccount(a)} title="تعديل"><Pencil size={13} /></Btn>
+                    <Btn size="sm" variant="ghost" onClick={() => deleteAccount(a)} title="حذف"><Trash2 size={13} className="text-bad" /></Btn>
+                  </div>
+                </div>
               </div>
             ))}
           </div>
@@ -240,7 +379,7 @@ export function MeteringManager() {
 
       {tab === "invoice" && (
         <>
-          <Panel title="مقاس / فاتورة تمتير جديدة" icon={<Ruler size={16} className="text-blue-mid" />} bodyClass="p-4 space-y-3">
+          <Panel className="no-print" title="مقاس / فاتورة تمتير جديدة" icon={<Ruler size={16} className="text-blue-mid" />} bodyClass="p-4 space-y-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Field label="مجموعة / حساب التمتير">
                 <select value={selectedAccId} onChange={(e) => setSelectedAccId(e.target.value)} className={inputCls}>
@@ -270,6 +409,15 @@ export function MeteringManager() {
                   <option value="cm">سنتيمتر (cm)</option>
                 </select>
               </Field>
+              <Field label={`خصم الفاتورة (${CURRENCIES[cur].symbol})`}>
+                <input type="number" step="any" min="0" value={discount} onChange={(e) => setDiscount(e.target.value)} className={`${inputCls} num`} />
+              </Field>
+              <Field label="ضريبة القيمة المضافة (%)">
+                <input type="number" step="0.5" min="0" max="100" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} className={`${inputCls} num`} />
+              </Field>
+              <Field label="ملاحظة عامة" className="sm:col-span-2">
+                <input value={invNote} onChange={(e) => setInvNote(e.target.value)} className={inputCls} placeholder="شروط التركيب أو التسليم…" />
+              </Field>
               <label className="flex items-center gap-2 self-end rounded-md border border-line bg-slate-50 px-3 py-2 text-xs font-bold sm:col-span-2">
                 <input type="checkbox" checked={roundUnderOne} onChange={(e) => setRoundUnderOne(e.target.checked)} />
                 أقل من المتر يُحسب متراً كاملاً؟
@@ -293,43 +441,63 @@ export function MeteringManager() {
             </div>
 
             {lines.length > 0 && (
-              <div className="scroll-thin overflow-x-auto rounded border border-line">
-                <table className="w-full min-w-[640px] text-xs">
-                  <thead className="bg-navy-50 font-bold">
-                    <tr>
-                      <th className="p-2 text-center">{activeAcc?.dim1Label}</th>
-                      <th className="p-2 text-center">{activeAcc?.dim2Label}</th>
-                      <th className="p-2 text-center">العدد</th>
-                      <th className="p-2 text-center">الأمتار</th>
-                      <th className="p-2 text-end">سعر المتر</th>
-                      <th className="p-2 text-end">الإجمالي</th>
-                      <th className="p-2 text-start">ملاحظة</th>
-                      <th className="p-2" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {lines.map((l) => (
-                      <tr key={l.id} className="border-t border-line">
-                        <td className="num p-2 text-center">{l.dim1} {unit}</td>
-                        <td className="num p-2 text-center">{l.dim2} {unit}</td>
-                        <td className="num p-2 text-center">{l.qty}</td>
-                        <td className="num p-2 text-center font-bold">{l.totalMeters} م²</td>
-                        <td className="num p-2 text-end">{fmtMoney(l.pricePerMeter, cur)}</td>
-                        <td className="num p-2 text-end font-bold">{fmtMoney(l.lineTotal, cur)}</td>
-                        <td className="p-2 text-muted">{l.note || "—"}</td>
-                        <td className="p-2 text-center"><button onClick={() => setLines(lines.filter((x) => x.id !== l.id))} className="text-bad"><Trash2 size={13} /></button></td>
+              <>
+                <div className="divide-y divide-line rounded border border-line md:hidden">
+                  {lines.map((l) => (
+                    <div key={l.id} className="space-y-1 p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="num font-bold text-navy-900">{l.dim1} × {l.dim2} {unit} (عدد {l.qty})</span>
+                        <button type="button" onClick={() => setLines(lines.filter((x) => x.id !== l.id))} aria-label="حذف السطر" className="text-bad"><Trash2 size={14} /></button>
+                      </div>
+                      <div className="flex flex-wrap justify-between gap-2 text-[11px] text-muted">
+                        <span>الأمتار: <b className="num text-blue-mid">{l.totalMeters} م²</b></span>
+                        <span>سعر المتر: <b className="num">{fmtMoney(l.pricePerMeter, cur)}</b></span>
+                        <span className="num font-extrabold text-navy-900">{fmtMoney(l.lineTotal, cur)}</span>
+                      </div>
+                      {l.note && <div className="text-[11px] text-muted">{l.note}</div>}
+                    </div>
+                  ))}
+                </div>
+                <div className="scroll-thin hidden overflow-x-auto rounded border border-line md:block">
+                  <table className="w-full min-w-[640px] text-xs">
+                    <thead className="bg-navy-50 font-bold">
+                      <tr>
+                        <th className="p-2 text-center">{activeAcc?.dim1Label}</th>
+                        <th className="p-2 text-center">{activeAcc?.dim2Label}</th>
+                        <th className="p-2 text-center">العدد</th>
+                        <th className="p-2 text-center">الأمتار</th>
+                        <th className="p-2 text-end">سعر المتر</th>
+                        <th className="p-2 text-end">الإجمالي</th>
+                        <th className="p-2 text-start">ملاحظة</th>
+                        <th className="p-2" />
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {lines.map((l) => (
+                        <tr key={l.id} className="border-t border-line">
+                          <td className="num p-2 text-center">{l.dim1} {unit}</td>
+                          <td className="num p-2 text-center">{l.dim2} {unit}</td>
+                          <td className="num p-2 text-center">{l.qty}</td>
+                          <td className="num p-2 text-center font-bold">{l.totalMeters} م²</td>
+                          <td className="num p-2 text-end">{fmtMoney(l.pricePerMeter, cur)}</td>
+                          <td className="num p-2 text-end font-bold">{fmtMoney(l.lineTotal, cur)}</td>
+                          <td className="p-2 text-muted">{l.note || "—"}</td>
+                          <td className="p-2 text-center"><button type="button" onClick={() => setLines(lines.filter((x) => x.id !== l.id))} aria-label="حذف السطر" className="text-bad"><Trash2 size={13} /></button></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-navy-50 p-3">
-              <div className="flex flex-wrap gap-4 text-xs font-bold text-navy-900">
-                <span>إجمالي الأمتار: <span className="num text-blue-mid">{totalMeters} م²</span></span>
-                <span>إجمالي العدد: <span className="num">{totalQty}</span></span>
-                <span className="text-sm">إجمالي الفاتورة: <span className="num text-ok">{fmtMoney(totalAmount, cur)}</span></span>
+              <div className="flex flex-wrap gap-3 text-xs font-bold text-navy-900">
+                <span>الأمتار: <span className="num text-blue-mid">{totalMeters} م²</span></span>
+                <span>المجموع: <span className="num">{fmtMoney(subtotal, cur)}</span></span>
+                {discountVal > 0 && <span>الخصم: <span className="num text-bad">-{fmtMoney(discountVal, cur)}</span></span>}
+                {taxAmount > 0 && <span>الضريبة ({taxRateVal}%): <span className="num text-warn">{fmtMoney(taxAmount, cur)}</span></span>}
+                <span className="text-sm">الصافي: <span className="num text-ok">{fmtMoney(totalAmount, cur)}</span></span>
               </div>
               <div className="flex gap-2">
                 <Btn size="sm" onClick={() => saveAndPostInvoice(false)}>حفظ كمسودة</Btn>
@@ -338,43 +506,163 @@ export function MeteringManager() {
             </div>
           </Panel>
 
-          <Panel title={`فواتير التمتير المحفوظة (${invoices.length})`}>
-            <div className="scroll-thin overflow-x-auto">
-              <table className="w-full min-w-[700px] text-[13px]">
+          <Panel title={`فواتير التمتير المحفوظة (${filteredInvoices.length})`}>
+            <div className="no-print grid grid-cols-1 gap-2 border-b border-line p-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="relative lg:col-span-2">
+                <Search size={14} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-muted" />
+                <input value={invSearch} onChange={(e) => setInvSearch(e.target.value)} placeholder="بحث بالرقم، الزبون، العمل، أو الملاحظة…" className={`${inputCls} h-9 ps-8`} />
+              </div>
+              <select value={invAccFilter} onChange={(e) => setInvAccFilter(e.target.value)} className={`${inputCls} h-9`}>
+                <option value="all">كل حسابات التمتير</option>
+                {mAccounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+              <select value={invStatus} onChange={(e) => setInvStatus(e.target.value as "all" | "posted" | "draft")} className={`${inputCls} h-9`}>
+                <option value="all">كل الحالات</option>
+                <option value="posted">مرحّلة</option>
+                <option value="draft">مسودة</option>
+              </select>
+              <div className="flex gap-1.5">
+                <input type="date" value={invFrom} onChange={(e) => setInvFrom(e.target.value)} aria-label="من تاريخ" className={`${inputCls} h-9 text-xs`} />
+                <input type="date" value={invTo} onChange={(e) => setInvTo(e.target.value)} aria-label="إلى تاريخ" className={`${inputCls} h-9 text-xs`} />
+              </div>
+            </div>
+
+            <div className="divide-y divide-line md:hidden">
+              {filteredInvoices.map((inv) => (
+                <div key={inv.id} className="space-y-1.5 p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="num font-bold text-blue-mid">{inv.no}</span>
+                    {inv.postedEntryNo ? <Badge tone="green">{inv.postedEntryNo}</Badge> : <Badge tone="gray">مسودة</Badge>}
+                  </div>
+                  <div className="font-bold text-navy-900">{inv.customerName}{inv.jobName && <span className="font-normal text-muted"> • {inv.jobName}</span>}</div>
+                  <div className="flex flex-wrap justify-between gap-2 text-[11px] text-muted">
+                    <span>{fmtDate(inv.date)} • {accNameById(inv.accountId)}</span>
+                    <span className="num">{inv.totalMeters} م² ({inv.totalQty})</span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="num font-extrabold text-navy-900">{fmtMoney(inv.totalAmount, inv.cur)}</span>
+                    <div className="flex items-center gap-1">
+                      <Btn size="sm" variant="ghost" onClick={() => setViewingInv(inv)} title="معاينة وطباعة"><Eye size={14} /></Btn>
+                      {!inv.postedEntryNo && <Btn size="sm" variant="ghost" onClick={() => postSavedDraft(inv)} title="ترحيل للحسابات"><CheckCircle2 size={14} className="text-ok" /></Btn>}
+                      <a href={getWhatsAppHref(inv)} target="_blank" rel="noopener noreferrer" title="مشاركة واتساب" className="rounded p-1.5 text-ok hover:bg-ok-soft"><Share2 size={14} /></a>
+                      <Btn size="sm" variant="ghost" onClick={() => deleteInvoice(inv)} title="نقل لسلة المحذوفات"><Trash2 size={14} className="text-bad" /></Btn>
+                    </div>
+                  </div>
+                </div>
+              ))}
+              {filteredInvoices.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد فواتير تمتير مطابقة.</div>}
+            </div>
+
+            <div className="scroll-thin hidden overflow-x-auto md:block print:block">
+              <table className="w-full min-w-[780px] text-[13px]">
                 <thead className="bg-navy-50 text-xs font-bold text-navy-900">
                   <tr>
                     <th className="px-3 py-2 text-start">الرقم</th>
                     <th className="px-3 py-2 text-start">التاريخ</th>
+                    <th className="px-3 py-2 text-start">الحساب</th>
                     <th className="px-3 py-2 text-start">الزبون / العمل</th>
                     <th className="px-3 py-2 text-center">الأمتار</th>
                     <th className="px-3 py-2 text-end">الإجمالي</th>
                     <th className="px-3 py-2 text-center">القيد</th>
-                    <th className="px-3 py-2 text-center">إجراءات</th>
+                    <th className="no-print px-3 py-2 text-center">إجراءات</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {invoices.map((inv) => (
-                    <tr key={inv.id} className="border-t border-line">
+                  {filteredInvoices.map((inv) => (
+                    <tr key={inv.id} className="border-t border-line hover:bg-blue-soft/30">
                       <td className="num px-3 py-2 font-bold text-blue-mid">{inv.no}</td>
                       <td className="num px-3 py-2 text-xs">{fmtDate(inv.date)}</td>
+                      <td className="px-3 py-2 text-xs text-muted">{accNameById(inv.accountId)}</td>
                       <td className="px-3 py-2 font-semibold">{inv.customerName} {inv.jobName && <span className="text-xs text-muted">• {inv.jobName}</span>}</td>
                       <td className="num px-3 py-2 text-center">{inv.totalMeters} م² ({inv.totalQty})</td>
                       <td className="num px-3 py-2 text-end font-bold">{fmtMoney(inv.totalAmount, inv.cur)}</td>
                       <td className="px-3 py-2 text-center">{inv.postedEntryNo ? <Badge tone="green">{inv.postedEntryNo}</Badge> : <Badge tone="gray">مسودة</Badge>}</td>
-                      <td className="px-3 py-2">
+                      <td className="no-print px-3 py-2">
                         <div className="flex items-center justify-center gap-1">
-                          <Btn size="sm" variant="ghost" onClick={() => shareWhatsApp(inv)} title="مشاركة واتساب"><Share2 size={14} className="text-ok" /></Btn>
+                          <Btn size="sm" variant="ghost" onClick={() => setViewingInv(inv)} title="معاينة وطباعة"><Eye size={14} /></Btn>
+                          {!inv.postedEntryNo && (
+                            <Btn size="sm" variant="ghost" onClick={() => postSavedDraft(inv)} title="ترحيل للحسابات"><CheckCircle2 size={14} className="text-ok" /></Btn>
+                          )}
+                          <a href={getWhatsAppHref(inv)} target="_blank" rel="noopener noreferrer" title="مشاركة واتساب" className="rounded p-1.5 text-ok hover:bg-ok-soft"><Share2 size={14} /></a>
                           <Btn size="sm" variant="ghost" onClick={() => deleteInvoice(inv)} title="نقل لسلة المحذوفات"><Trash2 size={14} className="text-bad" /></Btn>
                         </div>
                       </td>
                     </tr>
                   ))}
-                  {invoices.length === 0 && <tr><td colSpan={7} className="p-6 text-center text-muted">لا توجد فواتير تمتير محفوظة بعد.</td></tr>}
+                  {filteredInvoices.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-muted">لا توجد فواتير تمتير مطابقة.</td></tr>}
                 </tbody>
               </table>
             </div>
           </Panel>
         </>
+      )}
+
+      {viewingInv && (
+        <Modal
+          title={`فاتورة تمتير: ${viewingInv.no}`}
+          subtitle={`${viewingInv.customerName} • ${fmtDate(viewingInv.date)} • ${accNameById(viewingInv.accountId)}`}
+          onClose={() => setViewingInv(null)}
+          size="lg"
+          headerExtra={<Btn size="sm" onClick={() => window.print()}><Printer size={14} /> طباعة</Btn>}
+          footer={
+            <div className="no-print flex w-full items-center justify-between gap-2">
+              <div className="flex gap-1.5">
+                {!viewingInv.postedEntryNo && <Btn variant="primary" size="sm" onClick={() => postSavedDraft(viewingInv)}><CheckCircle2 size={14} /> ترحيل للحسابات</Btn>}
+                <a href={getWhatsAppHref(viewingInv)} target="_blank" rel="noopener noreferrer" className="inline-flex h-8 items-center gap-1 rounded-md border border-line px-3 text-xs font-bold text-ok hover:bg-ok-soft"><Share2 size={13} /> واتساب</a>
+              </div>
+              <Btn size="sm" onClick={() => setViewingInv(null)}>إغلاق</Btn>
+            </div>
+          }
+        >
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-slate-50 p-3 text-xs">
+              <div>
+                <div className="font-bold text-navy-900">{company.name}</div>
+                {viewingInv.jobName && <div className="text-muted">المشروع / العمل: {viewingInv.jobName}</div>}
+              </div>
+              <div className="text-end">
+                {viewingInv.postedEntryNo ? <Badge tone="green">مرحّلة: {viewingInv.postedEntryNo}</Badge> : <Badge tone="gray">مسودة</Badge>}
+                <div className="mt-1 text-muted">الوحدة: {viewingInv.unit === "cm" ? "سنتيمتر" : "متر"}</div>
+              </div>
+            </div>
+            <div className="scroll-thin overflow-x-auto rounded border border-line">
+              <table className="w-full min-w-[540px] text-xs">
+                <thead className="bg-navy-50 font-bold">
+                  <tr>
+                    <th className="p-2 text-center">البعد الأول</th>
+                    <th className="p-2 text-center">البعد الثاني</th>
+                    <th className="p-2 text-center">العدد</th>
+                    <th className="p-2 text-center">الأمتار</th>
+                    <th className="p-2 text-end">سعر المتر</th>
+                    <th className="p-2 text-end">الإجمالي</th>
+                    <th className="p-2 text-start">ملاحظة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {viewingInv.lines.map((l) => (
+                    <tr key={l.id} className="border-t border-line">
+                      <td className="num p-2 text-center">{l.dim1} {viewingInv.unit}</td>
+                      <td className="num p-2 text-center">{l.dim2} {viewingInv.unit}</td>
+                      <td className="num p-2 text-center">{l.qty}</td>
+                      <td className="num p-2 text-center font-bold">{l.totalMeters} م²</td>
+                      <td className="num p-2 text-end">{fmtMoney(l.pricePerMeter, viewingInv.cur)}</td>
+                      <td className="num p-2 text-end font-bold">{fmtMoney(l.lineTotal, viewingInv.cur)}</td>
+                      <td className="p-2 text-muted">{l.note || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="grid grid-cols-2 gap-2 rounded-lg border border-line bg-navy-50/50 p-3 text-xs sm:grid-cols-4">
+              <div><span className="text-muted">إجمالي الأمتار:</span> <b className="num">{viewingInv.totalMeters} م²</b></div>
+              <div><span className="text-muted">المجموع:</span> <b className="num">{fmtMoney(viewingInv.subtotal ?? viewingInv.totalAmount, viewingInv.cur)}</b></div>
+              <div><span className="text-muted">الخصم / الضريبة:</span> <b className="num">{fmtMoney(viewingInv.discount ?? 0, viewingInv.cur)} / {fmtMoney(viewingInv.taxAmount ?? 0, viewingInv.cur)}</b></div>
+              <div><span className="text-muted">الإجمالي النهائي:</span> <b className="num text-ok">{fmtMoney(viewingInv.totalAmount, viewingInv.cur)}</b></div>
+            </div>
+            {viewingInv.note && <div className="text-xs text-muted"><b>ملاحظة:</b> {viewingInv.note}</div>}
+            {company.invoiceFooter && <div className="border-t border-line pt-2 text-center text-[11px] text-muted">{company.invoiceFooter}</div>}
+          </div>
+        </Modal>
       )}
     </div>
   );

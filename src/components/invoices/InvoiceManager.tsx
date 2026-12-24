@@ -6,9 +6,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  Download,
   FileText,
   Filter,
   MessageCircle,
+  Pencil,
   Plus,
   Printer,
   Receipt,
@@ -22,6 +24,8 @@ import {
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { BarcodeScannerModal } from "@/components/inventory/BarcodeTools";
+import { ReceiptCameraButton, VoiceInputButton } from "@/components/modals/quick/QuickWidgets";
+import { parseVoiceItemCommand } from "@/lib/voice-parse";
 import { InvoicePrintModal } from "./InvoicePrintModal";
 import { Badge, Btn, Modal, inputCls } from "@/components/ui/ui";
 import type { JEntry, SourceDocumentLine } from "@/lib/demo-data";
@@ -39,11 +43,12 @@ import {
 } from "@/lib/format";
 import {
   buildInvoiceJournalLines,
-  classifyInvoicePayStatus,
   computeInvoiceTotals,
   computeUpdatedItemCost,
+  exportInvoicesCsv,
   filterInvoiceRegister,
-  getInvoiceDocTotal,
+  getInvoiceEffectiveAmounts,
+  isInvoiceOverdue,
   summarizeInvoiceRegister,
   type InvoiceKind,
   type InvoiceMode,
@@ -87,10 +92,12 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
     accounts,
     items,
     warehouses,
+    costCenters,
     rates,
     company,
     money,
     submitEntry,
+    updateDraft,
     postDraft,
     deleteDraft,
     reverseEntry,
@@ -124,6 +131,10 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
   const [updateCostOnPurchase, setUpdateCostOnPurchase] = useState(false);
   const [overrideLimit, setOverrideLimit] = useState(false);
   const [lines, setLines] = useState<FormLine[]>([initialLine()]);
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [salesRep, setSalesRep] = useState("");
+  const [costCenter, setCostCenter] = useState("");
+  const [attachment, setAttachment] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
   const [savedEntry, setSavedEntry] = useState<JEntry | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -207,7 +218,16 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
     [entries, kind, search, filterCur, filterPay, filterStatus, from, to],
   );
 
-  const summary = useMemo(() => summarizeInvoiceRegister(filteredDocs), [filteredDocs]);
+  const today = localISODate();
+  const activeCostCenters = costCenters.filter((c) => c.active !== false);
+  const changeDue = useMemo(
+    () => round2(Math.max(0, (Number(paid) || 0) - calculated.grandTotal)),
+    [paid, calculated.grandTotal],
+  );
+  const summary = useMemo(
+    () => summarizeInvoiceRegister(filteredDocs, entries),
+    [filteredDocs, entries],
+  );
   const visibleDocs = useMemo(
     () => filteredDocs.slice(0, visibleCount),
     [filteredDocs, visibleCount],
@@ -299,6 +319,60 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
     toast("success", `تمت إضافة ${match.item.name}`, `الوحدة: ${unitName}`);
   };
 
+  const handleVoiceLine = (transcript: string) => {
+    const raw = transcript.trim();
+    if (!raw) return;
+    if (mode === "free") {
+      const parsed = parseVoiceItemCommand(raw, []);
+      const row: FormLine = {
+        itemCode: "",
+        freeName: parsed.queryText || raw,
+        unit: "خدمة",
+        unitFactor: 1,
+        quantity: String(parsed.quantity),
+        unitPrice: "",
+        discount: "",
+      };
+      setLines((ls) => {
+        const idx = ls.findIndex((l) => !l.itemCode && !l.freeName.trim());
+        return idx >= 0 ? ls.map((l, k) => (k === idx ? row : l)) : [...ls, row];
+      });
+      toast("success", "تمت إضافة السطر بالصوت", `${row.freeName} (الكمية: ${row.quantity})`);
+      return;
+    }
+    const parsed = parseVoiceItemCommand(raw, availableItems);
+    if (!parsed.item) {
+      toast("warn", "لم يُعثر على صنف مطابق", `المسموع: «${raw}»`);
+      return;
+    }
+    const item = parsed.item;
+    const alts = getEffectiveAltUnits(item, itemMeta[item.code]);
+    const def = alts.find((u) => (isSale ? u.isDefaultSale : u.isDefaultPurchase));
+    const unitName = def ? def.name : item.unit;
+    const unitFactor = def ? def.factor : 1;
+    const basePrice = def
+      ? isSale
+        ? def.price
+        : def.cost ?? round2(item.cost * def.factor)
+      : isSale
+        ? item.price
+        : item.cost;
+    const nextRow: FormLine = {
+      itemCode: item.code,
+      freeName: "",
+      unit: unitName,
+      unitFactor,
+      quantity: String(parsed.quantity),
+      unitPrice: String(round2(basePrice / rateNum)),
+      discount: "",
+    };
+    setLines((ls) => {
+      const idx = ls.findIndex((l) => !l.itemCode && !l.freeName);
+      return idx >= 0 ? ls.map((l, k) => (k === idx ? nextRow : l)) : [...ls, nextRow];
+    });
+    toast("success", `تمت إضافة ${item.name} بالصوت`, `الكمية: ${parsed.quantity} ${unitName}`);
+  };
+
   const changeCurrency = (next: CurCode) => {
     const nextRate = next === company.baseCurrency ? 1 : rates[next] || 1;
     setCur(next);
@@ -314,9 +388,28 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
     );
   };
 
+  const resetBuilder = () => {
+    setEditingDraftId(null);
+    setPartyId("");
+    setDueDate("");
+    setPaid("0");
+    setSettlementAccount("");
+    setNote("");
+    setInvDiscVal("");
+    setInvDiscType("amount");
+    setExtraCharges("");
+    setSalesRep("");
+    setCostCenter("");
+    setAttachment("");
+    setOverrideLimit(false);
+    setLines([initialLine()]);
+    setErrors([]);
+  };
+
   const duplicateIntoForm = (entry: JEntry) => {
     const doc = entry.document;
     if (!doc) return;
+    setEditingDraftId(null);
     setMode(doc.invoiceMode ?? "items");
     setPartyId(doc.partyId);
     setCur(entry.cur);
@@ -325,6 +418,9 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
     setNote(doc.note ? `${doc.note} (نسخة)` : "نسخة فاتورة");
     setTaxRate(String(doc.taxRate ?? 0));
     setExtraCharges(doc.extraCharges ? String(doc.extraCharges) : "");
+    setSalesRep(doc.salesRep ?? "");
+    setCostCenter(doc.costCenter ?? "");
+    setAttachment("");
     setInvDiscVal("");
     setPaid("0");
     setLines(
@@ -342,6 +438,62 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
     );
     window.scrollTo({ top: 0, behavior: "smooth" });
     toast("info", `تم نسخ بيانات الفاتورة ${entry.no}`, "راجع الكميات والأسعار ثم رحّل.");
+  };
+
+  const editDraftIntoForm = (entry: JEntry) => {
+    const doc = entry.document;
+    if (!doc || entry.status !== "draft") return;
+    const lineDiscSum = doc.lines.reduce((s, l) => s + (l.discount ?? 0), 0);
+    const invDisc = Math.max(0, round2((doc.discountTotal ?? 0) - lineDiscSum));
+    setEditingDraftId(entry.id);
+    setMode(doc.invoiceMode ?? "items");
+    setPartyId(doc.partyId);
+    setDate(entry.date);
+    setDueDate(doc.dueDate ?? "");
+    setCur(entry.cur);
+    setRate(String(entry.rate));
+    setWarehouseId(doc.warehouseId || warehouses.find((w) => w.active)?.id || "");
+    setNote(doc.note ?? "");
+    setTaxRate(String(doc.taxRate ?? 0));
+    setExtraCharges(doc.extraCharges ? String(doc.extraCharges) : "");
+    setInvDiscType("amount");
+    setInvDiscVal(invDisc > 0 ? String(invDisc) : "");
+    setPaid(String(doc.paidAmount ?? 0));
+    setSettlementAccount(doc.settlementAccount ?? "");
+    setSalesRep(doc.salesRep ?? "");
+    setCostCenter(doc.costCenter ?? "");
+    setAttachment(doc.attachment ?? entry.attachment ?? "");
+    setOverrideLimit(false);
+    setErrors([]);
+    setLines(
+      doc.lines.map((l) => ({
+        itemCode: l.isFree ? "" : l.itemCode,
+        freeName: l.isFree ? l.itemName : "",
+        unit: l.displayUnit ?? l.unit,
+        unitFactor: l.unitFactor ?? 1,
+        quantity: String(l.displayQty ?? l.quantity),
+        unitPrice: String(
+          l.unitFactor && l.unitFactor > 1 ? round2(l.unitPrice * l.unitFactor) : l.unitPrice,
+        ),
+        discount: l.discount ? String(l.discount) : "",
+      })),
+    );
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    toast("info", `تحرير المسودة ${entry.no}`, "عدّل البيانات ثم احفظ كمسودة أو رحّل.");
+  };
+
+  const handleExportCsv = () => {
+    const csv = exportInvoicesCsv(filteredDocs, entries, kind);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${isSale ? "sales" : "purchases"}-invoices-${localISODate()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast("success", "تم تصدير السجل", `تم تنزيل ${filteredDocs.length} فاتورة بصيغة CSV.`);
   };
 
   const saveInvoice = (saveMode: "post" | "draft") => {
@@ -427,36 +579,41 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
       includeCogs: isSale && mode === "items",
     });
 
-    const result = submitEntry(
-      {
-        date,
-        desc: `${isSale ? "فاتورة بيع" : "فاتورة شراء"} – ${pName}${note.trim() ? ` (${note.trim()})` : ""}`,
-        type: isSale ? "sales" : "purchase",
-        cur,
-        rate: rateNum,
-        lines: journalLines,
-        auto: true,
-        document: {
-          kind,
-          partyId: pId,
-          partyName: pName,
-          paidAmount: calculated.paidAmount,
-          dueAmount: calculated.dueAmount,
-          settlementAccount: calculated.paidAmount > 0 ? settlementAccount : undefined,
-          warehouseId: mode === "items" ? warehouseId : undefined,
-          dueDate: dueDate || undefined,
-          subtotal: calculated.grossSubtotal,
-          discountTotal: calculated.totalDiscount,
-          taxRate: Number(taxRate) || 0,
-          taxAmount: calculated.taxAmount,
-          extraCharges: calculated.extraCharges,
-          note: note.trim() || undefined,
-          invoiceMode: mode,
-          lines: docLines,
-        },
+    const payload = {
+      date,
+      desc: `${isSale ? "فاتورة بيع" : "فاتورة شراء"} – ${pName}${note.trim() ? ` (${note.trim()})` : ""}`,
+      type: (isSale ? "sales" : "purchase") as "sales" | "purchase",
+      cur,
+      rate: rateNum,
+      lines: journalLines,
+      auto: true,
+      attachment: attachment || undefined,
+      document: {
+        kind,
+        partyId: pId,
+        partyName: pName,
+        paidAmount: calculated.paidAmount,
+        dueAmount: calculated.dueAmount,
+        settlementAccount: calculated.paidAmount > 0 ? settlementAccount : undefined,
+        warehouseId: mode === "items" ? warehouseId : undefined,
+        dueDate: dueDate || undefined,
+        subtotal: calculated.grossSubtotal,
+        discountTotal: calculated.totalDiscount,
+        taxRate: Number(taxRate) || 0,
+        taxAmount: calculated.taxAmount,
+        extraCharges: calculated.extraCharges,
+        note: note.trim() || undefined,
+        salesRep: salesRep.trim() || undefined,
+        costCenter: costCenter || undefined,
+        attachment: attachment || undefined,
+        invoiceMode: mode,
+        lines: docLines,
       },
-      saveMode,
-    );
+    };
+
+    const result = editingDraftId
+      ? updateDraft(editingDraftId, payload, saveMode)
+      : submitEntry(payload, saveMode);
 
     if (!result.ok || !result.entry) {
       setErrors(result.errors.length ? result.errors : ["تعذر حفظ الفاتورة."]);
@@ -482,19 +639,18 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
     }
 
     setSavedEntry(result.entry);
-    setErrors([]);
     toast(
       "success",
-      saveMode === "post" ? "تم ترحيل الفاتورة" : "تم حفظ الفاتورة كمسودة",
+      editingDraftId
+        ? saveMode === "post"
+          ? "تم تحديث وترحيل المسودة"
+          : "تم تحديث المسودة"
+        : saveMode === "post"
+          ? "تم ترحيل الفاتورة"
+          : "تم حفظ الفاتورة كمسودة",
       `${result.entry.no} · ${pName}`,
     );
-    setPartyId("");
-    setPaid("0");
-    setSettlementAccount("");
-    setNote("");
-    setInvDiscVal("");
-    setExtraCharges("");
-    setLines([initialLine()]);
+    resetBuilder();
   };
 
   const handleConfirmReverse = () => {
@@ -527,14 +683,14 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
             <button
               type="button"
               onClick={() => setMode("items")}
-              className={`rounded-md px-3 py-1.5 ${mode === "items" ? "bg-navy-800 text-white" : "text-navy-800"}`}
+              className={`rounded-md px-3 py-1.5 ${mode === "items" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
             >
               أصناف مخزنية
             </button>
             <button
               type="button"
               onClick={() => setMode("free")}
-              className={`rounded-md px-3 py-1.5 ${mode === "free" ? "bg-navy-800 text-white" : "text-navy-800"}`}
+              className={`rounded-md px-3 py-1.5 ${mode === "free" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
             >
               حرة / خدمات
             </button>
@@ -566,11 +722,13 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
 
       {/* Invoice Builder */}
       <section className="no-print rounded-xl border border-line bg-white p-4 shadow-sm">
-        <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <FileText size={17} className="text-blue-mid" />
             <h2 className="font-bold text-navy-900">
-              إنشاء فاتورة {isSale ? "بيع" : "شراء"} {mode === "free" ? "(حرة)" : ""}
+              {editingDraftId
+                ? `تعديل مسودة فاتورة ${isSale ? "بيع" : "شراء"}`
+                : `إنشاء فاتورة ${isSale ? "بيع" : "شراء"} ${mode === "free" ? "(حرة)" : ""}`}
             </h2>
           </div>
           <div className="flex items-center gap-1.5">
@@ -608,6 +766,19 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
             )}
           </div>
         </div>
+
+        {editingDraftId && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-xs font-bold text-warn">
+            <span>وضع تعديل مسودة — أي حفظ سيُحدّث المسودة الحالية دون إنشاء سجل مكرر.</span>
+            <button
+              type="button"
+              onClick={resetBuilder}
+              className="rounded-md bg-white px-2.5 py-1 text-[11px] font-bold text-navy-800 shadow-sm hover:bg-surface-2"
+            >
+              إلغاء التعديل
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           <label className="text-xs font-semibold text-muted">
@@ -845,6 +1016,12 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
             <Btn size="sm" onClick={() => setLines((c) => [...c, initialLine()])}>
               <Plus size={14} /> إضافة سطر
             </Btn>
+            <VoiceInputButton
+              onText={handleVoiceLine}
+              label="إضافة بالصوت"
+              title="إضافة صنف وكمية بالصوت (مثال: 3 سكر)"
+              className="h-8 px-2.5 text-xs"
+            />
             {mode === "items" && (
               <Btn size="sm" variant="outline" onClick={() => setScannerOpen(true)}>
                 <ScanBarcode size={14} /> مسح باركود بالكاميرا
@@ -886,7 +1063,10 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
           </label>
           <label className="text-[11px] font-bold text-muted">
             المدفوع الآن
-            <input type="number" min="0" step="any" value={paid} onChange={(e) => setPaid(e.target.value)} className="num mt-1 h-9 w-full rounded-md border border-line px-2 text-xs text-ink" />
+            <div className="mt-1 flex gap-1">
+              <input type="number" min="0" step="any" value={paid} onChange={(e) => setPaid(e.target.value)} className="num h-9 min-w-0 flex-1 rounded-md border border-line px-2 text-xs text-ink" />
+              <VoiceInputButton numericOnly title="إدخال المبلغ المدفوع بالصوت" onText={setPaid} />
+            </div>
           </label>
           <div className="rounded-lg bg-navy-50 px-3 py-1.5">
             <div className="text-[10px] font-bold text-muted">الإجمالي النهائي</div>
@@ -902,9 +1082,16 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
           </div>
         </div>
 
-        <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        {changeDue > 0.005 && (
+          <div className="mt-2.5 flex items-center justify-between rounded-lg border border-ok/30 bg-ok-soft px-3 py-2 text-xs font-bold text-ok">
+            <span>حاسبة الباقي للعميل (النقد المستلم يتجاوز الإجمالي)</span>
+            <span className="num text-sm font-extrabold">{fmtMoney(changeDue, cur)}</span>
+          </div>
+        )}
+
+        <div className="mt-2.5 flex flex-wrap items-end gap-2.5">
           {calculated.paidAmount > 0 && (
-            <label className="text-xs font-bold text-muted">
+            <label className="min-w-44 flex-1 text-xs font-bold text-muted">
               الصندوق / البنك ({isSale ? "إيداع" : "صرف"})
               <select value={settlementAccount} onChange={(e) => setSettlementAccount(e.target.value)} className="mt-1 h-9 w-full rounded-md border border-line bg-white px-2 text-xs text-ink">
                 <option value="">اختر الحساب المالي…</option>
@@ -915,11 +1102,37 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
             </label>
           )}
           {mode === "items" && (
-            <label className={`text-xs font-bold text-muted ${calculated.paidAmount === 0 ? "sm:col-span-2" : ""}`}>
+            <label className="min-w-52 flex-[2] text-xs font-bold text-muted">
               ملاحظات الفاتورة (اختياري)
-              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="تظهر في القيد والطباعة…" className="mt-1 h-9 w-full rounded-md border border-line bg-white px-2 text-xs text-ink" />
+              <div className="mt-1 flex gap-1.5">
+                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="تظهر في القيد والطباعة…" className="h-9 min-w-0 flex-1 rounded-md border border-line bg-white px-2 text-xs text-ink" />
+                <VoiceInputButton title="إملاء ملاحظات الفاتورة بالصوت" onText={(t) => setNote((v) => (v ? `${v} ${t}` : t))} />
+              </div>
             </label>
           )}
+          {isSale && (
+            <label className="min-w-40 flex-1 text-xs font-bold text-muted">
+              مندوب المبيعات (اختياري)
+              <div className="mt-1 flex gap-1.5">
+                <input value={salesRep} onChange={(e) => setSalesRep(e.target.value)} placeholder="اسم المندوب…" className="h-9 min-w-0 flex-1 rounded-md border border-line bg-white px-2 text-xs text-ink" />
+                <VoiceInputButton title="إدخال اسم المندوب بالصوت" onText={setSalesRep} />
+              </div>
+            </label>
+          )}
+          {activeCostCenters.length > 0 && (
+            <label className="min-w-40 flex-1 text-xs font-bold text-muted">
+              مركز التكلفة (اختياري)
+              <select value={costCenter} onChange={(e) => setCostCenter(e.target.value)} className="mt-1 h-9 w-full rounded-md border border-line bg-white px-2 text-xs text-ink">
+                <option value="">بدون مركز تكلفة</option>
+                {activeCostCenters.map((c) => (
+                  <option key={c.id} value={c.name}>{c.code} - {c.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="shrink-0">
+            <ReceiptCameraButton imageName={attachment} onPick={(n) => setAttachment(n ?? "")} />
+          </div>
         </div>
 
         <div className="mt-2.5 rounded-lg border border-line bg-paper/60 px-3 py-2 text-xs">
@@ -963,11 +1176,16 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
         )}
 
         <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+          {editingDraftId && (
+            <Btn variant="outline" onClick={resetBuilder}>
+              إلغاء
+            </Btn>
+          )}
           <Btn onClick={() => saveInvoice("draft")} disabled={!storageReady || !!storageError}>
-            حفظ كمسودة
+            {editingDraftId ? "تحديث المسودة" : "حفظ كمسودة"}
           </Btn>
           <Btn variant="primary" onClick={() => saveInvoice("post")} disabled={!storageReady || !!storageError}>
-            <Save size={15} /> ترحيل الفاتورة
+            <Save size={15} /> {editingDraftId ? "تحديث وترحيل" : "ترحيل الفاتورة"}
           </Btn>
         </div>
       </section>
@@ -998,16 +1216,22 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-bold text-navy-900">سجل الفواتير ({filteredDocs.length})</h2>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-              <div className="relative min-w-44 flex-1 sm:max-w-xs">
-                <Search size={14} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-muted" />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="بحث برقم الفاتورة، الطرف، أو الصنف…"
-                  className="h-9 w-full rounded-lg border border-line bg-paper pe-3 ps-8 text-xs"
-                />
+              <div className="flex min-w-44 flex-1 items-center gap-1.5 sm:max-w-xs">
+                <div className="relative flex-1">
+                  <Search size={14} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-muted" />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="بحث برقم الفاتورة، الطرف، أو الصنف…"
+                    className="h-9 w-full rounded-lg border border-line bg-paper pe-3 ps-8 text-xs"
+                  />
+                </div>
+                <VoiceInputButton title="بحث في السجل بالصوت" onText={setSearch} />
               </div>
+              <Btn size="sm" variant="outline" onClick={handleExportCsv} disabled={filteredDocs.length === 0}>
+                <Download size={14} /> تصدير CSV
+              </Btn>
               <Btn size="sm" variant={filtersOpen ? "primary" : "secondary"} onClick={() => setFiltersOpen((v) => !v)}>
                 <Filter size={14} /> الفلاتر
               </Btn>
@@ -1040,7 +1264,7 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
           )}
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full min-w-[820px] text-right text-xs">
             <thead className="bg-navy-50 font-bold text-navy-800">
               <tr>
@@ -1057,35 +1281,55 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
             <tbody className="divide-y divide-line">
               {visibleDocs.map((entry) => {
                 const doc = entry.document!;
-                const total = getInvoiceDocTotal(entry);
-                const ps = classifyInvoicePayStatus(doc.paidAmount, doc.dueAmount);
+                const eff = getInvoiceEffectiveAmounts(entries, entry);
+                const overdue = isInvoiceOverdue(entry, eff.dueAmount, today);
                 const isDraft = entry.status === "draft";
                 const canReverse = entry.status === "posted" && !entry.reversedBy;
                 return (
                   <tr key={entry.id} className={entry.reversedBy ? "opacity-60" : ""}>
-                    <td className="whitespace-nowrap px-3 py-2.5">{fmtDate(entry.date)}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">
+                      <div>{fmtDate(entry.date)}</div>
+                      {doc.dueDate && eff.dueAmount > 0.005 && !isDraft && !entry.reversedBy && (
+                        <div className={`text-[10px] ${overdue ? "font-bold text-bad" : "text-muted"}`}>
+                          استحقاق {fmtDate(doc.dueDate)}
+                        </div>
+                      )}
+                    </td>
                     <td className="whitespace-nowrap px-3 py-2.5 font-mono font-bold text-blue-mid" dir="ltr">
                       {entry.no}
                     </td>
                     <td className="px-3 py-2.5 font-semibold text-ink">
-                      {doc.partyName}
-                      {doc.invoiceMode === "free" && <Badge tone="blue" className="ms-1">حرة</Badge>}
-                    </td>
-                    <td className="num whitespace-nowrap px-3 py-2.5 font-bold">{fmtMoney(total, entry.cur)}</td>
-                    <td className="num whitespace-nowrap px-3 py-2.5 text-ok">{fmtMoney(doc.paidAmount, entry.cur)}</td>
-                    <td className="num whitespace-nowrap px-3 py-2.5 text-bad">{fmtMoney(doc.dueAmount, entry.cur)}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-center">
-                      {entry.reversedBy ? (
-                        <Badge tone="red">معكوسة</Badge>
-                      ) : isDraft ? (
-                        <Badge tone="amber">مسودة</Badge>
-                      ) : ps === "paid" ? (
-                        <Badge tone="green">مدفوعة</Badge>
-                      ) : ps === "partial" ? (
-                        <Badge tone="amber">جزئية</Badge>
-                      ) : (
-                        <Badge tone="navy">آجلة</Badge>
+                      <div>
+                        {doc.partyName}
+                        {doc.invoiceMode === "free" && <Badge tone="blue" className="ms-1">حرة</Badge>}
+                      </div>
+                      {(doc.salesRep || doc.costCenter) && (
+                        <div className="mt-0.5 flex flex-wrap gap-1.5 text-[10px] font-normal text-muted">
+                          {doc.salesRep && <span>مندوب: {doc.salesRep}</span>}
+                          {doc.costCenter && <span>مركز: {doc.costCenter}</span>}
+                        </div>
                       )}
+                    </td>
+                    <td className="num whitespace-nowrap px-3 py-2.5 font-bold">{fmtMoney(eff.total, entry.cur)}</td>
+                    <td className="num whitespace-nowrap px-3 py-2.5 text-ok" title={eff.settledAfter > 0 ? `منها ${fmtMoney(eff.settledAfter, entry.cur)} تسويات/مرتجعات لاحقة` : undefined}>
+                      {fmtMoney(eff.paidAmount, entry.cur)}
+                    </td>
+                    <td className="num whitespace-nowrap px-3 py-2.5 text-bad">{fmtMoney(eff.dueAmount, entry.cur)}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-center">
+                      <div className="flex flex-wrap items-center justify-center gap-1">
+                        {entry.reversedBy ? (
+                          <Badge tone="red">معكوسة</Badge>
+                        ) : isDraft ? (
+                          <Badge tone="amber">مسودة</Badge>
+                        ) : eff.payStatus === "paid" ? (
+                          <Badge tone="green">مدفوعة</Badge>
+                        ) : eff.payStatus === "partial" ? (
+                          <Badge tone="amber">جزئية</Badge>
+                        ) : (
+                          <Badge tone="navy">آجلة</Badge>
+                        )}
+                        {overdue && <Badge tone="red">متأخرة</Badge>}
+                      </div>
                     </td>
                     <td className="no-print whitespace-nowrap px-2 py-2">
                       <div className="flex items-center justify-center gap-1">
@@ -1095,20 +1339,20 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
                         <button type="button" onClick={() => setPrintEntry(entry)} title="مشاركة واتساب" className="rounded p-1.5 text-ok hover:bg-ok-soft">
                           <MessageCircle size={14} />
                         </button>
-                        <button type="button" onClick={() => duplicateIntoForm(entry)} title="تكرار الفاتورة" className="rounded p-1.5 text-navy-800 hover:bg-navy-100">
+                        <button type="button" onClick={() => duplicateIntoForm(entry)} title="تكرار الفاتورة" className="rounded p-1.5 text-navy-800 hover:bg-surface-3">
                           <Copy size={14} />
                         </button>
                         {!isDraft && !entry.reversedBy && (
                           <button
                             type="button"
-                            onClick={() => openModal({ kind: "return-pre", initialOp: isSale ? "salesReturn" : "purchaseReturn" })}
-                            title="إنشاء مردود"
+                            onClick={() => openModal({ kind: "return-pre", initialOp: isSale ? "salesReturn" : "purchaseReturn", initialInvoiceId: entry.id })}
+                            title="إنشاء مردود مرتبط بالفاتورة"
                             className="rounded p-1.5 text-warn hover:bg-warn-soft"
                           >
                             <RotateCcw size={14} />
                           </button>
                         )}
-                        {!isDraft && !entry.reversedBy && doc.dueAmount > 0 && (
+                        {!isDraft && !entry.reversedBy && eff.dueAmount > 0.005 && (
                           <button
                             type="button"
                             onClick={() =>
@@ -1117,7 +1361,7 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
                                 preset: {
                                   partyId: doc.partyId,
                                   invoiceId: entry.id,
-                                  amount: doc.dueAmount,
+                                  amount: eff.dueAmount,
                                   cur: entry.cur,
                                   rate: entry.rate,
                                 },
@@ -1131,6 +1375,9 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
                         )}
                         {isDraft && (
                           <>
+                            <button type="button" onClick={() => editDraftIntoForm(entry)} title="تعديل المسودة" className="rounded p-1.5 text-blue-mid hover:bg-blue-soft">
+                              <Pencil size={14} />
+                            </button>
                             <button type="button" onClick={() => postDraft(entry.id)} title="ترحيل المسودة" className="rounded p-1.5 text-ok hover:bg-ok-soft">
                               <CheckCircle2 size={14} />
                             </button>
@@ -1159,6 +1406,125 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Stacked Cards */}
+        <div className="divide-y divide-line md:hidden">
+          {visibleDocs.map((entry) => {
+            const doc = entry.document!;
+            const eff = getInvoiceEffectiveAmounts(entries, entry);
+            const overdue = isInvoiceOverdue(entry, eff.dueAmount, today);
+            const isDraft = entry.status === "draft";
+            const canReverse = entry.status === "posted" && !entry.reversedBy;
+            return (
+              <div key={entry.id} className={`space-y-2 p-3.5 text-xs ${entry.reversedBy ? "opacity-60" : ""}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-bold text-blue-mid" dir="ltr">{entry.no}</span>
+                      {doc.invoiceMode === "free" && <Badge tone="blue">حرة</Badge>}
+                      <span className="text-[11px] text-muted">{fmtDate(entry.date)}</span>
+                    </div>
+                    <div className="mt-0.5 truncate font-bold text-navy-900">{doc.partyName}</div>
+                    {(doc.salesRep || doc.costCenter) && (
+                      <div className="text-[10px] text-muted">
+                        {[doc.salesRep && `مندوب: ${doc.salesRep}`, doc.costCenter && `مركز: ${doc.costCenter}`].filter(Boolean).join(" · ")}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                    {entry.reversedBy ? (
+                      <Badge tone="red">معكوسة</Badge>
+                    ) : isDraft ? (
+                      <Badge tone="amber">مسودة</Badge>
+                    ) : eff.payStatus === "paid" ? (
+                      <Badge tone="green">مدفوعة</Badge>
+                    ) : eff.payStatus === "partial" ? (
+                      <Badge tone="amber">جزئية</Badge>
+                    ) : (
+                      <Badge tone="navy">آجلة</Badge>
+                    )}
+                    {overdue && <Badge tone="red">متأخرة</Badge>}
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2 rounded-lg bg-paper px-2.5 py-2 text-[11px]">
+                  <div>
+                    <div className="text-muted">الإجمالي</div>
+                    <div className="num font-bold text-navy-900">{fmtMoney(eff.total, entry.cur)}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted">{isSale ? "المحصّل" : "المدفوع"}</div>
+                    <div className="num font-bold text-ok">{fmtMoney(eff.paidAmount, entry.cur)}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted">المتبقي</div>
+                    <div className="num font-bold text-bad">{fmtMoney(eff.dueAmount, entry.cur)}</div>
+                  </div>
+                </div>
+                {doc.dueDate && eff.dueAmount > 0.005 && !isDraft && !entry.reversedBy && (
+                  <div className={`text-[10px] ${overdue ? "font-bold text-bad" : "text-muted"}`}>
+                    تاريخ الاستحقاق: {fmtDate(doc.dueDate)}
+                  </div>
+                )}
+                <div className="no-print flex flex-wrap items-center justify-end gap-1 pt-0.5">
+                  <button type="button" onClick={() => setPrintEntry(entry)} title="طباعة" className="rounded-md border border-line p-1.5 text-navy-800 hover:bg-blue-soft">
+                    <Printer size={14} />
+                  </button>
+                  <button type="button" onClick={() => duplicateIntoForm(entry)} title="تكرار" className="rounded-md border border-line p-1.5 text-navy-800 hover:bg-surface-3">
+                    <Copy size={14} />
+                  </button>
+                  {!isDraft && !entry.reversedBy && (
+                    <button
+                      type="button"
+                      onClick={() => openModal({ kind: "return-pre", initialOp: isSale ? "salesReturn" : "purchaseReturn", initialInvoiceId: entry.id })}
+                      title="مردود"
+                      className="rounded-md border border-line p-1.5 text-warn hover:bg-warn-soft"
+                    >
+                      <RotateCcw size={14} />
+                    </button>
+                  )}
+                  {!isDraft && !entry.reversedBy && eff.dueAmount > 0.005 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openModal({
+                          kind: isSale ? "receipt" : "payment",
+                          preset: { partyId: doc.partyId, invoiceId: entry.id, amount: eff.dueAmount, cur: entry.cur, rate: entry.rate },
+                        })
+                      }
+                      title={isSale ? "سند قبض" : "سند صرف"}
+                      className="rounded-md border border-line p-1.5 text-ok hover:bg-ok-soft"
+                    >
+                      <Receipt size={14} />
+                    </button>
+                  )}
+                  {isDraft && (
+                    <>
+                      <button type="button" onClick={() => editDraftIntoForm(entry)} title="تعديل" className="rounded-md border border-line p-1.5 text-blue-mid hover:bg-blue-soft">
+                        <Pencil size={14} />
+                      </button>
+                      <button type="button" onClick={() => postDraft(entry.id)} title="ترحيل" className="rounded-md border border-line p-1.5 text-ok hover:bg-ok-soft">
+                        <CheckCircle2 size={14} />
+                      </button>
+                      <button type="button" onClick={() => setDeleteTarget(entry)} title="حذف" className="rounded-md border border-line p-1.5 text-bad hover:bg-bad-soft">
+                        <Trash2 size={14} />
+                      </button>
+                    </>
+                  )}
+                  {canReverse && (
+                    <button type="button" onClick={() => setReverseTarget(entry)} title="عكس" className="rounded-md border border-line p-1.5 text-bad hover:bg-bad-soft">
+                      <Undo2 size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {visibleDocs.length === 0 && (
+            <div className="px-4 py-10 text-center text-xs text-muted">
+              لا توجد فواتير مطابقة للبحث أو الفلاتر الحالية.
+            </div>
+          )}
         </div>
 
         {visibleDocs.length < filteredDocs.length && (

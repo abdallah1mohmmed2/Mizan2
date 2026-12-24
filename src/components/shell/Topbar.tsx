@@ -4,11 +4,12 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle, ArrowLeftRight, Bell, BookOpen, Bot, Building2, ChevronDown, ClipboardCheck, Cloud, Coins,
-  FileSpreadsheet, GitBranch, Info, Keyboard, Landmark, Menu, PackageCheck, PackagePlus, Plus, Receipt,
-  RotateCcw, Ruler, Search, Send, Settings, ShieldCheck, ShoppingCart, UserPlus, WalletCards, XCircle,
+  FileSpreadsheet, GitBranch, Info, Keyboard, Landmark, Menu, Moon, PackageCheck, PackagePlus, Plus, Receipt,
+  RotateCcw, Ruler, Search, Send, Settings, ShieldCheck, ShoppingCart, Sun, UserPlus, WalletCards, XCircle,
 } from "lucide-react";
 import { useApp } from "../AppProvider";
 import { CURRENCIES, CUR_CODES } from "@/lib/format";
+import { applyThemeToDocument, loadThemeSettings, saveThemeSettings } from "@/lib/app-prefs";
 import { Logo } from "./Sidebar";
 import { Badge } from "../ui/ui";
 import { PWAInstallButton } from "./PwaControls";
@@ -28,15 +29,56 @@ function usePopover() {
   return { open, setOpen, ref };
 }
 
-const panelCls = "anim-pop fixed inset-x-2 top-14 z-50 overflow-hidden rounded-lg border border-line bg-white shadow-xl md:absolute md:inset-x-auto md:top-full md:mt-1.5 md:end-0";
+const panelCls = "anim-pop fixed inset-x-2 top-14 z-50 overflow-hidden rounded-xl border border-line bg-surface shadow-2xl md:absolute md:inset-x-auto md:top-full md:mt-2 md:end-0";
 
 function IconBtn({ children, label, onClick, badge, className = "" }: { children: ReactNode; label: string; onClick?: () => void; badge?: number; className?: string }) {
   return (
-    <button onClick={onClick} aria-label={label} title={label}
-      className={`relative grid h-9 w-9 place-items-center rounded-md text-navy-800 hover:bg-navy-50 ${className}`}>
+    <button
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className={`relative grid h-9 w-9 place-items-center rounded-lg text-sub transition-colors hover:bg-surface-2 hover:text-ink ${className}`}
+    >
       {children}
-      {!!badge && <span className="absolute -end-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-bad px-1 text-[10px] font-bold text-white">{badge}</span>}
+      {!!badge && (
+        <span className="absolute -end-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-bad-btn px-1 text-[10px] font-bold text-white">
+          {badge}
+        </span>
+      )}
     </button>
+  );
+}
+
+function ThemeToggle() {
+  const [mode, setMode] = useState<"dark" | "light">(() => loadThemeSettings().mode);
+
+  useEffect(() => {
+    const sync = () => setMode(loadThemeSettings().mode);
+    window.addEventListener("mizan-theme-changed", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("mizan-theme-changed", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+
+  const toggle = () => {
+    const current = loadThemeSettings();
+    const nextMode = mode === "dark" ? "light" : "dark";
+    const next = { ...current, mode: nextMode as "dark" | "light" };
+    saveThemeSettings(next);
+    applyThemeToDocument(next);
+    setMode(nextMode);
+    window.dispatchEvent(new Event("mizan-theme-changed"));
+  };
+
+  return (
+    <IconBtn
+      label={mode === "dark" ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
+      onClick={toggle}
+    >
+      {mode === "dark" ? <Sun size={18} className="text-warn" /> : <Moon size={18} className="text-accent" />}
+    </IconBtn>
   );
 }
 
@@ -81,21 +123,29 @@ function NewMenu() {
 
   return (
     <div ref={ref} className="relative hidden md:block">
-      <button onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open}
-        className="inline-flex h-9 items-center gap-1.5 rounded-md bg-navy-800 px-3 text-sm font-bold text-white hover:bg-navy-700">
-        <Plus size={16} /> جديد <ChevronDown size={14} />
+      <button
+        onClick={() => setOpen(!open)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-accent px-3.5 text-sm font-bold text-accent-ink transition-colors hover:bg-accent-hover"
+      >
+        <Plus size={16} strokeWidth={2.4} /> جديد <ChevronDown size={14} />
       </button>
       {open && (
-        <div role="menu" className="scroll-thin anim-pop absolute end-0 top-full z-50 mt-1.5 max-h-[80dvh] w-72 overflow-y-auto rounded-lg border border-line bg-white p-1.5 shadow-xl">
+        <div role="menu" className="scroll-thin anim-pop absolute end-0 top-full z-50 mt-2 max-h-[80dvh] w-72 overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-2xl">
           {groups.map((g, gi) => (
             <div key={g.title} className={gi > 0 ? "mt-1.5 border-t border-line pt-1.5" : ""}>
-              <div className="px-2.5 py-1 text-[10.5px] font-extrabold text-muted">{g.title}</div>
+              <div className="px-2.5 py-1 text-[10.5px] font-bold text-muted">{g.title}</div>
               {g.items.map((it) => (
-                <button key={it.k} role="menuitem" onClick={() => { setOpen(false); openModal({ kind: it.k }); }}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-bold text-navy-900 hover:bg-navy-50">
-                  <span className="text-blue-mid">{it.i}</span>
+                <button
+                  key={it.k}
+                  role="menuitem"
+                  onClick={() => { setOpen(false); openModal({ kind: it.k }); }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:bg-surface-2"
+                >
+                  <span className="text-accent">{it.i}</span>
                   <span>{it.l}</span>
-                  {it.s && <kbd dir="ltr" className="ms-auto rounded border border-line bg-slate-50 px-1.5 text-[10px] text-muted">{it.s}</kbd>}
+                  {it.s && <kbd dir="ltr" className="ms-auto rounded border border-line bg-surface-2 px-1.5 text-[10px] text-muted">{it.s}</kbd>}
                 </button>
               ))}
             </div>
@@ -111,36 +161,59 @@ function CurrencyMenu() {
   const { displayCur, setDisplayCur, rates, setRate, toast, company } = useApp();
   return (
     <div ref={ref} className="relative hidden sm:block">
-      <button onClick={() => setOpen(!open)} aria-expanded={open} title="عملة العرض وأسعار الصرف"
-        className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-navy-50">
-        <Coins size={15} className="text-blue-mid" /> <span dir="ltr">{displayCur}</span> <ChevronDown size={13} />
+      <button
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        title="عملة العرض وأسعار الصرف"
+        className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-surface-2 px-2.5 text-xs font-bold text-ink transition-colors hover:border-line-strong hover:bg-surface-3"
+      >
+        <Coins size={15} className="text-accent" /> <span dir="ltr">{displayCur}</span> <ChevronDown size={13} className="text-muted" />
       </button>
       {open && (
-        <div className="anim-pop absolute end-0 top-full z-50 mt-1.5 w-80 rounded-lg border border-line bg-white p-3 shadow-xl">
-          <div className="mb-2 text-xs font-bold text-navy-900">عملة عرض لوحة التحكم</div>
+        <div className="anim-pop absolute end-0 top-full z-50 mt-2 w-80 rounded-xl border border-line bg-surface p-3.5 shadow-2xl">
+          <div className="mb-2 text-xs font-bold text-ink">عملة عرض لوحة التحكم</div>
           <div className="mb-3 grid grid-cols-3 gap-1.5">
             {CUR_CODES.map((c) => (
-              <button key={c} onClick={() => setDisplayCur(c)}
-                className={`rounded-md border px-2 py-1.5 text-xs font-bold ${displayCur === c ? "border-navy-800 bg-navy-800 text-white" : "border-line text-navy-800 hover:bg-navy-50"}`}>
+              <button
+                key={c}
+                onClick={() => setDisplayCur(c)}
+                className={`rounded-lg border px-2 py-1.5 text-xs font-bold transition-colors ${
+                  displayCur === c
+                    ? "border-accent bg-accent text-accent-ink"
+                    : "border-line bg-surface-2 text-ink hover:bg-surface-3"
+                }`}
+              >
                 {CURRENCIES[c].name}
               </button>
             ))}
           </div>
-          <div className="mb-1 text-xs font-bold text-navy-900">أسعار الصرف (مقابل العملة الأساسية: {CURRENCIES[company.baseCurrency].name})</div>
+          <div className="mb-1.5 text-xs font-bold text-ink">أسعار الصرف (مقابل {CURRENCIES[company.baseCurrency].name})</div>
           {CUR_CODES.map((c) => (
             <div key={c} className="mb-1.5 flex items-center gap-2 text-xs">
               <span className="w-24 text-muted">1 {CURRENCIES[c].name}</span>
-              <span>=</span>
-              <input type="number" min={0.0000001} step="any" value={c === company.baseCurrency ? 1 : rates[c]} disabled={c === company.baseCurrency} onChange={(e) => setRate(c, Number(e.target.value) || 0)}
-                className="h-8 w-24 rounded-md border border-line px-2 text-sm num disabled:bg-slate-100" aria-label={`سعر ${CURRENCIES[c].name}`} />
+              <span className="text-muted">=</span>
+              <input
+                type="number"
+                min={0.0000001}
+                step="any"
+                value={c === company.baseCurrency ? 1 : rates[c]}
+                disabled={c === company.baseCurrency}
+                onChange={(e) => setRate(c, Number(e.target.value) || 0)}
+                className="num h-8 w-24 rounded-md border border-line bg-surface-2 px-2 text-sm text-ink disabled:opacity-60"
+                aria-label={`سعر ${CURRENCIES[c].name}`}
+              />
               <span className="text-muted">{CURRENCIES[company.baseCurrency].symbol}</span>
             </div>
           ))}
-          <p className="mt-2 rounded bg-blue-soft p-2 text-[11px] leading-relaxed text-blue-mid">
-            تغيير السعر يؤثر على المعاملات الجديدة وعلى عرض الأرقام فقط. القيود التاريخية تحتفظ بسعر الصرف المحفوظ وقت تسجيلها ولا تتغير.
+          <p className="mt-2 rounded-lg border border-accent/20 bg-blue-soft p-2 text-[11px] leading-relaxed text-accent">
+            تغيير السعر يؤثر على المعاملات الجديدة وعلى العرض فقط؛ القيود التاريخية تحتفظ بسعرها وقت التسجيل.
           </p>
-          <button onClick={() => { setOpen(false); toast("success", "تم تحديث أسعار الصرف", "ستُستخدم الأسعار الجديدة في المعاملات القادمة."); }}
-            className="mt-2 h-8 w-full rounded-md bg-navy-800 text-xs font-bold text-white hover:bg-navy-700">تطبيق</button>
+          <button
+            onClick={() => { setOpen(false); toast("success", "تم تحديث أسعار الصرف", "ستُستخدم الأسعار الجديدة في المعاملات القادمة."); }}
+            className="mt-2.5 h-8 w-full rounded-lg bg-accent text-xs font-bold text-accent-ink hover:bg-accent-hover"
+          >
+            تطبيق
+          </button>
         </div>
       )}
     </div>
@@ -151,24 +224,33 @@ function Notifications() {
   const { open, setOpen, ref } = usePopover();
   const { alerts, readAlerts, markAlertsRead, openModal } = useApp();
   const unread = alerts.filter((a) => !readAlerts.has(a.id) && a.level !== "info").length;
-  const ico = { danger: <XCircle size={16} className="text-bad" />, warn: <AlertTriangle size={16} className="text-warn" />, info: <Info size={16} className="text-blue-mid" /> };
+  const ico = { danger: <XCircle size={16} className="text-bad" />, warn: <AlertTriangle size={16} className="text-warn" />, info: <Info size={16} className="text-accent" /> };
   return (
     <div ref={ref} className="md:relative">
-      <IconBtn label="الإشعارات" badge={unread} onClick={() => setOpen(!open)}><Bell size={19} /></IconBtn>
+      <IconBtn label="الإشعارات" badge={unread} onClick={() => setOpen(!open)}><Bell size={18} /></IconBtn>
       {open && (
         <div className={`${panelCls} md:w-[26rem]`}>
           <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-            <span className="text-sm font-bold text-navy-900">الإشعارات والتنبيهات المالية</span>
-            <button onClick={markAlertsRead} className="text-xs font-semibold text-blue-mid hover:underline">تحديد الكل كمقروء</button>
+            <span className="text-sm font-bold text-ink">الإشعارات والتنبيهات المالية</span>
+            <button onClick={markAlertsRead} className="text-xs font-semibold text-accent hover:underline">تحديد الكل كمقروء</button>
           </div>
           <ul className="scroll-thin max-h-[60dvh] divide-y divide-line overflow-y-auto">
+            {alerts.length === 0 && (
+              <li className="px-4 py-8 text-center text-xs text-muted">لا توجد تنبيهات نشطة حالياً.</li>
+            )}
             {alerts.map((a) => (
               <li key={a.id}>
-                <button onClick={() => { setOpen(false); if (a.target?.kind === "entry") openModal({ kind: "entry", id: a.target.id }); else if (a.target?.kind === "kpi") openModal({ kind: "kpi", key: a.target.key, period: "month" }); }}
-                  className={`flex w-full items-start gap-2.5 px-4 py-2.5 text-start hover:bg-slate-50 ${readAlerts.has(a.id) ? "opacity-60" : ""}`}>
-                  <span className="mt-0.5">{ico[a.level]}</span>
+                <button
+                  onClick={() => {
+                    setOpen(false);
+                    if (a.target?.kind === "entry") openModal({ kind: "entry", id: a.target.id });
+                    else if (a.target?.kind === "kpi") openModal({ kind: "kpi", key: a.target.key, period: "month" });
+                  }}
+                  className={`flex w-full items-start gap-2.5 px-4 py-2.5 text-start transition-colors hover:bg-surface-2 ${readAlerts.has(a.id) ? "opacity-60" : ""}`}
+                >
+                  <span className="mt-0.5 shrink-0">{ico[a.level]}</span>
                   <span className="min-w-0">
-                    <span className="block text-[13px] font-bold text-navy-900">{a.title}</span>
+                    <span className="block text-[13px] font-bold text-ink">{a.title}</span>
                     <span className="block text-xs leading-relaxed text-muted">{a.detail}</span>
                   </span>
                 </button>
@@ -187,35 +269,38 @@ function ProfileMenu() {
   const initials = (company.user || "م").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join(" ");
   return (
     <div ref={ref} className="md:relative">
-      <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex h-9 items-center gap-2 rounded-md ps-1 pe-1 hover:bg-navy-50 md:pe-2">
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-navy-800 text-xs font-bold text-white">{initials}</span>
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex h-9 items-center gap-2 rounded-lg ps-1 pe-1 transition-colors hover:bg-surface-2 md:pe-2">
+        <span className="grid h-8 w-8 place-items-center rounded-full border border-accent/30 bg-blue-soft text-xs font-extrabold text-accent">{initials}</span>
         <span className="hidden text-start leading-tight xl:block">
-          <span className="block text-xs font-bold text-navy-900">{company.user}</span>
+          <span className="block text-xs font-bold text-ink">{company.user}</span>
           <span className="block text-[10px] text-muted">{company.role}</span>
         </span>
         <ChevronDown size={13} className="hidden text-muted md:block" />
       </button>
       {open && (
         <div className={`${panelCls} md:w-64`}>
-          <div className="border-b border-line bg-navy-50 px-4 py-3">
-            <div className="text-sm font-bold text-navy-900">{company.user}</div>
-            <div className="text-xs text-muted">{company.role} • {company.branch}</div>
+          <div className="border-b border-line bg-surface-2 px-4 py-3">
+            <div className="text-sm font-bold text-ink">{company.user}</div>
+            <div className="text-xs text-muted">{company.role} · {company.branch}</div>
           </div>
-          <div className="p-1">
-            <Link href="/users" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
-              <span className="text-blue-mid"><ShieldCheck size={15} /></span>المستخدمون والأدوار
+          <div className="p-1.5">
+            <Link href="/users" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-semibold text-ink hover:bg-surface-2">
+              <span className="text-accent"><ShieldCheck size={15} /></span>المستخدمون والأدوار
             </Link>
-            <Link href="/company" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
-              <span className="text-blue-mid"><Settings size={15} /></span>إعدادات الشركة
+            <Link href="/company" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-semibold text-ink hover:bg-surface-2">
+              <span className="text-accent"><Settings size={15} /></span>إعدادات الشركة
             </Link>
-            <Link href="/cloud" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
-              <span className="text-blue-mid"><Cloud size={15} /></span>المزامنة السحابية والحساب
+            <Link href="/settings" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-semibold text-ink hover:bg-surface-2">
+              <span className="text-accent"><Sun size={15} /></span>المظهر والتفضيلات
             </Link>
-            <Link href="/branches" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
-              <span className="text-blue-mid"><GitBranch size={15} /></span>الشركات والفروع
+            <Link href="/cloud" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-semibold text-ink hover:bg-surface-2">
+              <span className="text-accent"><Cloud size={15} /></span>المزامنة السحابية والحساب
             </Link>
-            <button onClick={() => { setOpen(false); openModal({ kind: "shortcuts" }); }} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
-              <span className="text-blue-mid"><Keyboard size={15} /></span>اختصارات لوحة المفاتيح
+            <Link href="/branches" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-semibold text-ink hover:bg-surface-2">
+              <span className="text-accent"><GitBranch size={15} /></span>الشركات والفروع
+            </Link>
+            <button onClick={() => { setOpen(false); openModal({ kind: "shortcuts" }); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-semibold text-ink hover:bg-surface-2">
+              <span className="text-accent"><Keyboard size={15} /></span>اختصارات لوحة المفاتيح
             </button>
           </div>
         </div>
@@ -229,29 +314,35 @@ function CompanyChip() {
   const { company, companies, activeCompanyId, switchCompanyWorkspace, toast } = useApp();
   return (
     <div ref={ref} className="relative hidden xl:block">
-      <button onClick={() => setOpen(!open)} className="flex h-9 items-center gap-2 rounded-md border border-line bg-white px-2.5 text-start hover:bg-navy-50">
-        <Building2 size={16} className="text-blue-mid" />
+      <button onClick={() => setOpen(!open)} className="flex h-9 items-center gap-2 rounded-lg border border-line bg-surface-2 px-2.5 text-start transition-colors hover:border-line-strong hover:bg-surface-3">
+        <Building2 size={15} className="text-accent" />
         <span className="leading-tight">
-          <span className="block max-w-44 truncate text-xs font-bold text-navy-900">{company.name}</span>
+          <span className="block max-w-44 truncate text-xs font-bold text-ink">{company.name}</span>
           <span className="block max-w-44 truncate text-[10px] text-muted">{company.branch}</span>
         </span>
         <ChevronDown size={13} className="text-muted" />
       </button>
       {open && (
-        <div className="anim-pop absolute start-0 top-full z-50 mt-1.5 w-80 rounded-lg border border-line bg-white p-1.5 shadow-xl">
+        <div className="anim-pop absolute start-0 top-full z-50 mt-2 w-80 rounded-xl border border-line bg-surface p-1.5 shadow-2xl">
           <div className="px-2.5 py-1 text-[11px] font-bold text-muted">الشركات المعزولة محلياً</div>
           <div className="space-y-1">
             {companies.map((c) => {
               const active = c.id === activeCompanyId;
               return (
-                <button key={c.id} onClick={() => {
-                  setOpen(false);
-                  if (active) return;
-                  void switchCompanyWorkspace(c.id).then((res) => {
-                    if (!res.ok) toast("error", "تعذر التبديل", res.error);
-                    else toast("success", "تم التبديل إلى الشركة", c.name);
-                  });
-                }} className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-start text-xs font-bold ${active ? "bg-navy-50 text-navy-900" : "text-ink hover:bg-slate-50"}`}>
+                <button
+                  key={c.id}
+                  onClick={() => {
+                    setOpen(false);
+                    if (active) return;
+                    void switchCompanyWorkspace(c.id).then((res) => {
+                      if (!res.ok) toast("error", "تعذر التبديل", res.error);
+                      else toast("success", "تم التبديل إلى الشركة", c.name);
+                    });
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-start text-xs font-bold transition-colors ${
+                    active ? "bg-blue-soft text-accent" : "text-ink hover:bg-surface-2"
+                  }`}
+                >
                   <span className="truncate">{c.name}</span>
                   {active ? <Badge tone="green">نشطة</Badge> : <Badge tone="gray">{c.baseCurrency}</Badge>}
                 </button>
@@ -259,7 +350,7 @@ function CompanyChip() {
             })}
           </div>
           <div className="mt-1 border-t border-line pt-1">
-            <Link href="/branches" onClick={() => setOpen(false)} className="flex w-full items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-xs font-bold text-blue-mid hover:bg-blue-soft">
+            <Link href="/branches" onClick={() => setOpen(false)} className="flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-bold text-accent hover:bg-blue-soft">
               <GitBranch size={14} /> إدارة الشركات والفروع
             </Link>
           </div>
@@ -273,25 +364,34 @@ export function Topbar() {
   const { setMobileNav, setPalette, setAssistant } = useApp();
   const { user } = useCloudAuth();
   return (
-    <header className="no-print sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-line bg-white/95 px-3 backdrop-blur md:px-5">
-      <IconBtn label="فتح القائمة" onClick={() => setMobileNav(true)} className="lg:hidden"><Menu size={21} /></IconBtn>
+    <header className="no-print sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface/95 px-3 backdrop-blur md:px-5">
+      <IconBtn label="فتح القائمة" onClick={() => setMobileNav(true)} className="lg:hidden"><Menu size={20} /></IconBtn>
       <div className="lg:hidden"><Logo compact dark={false} /></div>
       <CompanyChip />
-      <button onClick={() => setPalette(true)} aria-label="بحث شامل" className="mx-1 flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-line bg-paper px-3 text-start text-sm text-muted hover:border-navy-200 md:max-w-md">
-        <Search size={16} className="shrink-0" />
+      <button
+        onClick={() => setPalette(true)}
+        aria-label="بحث شامل"
+        className="mx-1 flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-line bg-surface-2 px-3 text-start text-sm text-muted transition-colors hover:border-line-strong md:max-w-md"
+      >
+        <Search size={15} className="shrink-0" />
         <span className="truncate">بحث شامل: قيد، عميل، حساب، صنف…</span>
-        <kbd dir="ltr" className="ms-auto hidden rounded border border-line bg-white px-1.5 text-[10px] md:block">Ctrl K</kbd>
+        <kbd dir="ltr" className="ms-auto hidden rounded border border-line bg-surface px-1.5 text-[10px] text-muted md:block">Ctrl K</kbd>
       </button>
       <div className="ms-auto flex items-center gap-1">
         <PWAInstallButton />
         <NewMenu />
         <CurrencyMenu />
-        <Link href="/cloud" aria-label="المزامنة السحابية" title={user ? `متصل سحابياً: ${user.email || user.displayName}` : "المزامنة السحابية (اختيارية)"}
-          className="relative grid h-9 w-9 place-items-center rounded-md text-navy-800 hover:bg-navy-50">
-          <Cloud size={19} className={user ? "text-ok" : "text-muted"} />
-          {user && <span className="absolute bottom-1.5 end-1.5 h-2 w-2 rounded-full bg-ok ring-2 ring-white" />}
+        <ThemeToggle />
+        <Link
+          href="/cloud"
+          aria-label="المزامنة السحابية"
+          title={user ? `متصل سحابياً: ${user.email || user.displayName}` : "المزامنة السحابية (اختيارية)"}
+          className="relative grid h-9 w-9 place-items-center rounded-lg text-sub transition-colors hover:bg-surface-2 hover:text-ink"
+        >
+          <Cloud size={18} className={user ? "text-ok" : "text-muted"} />
+          {user && <span className="absolute bottom-1.5 end-1.5 h-2 w-2 rounded-full bg-ok ring-2 ring-surface" />}
         </Link>
-        <IconBtn label="المساعد المحاسبي الذكي (Alt+A)" onClick={() => setAssistant(true)}><Bot size={20} className="text-blue-mid" /></IconBtn>
+        <IconBtn label="المساعد المحاسبي الذكي (Alt+A)" onClick={() => setAssistant(true)}><Bot size={19} className="text-accent" /></IconBtn>
         <Notifications />
         <ProfileMenu />
       </div>

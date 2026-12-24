@@ -28,6 +28,9 @@ export interface CompanyProfile {
   closedThrough?: string;
   defaultTaxRate?: number;
   taxNumber?: string;
+  logoDataUrl?: string;
+  stampDataUrl?: string;
+  invoiceFooter?: string;
   branch: string;
   user: string;
   role: string;
@@ -55,6 +58,7 @@ export interface Account {
   role?: AccRole;
   cur?: CurCode;
   nature?: "dr" | "cr";
+  active?: boolean;
 }
 
 export const ACCOUNTS: Account[] = [
@@ -186,6 +190,9 @@ export interface SourceDocument {
   targetAccountCode?: string;
   targetAccountName?: string;
   allocations?: { entryId: string; entryNo: string; amount: number }[];
+  costCenter?: string;
+  salesRep?: string;
+  attachment?: string;
   lines: SourceDocumentLine[];
 }
 
@@ -282,7 +289,7 @@ export interface FixedAsset {
   cost: number;
   salvageValue: number;
   usefulLifeMonths: number;
-  method: "straightLine";
+  method: "straightLine" | "decliningBalance";
   accumulatedOpening: number;
   depreciationHistory?: DepreciationHistoryItem[];
   location?: string;
@@ -314,25 +321,45 @@ export interface PayrollLine {
   name: string;
   baseSalary: number;
   allowances: number;
+  overtime?: number;
+  bonus?: number;
   gross: number;
   deductions: number;
+  absenceDeduction?: number;
+  advanceDeduction?: number;
   net: number;
+  note?: string;
   costCenter?: string;
+  paid?: boolean;
+  paidAt?: string;
+  paidEntryId?: string;
 }
 
 export interface PayrollRun {
   id: string;
   period: string; // YYYY-MM
   date: string;   // YYYY-MM-DD
-  status: "posted" | "paid";
+  status: "posted" | "partial" | "paid" | "reversed";
   lines: PayrollLine[];
   totalGross: number;
   totalDeductions: number;
   totalNet: number;
+  paidAmount?: number;
   accrualEntryId: string;
   paymentEntryId?: string;
+  reversedEntryId?: string;
   paidFromAccount?: string;
   paidAt?: string;
+}
+
+export interface PosShiftMovement {
+  id: string;
+  kind: "in" | "out";
+  amount: number;
+  reason: string;
+  at: string;
+  entryId?: string;
+  entryNo?: string;
 }
 
 export interface PosShift {
@@ -343,7 +370,13 @@ export interface PosShift {
   cashAccount: string;
   openingCash: number;
   cashSales: number;
+  bankSales?: number;
   creditSales: number;
+  totalDiscount?: number;
+  cashReturns?: number;
+  cashIns?: number;
+  cashOuts?: number;
+  movements?: PosShiftMovement[];
   taxCollected: number;
   salesCount: number;
   entryIds: string[];
@@ -353,6 +386,7 @@ export interface PosShift {
   expectedCash?: number;
   variance?: number;
   adjustmentEntryId?: string;
+  note?: string;
 }
 
 export interface BomComponent {
@@ -397,6 +431,7 @@ export interface LocalUser {
   role: UserRole;
   active: boolean;
   createdAt: string;
+  pinHash?: string;
 }
 
 export const ITEMS: Item[] = [

@@ -63,14 +63,14 @@ function PaletteInner() {
 
   let lastGroup = "";
   return (
-    <div className="no-print anim-fade fixed inset-0 z-[65] flex items-start justify-center bg-navy-950/55 p-3 pt-[8dvh] md:pt-[12dvh]" onMouseDown={(e) => e.target === e.currentTarget && setPalette(false)}>
-      <div role="dialog" aria-label="البحث الشامل" className="anim-pop flex max-h-[75dvh] w-full max-w-xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
+    <div className="no-print anim-fade fixed inset-0 z-[65] flex items-start justify-center bg-black/65 p-3 pt-[8dvh] backdrop-blur-[2px] md:pt-[12dvh]" onMouseDown={(e) => e.target === e.currentTarget && setPalette(false)}>
+      <div role="dialog" aria-label="البحث الشامل" className="anim-pop flex max-h-[75dvh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
         <div className="flex items-center gap-2.5 border-b border-line px-4">
           <Search size={18} className="text-muted" />
           <input autoFocus value={q} onChange={(e) => { setQ(e.target.value); setIdx(0); }} onKeyDown={onKey}
             placeholder="ابحث عن قيد، عميل، مورد، حساب، صنف أو صفحة…" aria-label="بحث شامل"
-            className="h-12 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-400" />
-          <kbd className="rounded border border-line px-1.5 text-[10px] text-muted">Esc</kbd>
+            className="h-12 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-muted" />
+          <kbd className="rounded border border-line bg-surface-2 px-1.5 text-[10px] text-muted">Esc</kbd>
         </div>
         <ul className="scroll-thin overflow-y-auto p-1.5">
           {results.map((r, i) => {
@@ -79,11 +79,11 @@ function PaletteInner() {
               <li key={r.id}>
                 {head && <div className="px-3 pb-1 pt-2 text-[11px] font-bold text-muted">{head}</div>}
                 <button onMouseEnter={() => setIdx(i)} onClick={r.run}
-                  className={`flex w-full items-center gap-3 rounded-md px-3 py-2 text-start text-sm ${i === idx ? "bg-blue-soft text-navy-900" : "text-ink"}`}>
-                  <span className="text-blue-mid">{r.icon}</span>
+                  className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-start text-sm transition-colors ${i === idx ? "bg-blue-soft text-accent" : "text-ink hover:bg-surface-2"}`}>
+                  <span className="text-accent">{r.icon}</span>
                   <span className="min-w-0 flex-1 truncate font-semibold">{r.label}</span>
                   {r.sub && <span dir="ltr" className="shrink-0 text-xs text-muted">{r.sub}</span>}
-                  {i === idx && <CornerDownLeft size={13} className="text-muted" />}
+                  {i === idx && <CornerDownLeft size={13} className="text-accent" />}
                 </button>
               </li>
             );

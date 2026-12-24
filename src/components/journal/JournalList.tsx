@@ -14,6 +14,7 @@ import {
   Paperclip,
   Play,
   Plus,
+  Printer,
   Repeat,
   RotateCcw,
   Search,
@@ -340,8 +341,15 @@ export function JournalList() {
 
   return (
     <div className="mx-auto max-w-[1500px] space-y-3 pb-4">
+      <div className="print-only mb-3 border-b-2 border-accent pb-2 text-center">
+        <div className="text-lg font-extrabold">{company.name} — سجل القيود اليومية والمركبة</div>
+        <div className="text-xs">
+          عدد القيود: {summary.count} • إجمالي الفترة: {money(summary.totalBase)} • {from || to ? `${from ? fmtDate(from) : "البداية"} ← ${to ? fmtDate(to) : "اليوم"}` : "جميع الفترات"}
+        </div>
+      </div>
+
       {/* Header & Action Toolbar */}
-      <header className="rounded-xl border border-line bg-white p-3.5 shadow-sm">
+      <header className="no-print rounded-xl border border-line bg-white p-3.5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <nav className="mb-0.5 text-xs text-muted">
@@ -371,7 +379,7 @@ export function JournalList() {
             >
               <Repeat size={14} /> المتكررة
               {dueRules.length > 0 && (
-                <span className="rounded-full bg-bad px-1.5 text-[10px] font-bold text-white">
+                <span className="rounded-full bg-bad-btn px-1.5 text-[10px] font-bold text-white">
                   {dueRules.length}
                 </span>
               )}
@@ -381,6 +389,9 @@ export function JournalList() {
             </Btn>
             <Btn size="sm" onClick={handleExportCsv}>
               <Download size={14} /> تصدير
+            </Btn>
+            <Btn size="sm" onClick={() => window.print()}>
+              <Printer size={14} /> طباعة
             </Btn>
             <Btn
               size="sm"
@@ -429,7 +440,7 @@ export function JournalList() {
       </div>
 
       {/* Filters Panel */}
-      <section className="rounded-xl border border-line bg-white p-3.5 shadow-sm">
+      <section className="no-print rounded-xl border border-line bg-white p-3.5 shadow-sm">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-52 flex-1">
             <Search
@@ -574,9 +585,74 @@ export function JournalList() {
         </div>
       )}
 
-      {/* Main Table */}
+      {/* Main Table & Mobile Cards */}
       <section className="overflow-hidden rounded-xl border border-line bg-white shadow-sm">
-        <div className="overflow-x-auto">
+        {/* Mobile stacked cards */}
+        <div className="divide-y divide-line md:hidden">
+          {visibleRows.map((e) => {
+            const isDraft = e.status === "draft";
+            const canReverse =
+              e.status === "posted" && !e.reversedBy && e.type !== "reversal" && e.type !== "opening";
+            return (
+              <div
+                key={e.id}
+                onClick={() => openModal({ kind: "entry", id: e.id })}
+                className="space-y-2 p-3.5 text-xs active:bg-navy-50/60"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2" onClick={(ev) => ev.stopPropagation()}>
+                    {isDraft && (
+                      <input
+                        type="checkbox"
+                        aria-label={`تحديد المسودة ${e.no}`}
+                        checked={activeSelectedIds.includes(e.id)}
+                        onChange={() => toggleDraftSelect(e.id)}
+                        className="h-4 w-4 accent-navy-800"
+                      />
+                    )}
+                    <span className="font-mono font-bold text-blue-mid" dir="ltr">{e.no}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Badge tone="navy">{TYPE_LABEL[e.type]}</Badge>
+                    {e.reversedBy ? (
+                      <Badge tone="red">معكوس</Badge>
+                    ) : isDraft ? (
+                      <Badge tone="amber">مسودة</Badge>
+                    ) : (
+                      <Badge tone="green">مرحّل</Badge>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-start gap-1.5 font-semibold text-navy-900">
+                  <span className="flex-1">{e.desc}</span>
+                  {e.attachment && <Paperclip size={13} className="mt-0.5 shrink-0 text-blue-mid" />}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+                  <span>{fmtDate(e.date)} • {e.user}{e.refNo ? ` • مرجع: ${e.refNo}` : ""}</span>
+                  <span className="num text-xs font-extrabold text-navy-900">{money(entryTotalBase(e))}</span>
+                </div>
+                <div className="flex items-center justify-end gap-1 pt-1" onClick={(ev) => ev.stopPropagation()}>
+                  <button type="button" onClick={() => openModal({ kind: "entry", id: e.id })} aria-label="عرض القيد" className="rounded border border-line p-1.5 text-navy-800"><Eye size={14} /></button>
+                  <button type="button" onClick={() => openModal({ kind: "journal", duplicateFromId: e.id })} aria-label="تكرار القيد" className="rounded border border-line p-1.5 text-navy-800"><Copy size={14} /></button>
+                  {isDraft && (
+                    <>
+                      <button type="button" onClick={() => openModal({ kind: "journal", editId: e.id })} aria-label="تعديل المسودة" className="rounded border border-line p-1.5 text-warn"><Edit3 size={14} /></button>
+                      <button type="button" onClick={() => setDeleteTarget(e)} aria-label="حذف المسودة" className="rounded border border-line p-1.5 text-bad"><Trash2 size={14} /></button>
+                    </>
+                  )}
+                  {canReverse && (
+                    <button type="button" onClick={() => openModal({ kind: "entry", id: e.id })} aria-label="عكس القيد" className="rounded border border-line p-1.5 text-bad"><RotateCcw size={14} /></button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {visibleRows.length === 0 && (
+            <div className="px-4 py-12 text-center text-sm text-muted">لا توجد قيود مطابقة للبحث أو الفلتر الحالي.</div>
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block print:block">
           <table className="w-full min-w-[780px] text-right text-sm">
             <thead className="bg-navy-50 text-xs font-bold text-navy-800">
               <tr>
@@ -613,7 +689,7 @@ export function JournalList() {
                   <tr
                     key={e.id}
                     onClick={() => openModal({ kind: "entry", id: e.id })}
-                    className="cursor-pointer transition-colors hover:bg-navy-50/50"
+                    className="cursor-pointer transition-colors hover:bg-surface-2/50"
                   >
                     <td
                       className="px-3 py-2.5 text-center"
@@ -686,7 +762,7 @@ export function JournalList() {
                           title="تكرار القيد"
                           aria-label="تكرار القيد"
                           onClick={() => openModal({ kind: "journal", duplicateFromId: e.id })}
-                          className="rounded-md p-1.5 text-navy-800 hover:bg-navy-100"
+                          className="rounded-md p-1.5 text-navy-800 hover:bg-surface-3"
                         >
                           <Copy size={14} />
                         </button>

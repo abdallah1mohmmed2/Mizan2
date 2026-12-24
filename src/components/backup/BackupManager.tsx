@@ -115,7 +115,7 @@ export function BackupManager() {
         {validation && !validation.ok && <ErrorList errors={validation.errors} />}
 
         {validation?.ok && (
-          <div className="space-y-3 rounded-lg border border-green-200 bg-ok-soft/50 p-4">
+          <div className="space-y-3 rounded-lg border border-ok-border bg-ok-soft/50 p-4">
             <div className="flex items-center gap-2 text-sm font-extrabold text-ok"><ShieldCheck size={18} /> تم التحقق من سلامة النسخة وبصمة SHA-256</div>
             <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
               <div className="rounded bg-white p-2.5"><span className="text-muted">الشركة:</span> <b className="block text-navy-900">{validation.summary.companyName}</b></div>

@@ -1,7 +1,5 @@
 import type { MetadataRoute } from "next";
 
-export const revalidate = 86400;
-
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
@@ -13,8 +11,8 @@ export default function manifest(): MetadataRoute.Manifest {
     display: "standalone",
     dir: "rtl",
     lang: "ar",
-    background_color: "#f3f5f9",
-    theme_color: "#081c40",
+    background_color: "#0b1220",
+    theme_color: "#0b1220",
     icons: [
       {
         src: "/pwa-192x192.png",

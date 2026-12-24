@@ -418,14 +418,14 @@ export function InvoiceModal({
             <button
               type="button"
               onClick={() => setMode("items")}
-              className={`rounded-md px-2.5 py-1 ${mode === "items" ? "bg-navy-800 text-white" : "text-navy-800"}`}
+              className={`rounded-md px-2.5 py-1 ${mode === "items" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
             >
               أصناف
             </button>
             <button
               type="button"
               onClick={() => setMode("free")}
-              className={`rounded-md px-2.5 py-1 ${mode === "free" ? "bg-navy-800 text-white" : "text-navy-800"}`}
+              className={`rounded-md px-2.5 py-1 ${mode === "free" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
             >
               حرة / خدمات
             </button>
@@ -507,7 +507,7 @@ export function InvoiceModal({
                 type="button"
                 title="إضافة حساب جديد"
                 onClick={() => openModal({ kind: "quick-account", defaultKind: sale ? "customer" : "supplier" })}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-navy-50"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-surface-2"
               >
                 <Plus size={15} />
               </button>

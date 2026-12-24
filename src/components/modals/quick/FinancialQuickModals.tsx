@@ -89,7 +89,7 @@ export function SimpleEntryModal() {
           </div>
 
           <button type="button" onClick={swap} title="عكس الاتجاه" aria-label="عكس الاتجاه"
-            className="mx-auto mt-1 grid h-10 w-10 place-items-center rounded-full border border-navy-200 bg-white text-navy-800 shadow-sm hover:bg-navy-50 md:mt-10">
+            className="mx-auto mt-1 grid h-10 w-10 place-items-center rounded-full border border-navy-200 bg-white text-navy-800 shadow-sm hover:bg-surface-2 md:mt-10">
             <ArrowLeftRight size={18} />
           </button>
 
@@ -234,7 +234,7 @@ export function RemittanceModal() {
         </div>
 
         <button type="button" onClick={() => void handleSmartPaste()}
-          className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border-2 border-dashed border-blue-mid bg-blue-soft text-xs font-extrabold text-blue-mid hover:bg-blue-100">
+          className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border-2 border-dashed border-blue-mid bg-blue-soft text-xs font-extrabold text-blue-mid hover:bg-blue-soft">
           <ClipboardPaste size={16} /> لصق رسالة وتعبئة البيانات تلقائياً
         </button>
 
@@ -253,9 +253,9 @@ export function RemittanceModal() {
 
         <div className="grid grid-cols-2 gap-1.5">
           <button type="button" onClick={() => setDir("in")}
-            className={`h-9 rounded-md border text-xs font-extrabold ${dir === "in" ? "border-ok bg-ok text-white" : "border-line bg-white text-navy-800"}`}>حوالة واردة</button>
+            className={`h-9 rounded-md border text-xs font-extrabold ${dir === "in" ? "border-ok-btn bg-ok-btn text-white" : "border-line bg-white text-navy-800"}`}>حوالة واردة</button>
           <button type="button" onClick={() => setDir("out")}
-            className={`h-9 rounded-md border text-xs font-extrabold ${dir === "out" ? "border-bad bg-bad text-white" : "border-line bg-white text-navy-800"}`}>حوالة صادرة</button>
+            className={`h-9 rounded-md border text-xs font-extrabold ${dir === "out" ? "border-bad-btn bg-bad-btn text-white" : "border-line bg-white text-navy-800"}`}>حوالة صادرة</button>
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px_110px_auto]">
@@ -389,12 +389,12 @@ export function FxExchangeModal() {
 
         <div className="grid grid-cols-2 gap-2">
           <div className="grid grid-cols-2 gap-1.5">
-            <button type="button" onClick={() => setMode("buy")} className={`h-9 rounded-md border text-xs font-bold ${mode === "buy" ? "border-ok bg-ok text-white" : "border-line bg-white"}`}>شراء</button>
-            <button type="button" onClick={() => setMode("sell")} className={`h-9 rounded-md border text-xs font-bold ${mode === "sell" ? "border-bad bg-bad text-white" : "border-line bg-white"}`}>بيع</button>
+            <button type="button" onClick={() => setMode("buy")} className={`h-9 rounded-md border text-xs font-bold ${mode === "buy" ? "border-ok-btn bg-ok-btn text-white" : "border-line bg-white"}`}>شراء</button>
+            <button type="button" onClick={() => setMode("sell")} className={`h-9 rounded-md border text-xs font-bold ${mode === "sell" ? "border-bad-btn bg-bad-btn text-white" : "border-line bg-white"}`}>بيع</button>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <button type="button" onClick={() => setTarget("cash")} className={`h-9 rounded-md border text-xs font-bold ${target === "cash" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white"}`}>نقدية بالصندوق</button>
-            <button type="button" onClick={() => setTarget("account")} className={`h-9 rounded-md border text-xs font-bold ${target === "account" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white"}`}>في حساب عميل</button>
+            <button type="button" onClick={() => setTarget("cash")} className={`h-9 rounded-md border text-xs font-bold ${target === "cash" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white"}`}>نقدية بالصندوق</button>
+            <button type="button" onClick={() => setTarget("account")} className={`h-9 rounded-md border text-xs font-bold ${target === "account" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white"}`}>في حساب عميل</button>
           </div>
         </div>
 

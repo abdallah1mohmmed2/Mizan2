@@ -277,7 +277,7 @@ export function PartiesManager() {
                   type="button"
                   onClick={() => { setKind(val); setGroupFilter(""); }}
                   className={`rounded-md px-3 py-1.5 transition ${
-                    kind === val ? "bg-navy-900 text-white shadow-sm" : "text-navy-800 hover:bg-white"
+                    kind === val ? "bg-accent text-accent-ink shadow-sm" : "text-navy-800 hover:bg-white"
                   }`}
                 >
                   {lbl}
@@ -299,7 +299,7 @@ export function PartiesManager() {
               title="البحث الفوري"
               aria-label="البحث الفوري"
               className={`grid h-9 w-9 place-items-center rounded-lg border transition ${
-                searchOpen ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800 hover:bg-navy-50"
+                searchOpen ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800 hover:bg-surface-2"
               }`}
             >
               <Search size={16} />
@@ -311,7 +311,7 @@ export function PartiesManager() {
                 onClick={() => setSortMenuOpen((v) => !v)}
                 title="الفرز والترتيب"
                 aria-label="الفرز والترتيب"
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-navy-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-surface-2"
               >
                 <ArrowUpDown size={15} />
                 <span className="hidden sm:inline">فرز وترتيب</span>
@@ -328,7 +328,7 @@ export function PartiesManager() {
                       type="button"
                       onClick={() => { setSortMode(mode); setSortMenuOpen(false); }}
                       className={`flex w-full items-center justify-between rounded-lg px-3 py-2 font-bold ${
-                        sortMode === mode ? "bg-blue-soft text-blue-mid" : "text-navy-900 hover:bg-slate-50"
+                        sortMode === mode ? "bg-blue-soft text-blue-mid" : "text-navy-900 hover:bg-surface-2"
                       }`}
                     >
                       <span>{label}</span>
@@ -336,7 +336,7 @@ export function PartiesManager() {
                     </button>
                   ))}
                   <div className="my-1 border-t border-line" />
-                  <label className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-slate-50">
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-surface-2">
                     <input
                       type="checkbox"
                       checked={hideZero}
@@ -345,7 +345,7 @@ export function PartiesManager() {
                     />
                     إخفاء الأرصدة الصفرية
                   </label>
-                  <label className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-slate-50">
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-surface-2">
                     <input
                       type="checkbox"
                       checked={showInactive}
@@ -363,7 +363,7 @@ export function PartiesManager() {
               onClick={() => window.print()}
               title="طباعة / تصدير PDF"
               aria-label="طباعة أو تصدير PDF"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-navy-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-surface-2"
             >
               <Printer size={15} />
               <span className="hidden sm:inline">طباعة / PDF</span>
@@ -394,17 +394,17 @@ export function PartiesManager() {
           {/* شرائح حالة الرصيد */}
           <div className="flex flex-wrap items-center gap-1">
             {([
-              ["all", "الكل", "bg-navy-900 text-white border-navy-900"],
-              ["debit", "عليه", "bg-bad text-white border-bad"],
-              ["credit", "له", "bg-ok text-white border-ok"],
-              ["balanced", "متوازن", "bg-slate-600 text-white border-slate-600"],
+              ["all", "الكل", "bg-accent text-accent-ink border-accent"],
+              ["debit", "عليه", "bg-bad-btn text-white border-bad"],
+              ["credit", "له", "bg-ok-btn text-white border-ok"],
+              ["balanced", "متوازن", "bg-surface-3 text-ink border-line-strong"],
             ] as const).map(([val, lbl, activeCls]) => (
               <button
                 key={val}
                 type="button"
                 onClick={() => setStatusFilter(val)}
                 className={`h-8 rounded-full border px-3 font-bold transition ${
-                  statusFilter === val ? activeCls : "border-line bg-white text-navy-800 hover:bg-slate-50"
+                  statusFilter === val ? activeCls : "border-line bg-white text-navy-800 hover:bg-surface-2"
                 }`}
               >
                 {lbl}
@@ -468,7 +468,7 @@ export function PartiesManager() {
             >
               {/* جسم البطاقة (النقر ينقل إلى كشف الحساب) */}
               <Link
-                href={`/parties/statement?id=${encodeURIComponent(party.id)}`}
+                href={`/parties/${encodeURIComponent(party.id)}`}
                 className="block flex-1 p-4 focus:outline-none"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -477,7 +477,7 @@ export function PartiesManager() {
                     <div className="flex items-center gap-2">
                       <span
                         className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${
-                          party.kind === "customer" ? "bg-blue-soft text-blue-mid" : "bg-amber-50 text-amber-700"
+                          party.kind === "customer" ? "bg-blue-soft text-blue-mid" : "bg-warn-soft text-warn"
                         }`}
                       >
                         {party.kind === "customer" ? <UserRound size={16} /> : <Truck size={16} />}
@@ -523,7 +523,7 @@ export function PartiesManager() {
                           status === "debit"
                             ? "bg-bad-soft text-bad"
                             : status === "credit"
-                              ? "bg-emerald-50 text-ok"
+                              ? "bg-ok-soft text-ok"
                               : "bg-slate-100 text-slate-600"
                         }`}
                       >
@@ -538,7 +538,7 @@ export function PartiesManager() {
                   {snap?.lastMoveDate ? (
                     <span
                       className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold ${
-                        overdue ? "bg-amber-50 text-amber-800" : "bg-slate-50 text-muted"
+                        overdue ? "bg-warn-soft text-warn" : "bg-slate-50 text-muted"
                       }`}
                     >
                       <Clock size={11} />
@@ -563,7 +563,7 @@ export function PartiesManager() {
                     </span>
                   )}
                   {snap?.creditAlert === "near" && (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 font-extrabold text-amber-800">
+                    <span className="inline-flex items-center gap-1 rounded-md bg-warn-soft px-2 py-0.5 font-extrabold text-warn">
                       <AlertTriangle size={11} /> اقترب من السقف ({Math.round(snap.creditRatio * 100)}%)
                     </span>
                   )}
@@ -612,7 +612,7 @@ export function PartiesManager() {
                       }}
                       title="عملية سريعة لهذا الحساب"
                       aria-label={`عملية سريعة لـ ${party.name}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-md border border-blue-mid/25 bg-blue-soft px-2.5 font-bold text-navy-900 hover:bg-blue-mid hover:text-white"
+                      className="inline-flex h-8 items-center gap-1 rounded-md border border-blue-mid/25 bg-blue-soft px-2.5 font-bold text-navy-900 hover:bg-accent hover:text-accent-ink"
                     >
                       <ArrowLeftRight size={13} />
                       <span>عملية</span>
@@ -622,7 +622,7 @@ export function PartiesManager() {
                         <button
                           type="button"
                           onClick={() => { setActionMenuId(null); openModal({ kind: "receipt", preset: { partyId: party.id } }); }}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-ok hover:bg-emerald-50"
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-ok hover:bg-ok-soft"
                         >
                           <Plus size={13} /> سند قبض
                         </button>
@@ -639,7 +639,7 @@ export function PartiesManager() {
                             setActionMenuId(null);
                             openModal({ kind: "invoice-pre", initialOp: party.kind === "customer" ? "sale" : "purchase", initialPartyId: party.id });
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-slate-50"
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-surface-2"
                         >
                           <FileText size={13} /> {party.kind === "customer" ? "فاتورة بيع" : "فاتورة شراء"}
                         </button>
@@ -649,14 +649,14 @@ export function PartiesManager() {
                             setActionMenuId(null);
                             openModal({ kind: "quote-pre", docKind: "quote", initialCustomerName: party.name, initialPartyId: party.id });
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-slate-50"
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-surface-2"
                         >
                           <FileText size={13} /> عرض سعر جديد
                         </button>
                         <button
                           type="button"
                           onClick={() => { setActionMenuId(null); openModal({ kind: "simple-entry" }); }}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-slate-50"
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-surface-2"
                         >
                           <ArrowLeftRight size={13} /> قيد بسيط
                         </button>
@@ -674,7 +674,7 @@ export function PartiesManager() {
                       }}
                       title="خيارات الحساب"
                       aria-label={`خيارات ${party.name}`}
-                      className="grid h-8 w-8 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-navy-50"
+                      className="grid h-8 w-8 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-surface-2"
                     >
                       <MoreVertical size={15} />
                     </button>
@@ -683,12 +683,12 @@ export function PartiesManager() {
                         <button
                           type="button"
                           onClick={() => beginEdit(party)}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-slate-50"
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-navy-900 hover:bg-surface-2"
                         >
                           <Pencil size={13} /> تعديل بيانات الحساب
                         </button>
                         <Link
-                          href={`/parties/statement?id=${encodeURIComponent(party.id)}`}
+                          href={`/parties/${encodeURIComponent(party.id)}`}
                           onClick={() => setMoreMenuId(null)}
                           className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-blue-mid hover:bg-blue-soft"
                         >
@@ -699,7 +699,7 @@ export function PartiesManager() {
                           <button
                             type="button"
                             onClick={() => restoreParty(party)}
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-ok hover:bg-emerald-50"
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-ok hover:bg-ok-soft"
                           >
                             <RotateCcw size={13} /> استعادة الحساب
                           </button>
@@ -734,7 +734,7 @@ export function PartiesManager() {
           <button
             type="button"
             onClick={() => setVisibleCount((prev) => Math.min(prev + PAGE_SIZE, filtered.length))}
-            className="h-9 rounded-full border border-line bg-white px-5 text-xs font-bold text-navy-800 shadow-sm hover:bg-navy-50"
+            className="h-9 rounded-full border border-line bg-white px-5 text-xs font-bold text-navy-800 shadow-sm hover:bg-surface-2"
           >
             عرض المزيد ({filtered.length - visibleCount} متبقٍ)
           </button>
@@ -747,29 +747,29 @@ export function PartiesManager() {
         onClick={() => openModal({ kind: "quick-account", defaultKind: kind === "supplier" ? "supplier" : "customer" })}
         title={`إضافة ${kind === "supplier" ? "مورد" : "عميل"} جديد`}
         aria-label={`إضافة ${kind === "supplier" ? "مورد" : "عميل"} جديد`}
-        className="no-print fixed bottom-20 end-5 z-30 grid h-14 w-14 place-items-center rounded-full bg-navy-900 text-white shadow-xl transition hover:scale-105 hover:bg-blue-mid"
+        className="no-print fixed bottom-20 end-5 z-30 grid h-14 w-14 place-items-center rounded-full bg-accent text-accent-ink shadow-xl transition hover:scale-105 hover:bg-blue-mid"
       >
         <Plus size={26} />
       </button>
 
       {/* شريط الإجماليات السفلي (Sticky Footer) */}
-      <footer className="sticky bottom-2 z-20 rounded-xl border border-navy-900/15 bg-navy-900 px-4 py-3 text-white shadow-lg print:static print:border-line print:bg-navy-50 print:text-navy-900">
+      <footer className="sticky bottom-2 z-20 rounded-xl border border-line bg-surface-2 px-4 py-3 text-ink shadow-lg print:static print:border-line print:bg-navy-50 print:text-navy-900">
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
           <div className="flex items-center gap-2 font-bold">
-            <span className="text-white/75 print:text-muted">الإجمالي ({filtered.length} حساب · {CURRENCIES[displayCurrency].symbol}):</span>
+            <span className="text-muted">الإجمالي ({filtered.length} حساب · {CURRENCIES[displayCurrency].symbol}):</span>
           </div>
           <div className="flex flex-wrap items-center gap-4">
             <div>
-              <span className="me-1.5 text-white/75 print:text-muted">عليه:</span>
-              <span className="num font-extrabold text-rose-300 print:text-bad">{fmtMoney(totals.totalDebit, displayCurrency)}</span>
+              <span className="me-1.5 text-muted">عليه:</span>
+              <span className="num font-extrabold text-bad">{fmtMoney(totals.totalDebit, displayCurrency)}</span>
             </div>
             <div>
-              <span className="me-1.5 text-white/75 print:text-muted">له:</span>
-              <span className="num font-extrabold text-emerald-300 print:text-ok">{fmtMoney(totals.totalCredit, displayCurrency)}</span>
+              <span className="me-1.5 text-muted">له:</span>
+              <span className="num font-extrabold text-ok">{fmtMoney(totals.totalCredit, displayCurrency)}</span>
             </div>
-            <div className="rounded-lg bg-white/15 px-3 py-1 print:bg-white">
-              <span className="me-1.5 text-white/80 print:text-muted">صافي الرصيد:</span>
-              <span className="num font-extrabold">
+            <div className="rounded-lg border border-line bg-white px-3 py-1">
+              <span className="me-1.5 text-muted">صافي الرصيد:</span>
+              <span className="num font-extrabold text-ink">
                 {Math.abs(totals.netBalance) < 0.005
                   ? ""
                   : totals.netBalance > 0
@@ -790,7 +790,7 @@ export function PartiesManager() {
           <div className="w-full max-w-lg rounded-xl border border-line bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-lg font-extrabold text-navy-900">تعديل بيانات الحساب ({editing.id})</h2>
-              <button type="button" onClick={() => setEditing(null)} aria-label="إغلاق" className="rounded p-1 hover:bg-slate-100">
+              <button type="button" onClick={() => setEditing(null)} aria-label="إغلاق" className="rounded p-1 hover:bg-surface-2">
                 <X size={20} />
               </button>
             </div>
@@ -833,7 +833,7 @@ export function PartiesManager() {
             </div>
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" onClick={() => setEditing(null)} className="h-10 rounded-md border border-line px-4 text-sm font-bold">إلغاء</button>
-              <button type="button" onClick={saveEdit} className="inline-flex h-10 items-center gap-2 rounded-md bg-navy-800 px-4 text-sm font-bold text-white">
+              <button type="button" onClick={saveEdit} className="inline-flex h-10 items-center gap-2 rounded-md bg-accent px-4 text-sm font-bold text-accent-ink">
                 <Save size={15} /> حفظ التعديلات
               </button>
             </div>

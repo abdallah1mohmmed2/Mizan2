@@ -1,95 +1,315 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *, .mizan-dark, .mizan-dark *));
 
-@theme {
+/* =====================================================================
+   ميزان الذكي — نظام التصميم الموحد (Dark Dashboard الافتراضي + Light Mode)
+   لا توجد قواعد عكس ألوان هشة (!important)؛ كل مكون يقرأ متغيرات دلالية.
+   ===================================================================== */
+
+:root,
+html.dark,
+html.mizan-dark {
+  color-scheme: dark;
+
+  --c-bg: #0b1220;            /* الخلفية الرئيسية */
+  --c-card: #151f30;          /* خلفية البطاقات */
+  --c-surface-2: #1a2739;     /* الأسطح الثانوية (رؤوس الجداول، الحقول، التمرير) */
+  --c-surface-3: #22324a;     /* حالة التفاعل الأعلى */
+  --c-sidebar: #0e1626;       /* الشريط الجانبي */
+  --c-sidebar-border: #1d2a40;
+  --c-line: #25344b;          /* حدود رقيقة وهادئة */
+  --c-line-strong: #334866;   /* حدود بارزة */
+
+  --c-ink: #e6edf7;           /* النص الأساسي */
+  --c-heading: #e6edf7;       /* العناوين الرئيسية */
+  --c-sub: #c6d3e6;           /* العناوين الفرعية والوسوم */
+  --c-muted: #9aaac0;         /* النص الثانوي */
+
+  --c-accent: #82b4ff;        /* اللون الأساسي والتفاعلي */
+  --c-accent-hover: #9bc3ff;
+  --c-accent-ink: #081120;    /* نص عالي التباين فوق اللون الأساسي */
+  --c-accent-soft: #172b47;
+
+  --c-ok: #55d6a0;            /* النجاح والأرباح */
+  --c-ok-soft: #102b26;
+  --c-ok-border: #1e5446;
+  --c-ok-btn: #167a52;
+
+  --c-bad: #ff8585;           /* الخسائر والتنبيهات */
+  --c-bad-soft: #301a21;
+  --c-bad-border: #5c2a34;
+  --c-bad-btn: #c53030;
+
+  --c-warn: #f5be62;          /* التحذيرات */
+  --c-warn-soft: #2d2414;
+  --c-warn-border: #59441e;
+
+  --c-chart-grid: #223149;
+  --c-chart-rev: #82b4ff;
+  --c-chart-exp: #4a6b94;
+  --c-chart-text: #9aaac0;
+  --c-chart-label: #e6edf7;
+  --c-chart-avg: #55d6a0;
+
+  --c-scroll: #2a3b56;
+  --c-scroll-hover: #3b5173;
+  --c-overlay: rgba(5, 10, 20, 0.72);
+  --c-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+html.mizan-light {
+  color-scheme: light;
+
+  --c-bg: #f4f6fa;
+  --c-card: #ffffff;
+  --c-surface-2: #eef2f8;
+  --c-surface-3: #e1e8f3;
+  --c-sidebar: #0d1b35;
+  --c-sidebar-border: rgba(255, 255, 255, 0.08);
+  --c-line: #dce3ee;
+  --c-line-strong: #b8c7dd;
+
+  --c-ink: #162033;
+  --c-heading: #0e1d36;
+  --c-sub: #1c3154;
+  --c-muted: #5b6b82;
+
+  --c-accent: #1e56a8;
+  --c-accent-hover: #17468c;
+  --c-accent-ink: #ffffff;
+  --c-accent-soft: #e8f0fc;
+
+  --c-ok: #0f7a4d;
+  --c-ok-soft: #e5f6ee;
+  --c-ok-border: #a7e3c7;
+  --c-ok-btn: #0f7a4d;
+
+  --c-bad: #b91c1c;
+  --c-bad-soft: #fdeceb;
+  --c-bad-border: #f5b9b4;
+  --c-bad-btn: #b91c1c;
+
+  --c-warn: #a15c07;
+  --c-warn-soft: #fef4e0;
+  --c-warn-border: #f3d28c;
+
+  --c-chart-grid: #e3e8f1;
+  --c-chart-rev: #1e56a8;
+  --c-chart-exp: #7ea6dc;
+  --c-chart-text: #5b6b82;
+  --c-chart-label: #162033;
+  --c-chart-avg: #0f7a4d;
+
+  --c-scroll: #c4cde0;
+  --c-scroll-hover: #9baac4;
+  --c-overlay: rgba(8, 17, 32, 0.55);
+  --c-shadow: 0 1px 2px rgba(15, 47, 102, 0.05);
+}
+
+@theme inline {
   --font-sans: "Cairo", "Tajawal", "Segoe UI", Tahoma, system-ui, sans-serif;
 
-  /* الهوية: أزرق كحلي أساسي + أزرق متوسط ثانوي */
-  --color-navy-50: #eef2f9;
-  --color-navy-100: #d9e2f1;
-  --color-navy-200: #b3c4e0;
-  --color-navy-600: #153a77;
-  --color-navy-700: #0f2f66;
-  --color-navy-800: #0b2554;
-  --color-navy-900: #081c40;
-  --color-navy-950: #051330;
+  /* الرموز الدلالية الموحدة (تتبدّل تلقائياً بين الداكن والفاتح والطباعة) */
+  --color-paper: var(--c-bg);
+  --color-surface: var(--c-card);
+  --color-surface-2: var(--c-surface-2);
+  --color-surface-3: var(--c-surface-3);
+  --color-sidebar: var(--c-sidebar);
+  --color-sidebar-border: var(--c-sidebar-border);
+  --color-white: var(--c-card);
+  --color-slate-50: var(--c-surface-2);
+  --color-slate-100: var(--c-surface-3);
+  --color-slate-200: var(--c-line);
+  --color-slate-300: var(--c-line-strong);
+  --color-slate-400: var(--c-muted);
+  --color-slate-500: var(--c-muted);
+  --color-slate-600: var(--c-sub);
+  --color-slate-700: var(--c-ink);
+  --color-slate-800: var(--c-ink);
+  --color-slate-900: var(--c-heading);
 
-  --color-blue-mid: #2a65b5;
-  --color-blue-soft: #e8f0fb;
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-ink: var(--c-ink);
+  --color-muted: var(--c-muted);
 
-  --color-paper: #f3f5f9;
-  --color-line: #dde3ee;
-  --color-ink: #1b2437;
-  --color-muted: #66728a;
+  --color-navy-50: var(--c-surface-2);
+  --color-navy-100: var(--c-surface-3);
+  --color-navy-200: var(--c-line-strong);
+  --color-navy-600: var(--c-accent);
+  --color-navy-700: var(--c-accent-hover);
+  --color-navy-800: var(--c-heading);
+  --color-navy-900: var(--c-ink);
+  --color-navy-950: #050b16;
 
-  --color-ok: #14803c;
-  --color-ok-soft: #e6f5ec;
-  --color-bad: #b42318;
-  --color-bad-soft: #fdeceb;
-  --color-warn: #a15c07;
-  --color-warn-soft: #fdf3dc;
+  --color-accent: var(--c-accent);
+  --color-accent-hover: var(--c-accent-hover);
+  --color-accent-ink: var(--c-accent-ink);
+  --color-blue-mid: var(--c-accent);
+  --color-blue-soft: var(--c-accent-soft);
+
+  --color-ok: var(--c-ok);
+  --color-ok-soft: var(--c-ok-soft);
+  --color-ok-border: var(--c-ok-border);
+  --color-ok-btn: var(--c-ok-btn);
+
+  --color-bad: var(--c-bad);
+  --color-bad-soft: var(--c-bad-soft);
+  --color-bad-border: var(--c-bad-border);
+  --color-bad-btn: var(--c-bad-btn);
+
+  --color-warn: var(--c-warn);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-warn-border: var(--c-warn-border);
 }
 
 html, body { height: 100%; }
 body {
   font-family: var(--font-sans);
-  background: var(--color-paper);
-  color: var(--color-ink);
+  background: var(--c-bg);
+  color: var(--c-ink);
   font-size: 14px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
-/* الأرقام: لاتينية، موحّدة العرض، ومعزولة اتجاهياً */
-.num { font-variant-numeric: tabular-nums; unicode-bidi: isolate; }
+/* النص الأبيض الحقيقي على الأزرار والشارات الملونة رغم ربط bg-white بـ --c-card */
+@layer utilities {
+  .text-white { color: #ffffff; }
+  .hover\:text-white:hover { color: #ffffff; }
+}
 
-/* الوضع الداكن الاختياري */
-html.mizan-dark body { background: #0f172a; color: #e2e8f0; }
-html.mizan-dark .bg-white { background-color: #1e293b !important; }
-html.mizan-dark .bg-paper { background-color: #0f172a !important; }
-html.mizan-dark .bg-slate-50, html.mizan-dark .bg-navy-50 { background-color: #273449 !important; }
-html.mizan-dark .border-line { border-color: #334155 !important; }
-html.mizan-dark .text-navy-900, html.mizan-dark .text-navy-800, html.mizan-dark .text-ink { color: #f1f5f9 !important; }
-html.mizan-dark .text-muted { color: #94a3b8 !important; }
+/* الأرقام المالية: لاتينية، متساوية العرض، ومعزولة اتجاهياً */
+.num {
+  font-variant-numeric: tabular-nums;
+  unicode-bidi: isolate;
+}
 
+/* تحسين قراءة النصوص الفاتحة على الخلفيات الداكنة */
+html.mizan-dark h1, html.mizan-dark h2, html.mizan-dark h3 {
+  letter-spacing: 0.005em;
+}
+
+/* بطاقة ورقية بيضاء لمعاينة الفواتير والسندات قبل الطباعة */
+.print-sheet {
+  background-color: #ffffff;
+  color: #0f172a;
+  --c-bg: #f8fafc;
+  --c-card: #ffffff;
+  --c-surface-2: #f1f5f9;
+  --c-surface-3: #e2e8f0;
+  --c-line: #cbd5e1;
+  --c-line-strong: #94a3b8;
+  --c-ink: #0f172a;
+  --c-heading: #0f172a;
+  --c-sub: #334155;
+  --c-muted: #475569;
+  --c-accent: #0f2f66;
+  --c-accent-hover: #0b2554;
+  --c-accent-ink: #ffffff;
+  --c-accent-soft: #eff6ff;
+  --c-ok: #0f7a4d;
+  --c-ok-soft: #ecfdf5;
+  --c-bad: #b91c1c;
+  --c-bad-soft: #fef2f2;
+  --c-warn: #92400e;
+  --c-warn-soft: #fffbeb;
+}
+
+/* أشرطة التمرير */
 .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
-.scroll-thin::-webkit-scrollbar-thumb { background: #c4cde0; border-radius: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: var(--c-scroll); border-radius: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb:hover { background: var(--c-scroll-hover); }
 .scroll-thin::-webkit-scrollbar-track { background: transparent; }
 
+/* مؤشرات التركيز الواضحة */
 input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
-  outline: 2px solid var(--color-blue-mid);
+  outline: 2px solid var(--c-accent);
   outline-offset: 1px;
 }
 
+/* قوائم الاختيار وحقول التاريخ في الوضع الداكن */
+select option {
+  background-color: var(--c-card);
+  color: var(--c-ink);
+}
+html.mizan-dark input[type="date"],
+html.mizan-dark input[type="month"],
+html.mizan-dark input[type="time"] {
+  color-scheme: dark;
+}
+html.mizan-light input[type="date"],
+html.mizan-light input[type="month"],
+html.mizan-light input[type="time"] {
+  color-scheme: light;
+}
+
+/* الحركات السلسة والخفيفة */
 @keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
-@keyframes pop-in { from { opacity: 0; transform: translateY(8px) scale(.98) } to { opacity: 1; transform: none } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(8px) scale(.985) } to { opacity: 1; transform: none } }
 @keyframes slide-up { from { transform: translateY(100%) } to { transform: none } }
 @keyframes slide-in-end { from { transform: translateX(-100%) } to { transform: none } }
 @keyframes slide-in-start { from { transform: translateX(100%) } to { transform: none } }
 .anim-fade { animation: fade-in .15s ease-out; }
-.anim-pop { animation: pop-in .18s ease-out; }
-.anim-sheet { animation: slide-up .22s ease-out; }
-.anim-drawer { animation: slide-in-start .2s ease-out; }
-.modal-panel { animation: slide-up .22s ease-out; }
-@media (min-width: 768px) { .modal-panel { animation: pop-in .18s ease-out; } }
-.anim-drawer-end { animation: slide-in-end .2s ease-out; }
+.anim-pop { animation: pop-in .18s cubic-bezier(0.16, 1, 0.3, 1); }
+.anim-sheet { animation: slide-up .22s cubic-bezier(0.16, 1, 0.3, 1); }
+.anim-drawer { animation: slide-in-start .2s cubic-bezier(0.16, 1, 0.3, 1); }
+.modal-panel { animation: slide-up .22s cubic-bezier(0.16, 1, 0.3, 1); }
+@media (min-width: 768px) { .modal-panel { animation: pop-in .18s cubic-bezier(0.16, 1, 0.3, 1); } }
+.anim-drawer-end { animation: slide-in-end .2s cubic-bezier(0.16, 1, 0.3, 1); }
 
-/* ----------------------------- الطباعة ----------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ----------------------------- الطباعة (خلفية بيضاء دائماً) ----------------------------- */
 .print-only { display: none; }
 @media print {
   @page { size: A4; margin: 12mm; }
-  body { background: #fff !important; font-size: 12px; }
+  :root, html, html.dark, html.mizan-dark, html.mizan-light {
+    color-scheme: light !important;
+    --c-bg: #ffffff !important;
+    --c-card: #ffffff !important;
+    --c-surface-2: #f3f5f9 !important;
+    --c-surface-3: #e8eef5 !important;
+    --c-line: #cbd5e1 !important;
+    --c-line-strong: #94a3b8 !important;
+    --c-ink: #0f172a !important;
+    --c-heading: #0f172a !important;
+    --c-sub: #334155 !important;
+    --c-muted: #475569 !important;
+    --c-accent: #0f2f66 !important;
+    --c-accent-hover: #0b2554 !important;
+    --c-accent-ink: #ffffff !important;
+    --c-accent-soft: #eff6ff !important;
+    --c-ok: #0f7a4d !important;
+    --c-ok-soft: #ecfdf5 !important;
+    --c-bad: #b91c1c !important;
+    --c-bad-soft: #fef2f2 !important;
+    --c-warn: #92400e !important;
+    --c-warn-soft: #fffbeb !important;
+    --c-chart-grid: #cbd5e1 !important;
+    --c-chart-rev: #0f2f66 !important;
+    --c-chart-exp: #64748b !important;
+    --c-chart-text: #475569 !important;
+    --c-chart-label: #0f172a !important;
+    --c-chart-avg: #0f7a4d !important;
+  }
+  body { background: #fff !important; color: #0f172a !important; font-size: 12px; }
   .no-print { display: none !important; }
   .print-only { display: block !important; }
   #app-root { display: block !important; }
   main { padding: 0 !important; overflow: visible !important; }
-  .print-card { break-inside: avoid; box-shadow: none !important; }
+  .print-card { break-inside: avoid; box-shadow: none !important; background: #fff !important; border-color: #cbd5e1 !important; }
   .print-flat { overflow: visible !important; max-height: none !important; }
-  /* Keep the selected modal printable even though it is rendered inside #app-root. */
-  body.print-modal #app-root { display: block !important; }
-  body.print-modal #app-root * { visibility: hidden !important; }
-  body.print-modal #app-root .modal-root,
-  body.print-modal #app-root .modal-root * { visibility: visible !important; }
+  body.print-modal #app-root { display: none !important; }
   body.print-modal .modal-root { position: static !important; display: block !important; background: #fff !important; padding: 0 !important; }
-  body.print-modal .modal-panel { box-shadow: none !important; border: 0 !important; max-height: none !important; width: 100% !important; max-width: none !important; border-radius: 0 !important; }
+  body.print-modal .modal-panel { box-shadow: none !important; border: 0 !important; max-height: none !important; width: 100% !important; max-width: none !important; border-radius: 0 !important; background: #fff !important; }
   body.print-modal .modal-body { overflow: visible !important; max-height: none !important; }
   body.print-thermal .modal-panel { width: 76mm !important; margin: 0 auto !important; font-size: 10px !important; }
   body.print-thermal .th-hide { display: none !important; }

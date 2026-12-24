@@ -214,7 +214,7 @@ export function EntryDetailModal({ id }: { id: string }) {
       }
     >
       {/* Print Header with QR */}
-      <div className="print-only mb-3 flex items-center justify-between border-b-2 border-navy-900 pb-2">
+      <div className="print-only mb-3 flex items-center justify-between border-b-2 border-accent pb-2">
         <div>
           <div className="text-lg font-extrabold">{company.name}</div>
           <div className="text-xs">سند قيد يومية — {e.no}</div>
@@ -255,7 +255,7 @@ export function EntryDetailModal({ id }: { id: string }) {
 
       {/* Reversal Audit Info */}
       {(rev || orig) && (
-        <div className="mb-4 space-y-1 rounded-md border border-amber-300 bg-warn-soft px-3 py-2 text-xs font-semibold text-warn">
+        <div className="mb-4 space-y-1 rounded-md border border-warn-border bg-warn-soft px-3 py-2 text-xs font-semibold text-warn">
           {rev && (
             <div>
               هذا القيد تم عكسه بالقيد{" "}
@@ -417,7 +417,7 @@ export function EntryDetailModal({ id }: { id: string }) {
       </div>
 
       {reasonOpen && (
-        <div className="no-print mt-4 rounded-lg border border-amber-300 bg-warn-soft p-3">
+        <div className="no-print mt-4 rounded-lg border border-warn-border bg-warn-soft p-3">
           <div className="mb-2 text-sm font-bold text-warn">
             إجراء تصحيح محاسبي موثّق
           </div>

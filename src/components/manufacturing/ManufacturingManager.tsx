@@ -1,9 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Factory, Play, Plus, Power, Trash2 } from "lucide-react";
+import { Download, Factory, Play, Plus, Power, Printer, Search, Trash2 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, ErrorList, Field, Panel, inputCls } from "@/components/ui/ui";
+import { downloadCsv } from "@/lib/reports";
 import { CURRENCIES, fmtDate, localISODate } from "@/lib/format";
 
 interface CompDraft { itemCode: string; quantity: string }
@@ -23,9 +24,22 @@ export function ManufacturingManager() {
   const [batches, setBatches] = useState("1");
   const [warehouseId, setWarehouseId] = useState(() => activeWarehouses[0]?.id ?? "");
   const [prodDate, setProdDate] = useState(localISODate);
+  const [orderSearch, setOrderSearch] = useState("");
 
   const baseSym = CURRENCIES[company.baseCurrency].symbol;
   const activeBoms = boms.filter((b) => b.active);
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return productionOrders.filter((o) => !q || `${o.no} ${o.bomName}`.toLowerCase().includes(q));
+  }, [productionOrders, orderSearch]);
+
+  const exportOrdersCsv = () => {
+    downloadCsv(
+      `production-orders-${localISODate()}`,
+      ["رقم الأمر", "التاريخ", "القائمة", "الكمية المنتجة", "تكلفة الخام", "غير مباشرة", "الإجمالي"],
+      filteredOrders.map((o) => [o.no, o.date, o.bomName, o.outputQty, o.rawCost, o.overheadCost, o.totalCost]),
+    );
+  };
 
   const submitBom = () => {
     const parsedComps = components
@@ -56,13 +70,24 @@ export function ManufacturingManager() {
 
   return (
     <div className="mx-auto max-w-[1400px] space-y-4">
-      <header>
-        <nav className="mb-0.5 text-xs text-muted">المخزون / <span className="font-bold text-navy-800">التصنيع وقوائم المواد</span></nav>
-        <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">التصنيع وقوائم المواد (BOM)</h1>
-        <p className="text-xs text-muted">تعريف وصفات الإنتاج وصرف المواد الخام وإضافة المنتج التام مع تحميل المصاريف غير المباشرة بقيد مزدوج متوازن.</p>
+      <div className="print-only mb-3 border-b-2 border-accent pb-2 text-center">
+        <div className="text-lg font-extrabold">{company.name} — التصنيع وأوامر الإنتاج</div>
+        <div className="text-xs">عدد أوامر الإنتاج: {filteredOrders.length}</div>
+      </div>
+
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <nav className="no-print mb-0.5 text-xs text-muted">المخزون / <span className="font-bold text-navy-800">التصنيع وقوائم المواد</span></nav>
+          <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">التصنيع وقوائم المواد (BOM)</h1>
+          <p className="text-xs text-muted">تعريف وصفات الإنتاج وصرف المواد الخام وإضافة المنتج التام مع تحميل المصاريف غير المباشرة بقيد مزدوج متوازن.</p>
+        </div>
+        <div className="no-print flex flex-wrap gap-1.5">
+          <Btn size="sm" onClick={exportOrdersCsv} disabled={filteredOrders.length === 0}><Download size={14} /> تصدير CSV</Btn>
+          <Btn size="sm" onClick={() => window.print()}><Printer size={14} /> طباعة</Btn>
+        </div>
       </header>
 
-      <Panel title="إنشاء قائمة مواد (BOM)" icon={<Plus size={16} className="text-blue-mid" />} bodyClass="p-4 space-y-3">
+      <Panel className="no-print" title="إنشاء قائمة مواد (BOM)" icon={<Plus size={16} className="text-blue-mid" />} bodyClass="p-4 space-y-3">
         <ErrorList errors={errors} />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <Field label="رمز القائمة"><input value={code} onChange={(e) => setCode(e.target.value)} className={`${inputCls} num`} placeholder="BOM-01" /></Field>
@@ -96,7 +121,7 @@ export function ManufacturingManager() {
         </div>
       </Panel>
 
-      <Panel title="تنفيذ أمر إنتاج" icon={<Play size={16} className="text-blue-mid" />} bodyClass="p-4">
+      <Panel className="no-print" title="تنفيذ أمر إنتاج" icon={<Play size={16} className="text-blue-mid" />} bodyClass="p-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 items-end">
           <Field label="قائمة المواد (BOM)" className="lg:col-span-2">
             <select value={selectedBomId} onChange={(e) => setSelectedBomId(e.target.value)} className={inputCls}>
@@ -119,8 +144,25 @@ export function ManufacturingManager() {
         </div>
       </Panel>
 
-      <Panel title="قوائم المواد المسجلة" icon={<Factory size={16} className="text-blue-mid" />}>
-        <div className="scroll-thin overflow-x-auto">
+      <Panel title={`قوائم المواد المسجلة (${boms.length})`} icon={<Factory size={16} className="text-blue-mid" />}>
+        <div className="divide-y divide-line md:hidden">
+          {boms.map((b) => (
+            <div key={b.id} className="space-y-1.5 p-3.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="num font-bold text-blue-mid" dir="ltr">{b.code}</span>
+                <Badge tone={b.active ? "green" : "gray"}>{b.active ? "نشط" : "موقوف"}</Badge>
+              </div>
+              <div className="font-bold text-navy-900">{b.name}</div>
+              <div className="text-[11px] text-muted">المنتج: {items.find((i) => i.code === b.finishedItemCode)?.name ?? b.finishedItemCode} · {b.components.length} مكونات</div>
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px]">الناتج: <b className="num">{b.outputQty}</b> · غير مباشرة: <b className="num">{money(b.overheadCost)}</b></span>
+                <Btn size="sm" variant="ghost" onClick={() => setBomActive(b.id, !b.active)}><Power size={13} /></Btn>
+              </div>
+            </div>
+          ))}
+          {boms.length === 0 && <div className="p-6 text-center text-xs text-muted">لا توجد قوائم مواد مسجلة بعد.</div>}
+        </div>
+        <div className="scroll-thin hidden overflow-x-auto md:block print:block">
           <table className="w-full min-w-[700px] text-[13px]">
             <thead className="bg-navy-50 text-xs font-bold text-navy-900">
               <tr>
@@ -145,7 +187,7 @@ export function ManufacturingManager() {
                   <td className="px-3 py-2 text-center">
                     <div className="flex items-center justify-center gap-1">
                       <Badge tone={b.active ? "green" : "gray"}>{b.active ? "نشط" : "موقوف"}</Badge>
-                      <Btn size="sm" variant="ghost" onClick={() => setBomActive(b.id, !b.active)}><Power size={13} /></Btn>
+                      <Btn className="no-print" size="sm" variant="ghost" onClick={() => setBomActive(b.id, !b.active)}><Power size={13} /></Btn>
                     </div>
                   </td>
                 </tr>
@@ -156,8 +198,34 @@ export function ManufacturingManager() {
         </div>
       </Panel>
 
-      <Panel title="سجل أوامر الإنتاج المنفذة" icon={<Factory size={16} className="text-blue-mid" />}>
-        <div className="scroll-thin overflow-x-auto">
+      <Panel title={`سجل أوامر الإنتاج المنفذة (${filteredOrders.length})`} icon={<Factory size={16} className="text-blue-mid" />}>
+        <div className="no-print border-b border-line p-3">
+          <div className="relative max-w-sm">
+            <Search size={14} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-muted" />
+            <input value={orderSearch} onChange={(e) => setOrderSearch(e.target.value)} className={`${inputCls} h-9 ps-8`} placeholder="بحث برقم الأمر أو اسم القائمة…" />
+          </div>
+        </div>
+        <div className="divide-y divide-line md:hidden">
+          {filteredOrders.map((o) => (
+            <div key={o.id} className="space-y-1.5 p-3.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="num font-bold text-blue-mid" dir="ltr">{o.no}</span>
+                <span className="num text-[11px] text-muted">{fmtDate(o.date)}</span>
+              </div>
+              <div className="font-bold text-navy-900">{o.bomName}</div>
+              <div className="flex flex-wrap justify-between gap-2 text-[11px] text-muted">
+                <span>الكمية: <b className="num text-ink">{o.outputQty}</b></span>
+                <span>الإجمالي: <b className="num text-navy-900">{money(o.totalCost)}</b></span>
+              </div>
+              <div className="flex justify-end gap-1 pt-1">
+                <Btn size="sm" variant="ghost" onClick={() => openModal({ kind: "entry", id: o.issueEntryId })}>صرف خام</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => openModal({ kind: "entry", id: o.receiptEntryId })}>إضافة تام</Btn>
+              </div>
+            </div>
+          ))}
+          {filteredOrders.length === 0 && <div className="p-6 text-center text-xs text-muted">لا توجد أوامر إنتاج مطابقة.</div>}
+        </div>
+        <div className="scroll-thin hidden overflow-x-auto md:block print:block">
           <table className="w-full min-w-[780px] text-[13px]">
             <thead className="bg-navy-50 text-xs font-bold text-navy-900">
               <tr>
@@ -168,11 +236,11 @@ export function ManufacturingManager() {
                 <th className="px-3 py-2 text-end">تكلفة الخام</th>
                 <th className="px-3 py-2 text-end">غير مباشرة</th>
                 <th className="px-3 py-2 text-end">الإجمالي</th>
-                <th className="px-3 py-2 text-center">القيود</th>
+                <th className="no-print px-3 py-2 text-center">القيود</th>
               </tr>
             </thead>
             <tbody>
-              {productionOrders.map((o) => (
+              {filteredOrders.map((o) => (
                 <tr key={o.id} className="border-t border-line">
                   <td className="num px-3 py-2 font-bold text-blue-mid" dir="ltr">{o.no}</td>
                   <td className="num px-3 py-2 text-xs">{fmtDate(o.date)}</td>
@@ -181,7 +249,7 @@ export function ManufacturingManager() {
                   <td className="num px-3 py-2 text-end">{money(o.rawCost)}</td>
                   <td className="num px-3 py-2 text-end">{money(o.overheadCost)}</td>
                   <td className="num px-3 py-2 text-end font-extrabold">{money(o.totalCost)}</td>
-                  <td className="px-3 py-2 text-center">
+                  <td className="no-print px-3 py-2 text-center">
                     <div className="flex items-center justify-center gap-1">
                       <Btn size="sm" variant="ghost" onClick={() => openModal({ kind: "entry", id: o.issueEntryId })}>صرف خام</Btn>
                       <Btn size="sm" variant="ghost" onClick={() => openModal({ kind: "entry", id: o.receiptEntryId })}>إضافة تام</Btn>
@@ -189,7 +257,7 @@ export function ManufacturingManager() {
                   </td>
                 </tr>
               ))}
-              {productionOrders.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-muted">لم يُنفذ أي أمر إنتاج بعد.</td></tr>}
+              {filteredOrders.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-muted">لا توجد أوامر إنتاج مطابقة.</td></tr>}
             </tbody>
           </table>
         </div>

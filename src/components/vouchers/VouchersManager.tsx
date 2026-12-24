@@ -433,14 +433,14 @@ export function VouchersManager() {
             <button
               type="button"
               onClick={() => handleKindChange("receipt")}
-              className={`rounded-md px-3 py-1.5 font-bold ${isReceipt ? "bg-ok text-white" : "text-muted hover:text-ink"}`}
+              className={`rounded-md px-3 py-1.5 font-bold ${isReceipt ? "bg-ok-btn text-white" : "text-muted hover:text-ink"}`}
             >
               سند قبض
             </button>
             <button
               type="button"
               onClick={() => handleKindChange("payment")}
-              className={`rounded-md px-3 py-1.5 font-bold ${!isReceipt ? "bg-bad text-white" : "text-muted hover:text-ink"}`}
+              className={`rounded-md px-3 py-1.5 font-bold ${!isReceipt ? "bg-bad-btn text-white" : "text-muted hover:text-ink"}`}
             >
               سند صرف
             </button>
@@ -466,21 +466,21 @@ export function VouchersManager() {
               <button
                 type="button"
                 onClick={() => setTargetMode("invoice")}
-                className={`rounded-md px-2.5 py-1 font-bold ${targetMode === "invoice" ? "bg-navy-900 text-white" : "text-muted hover:text-ink"}`}
+                className={`rounded-md px-2.5 py-1 font-bold ${targetMode === "invoice" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}
               >
                 تسوية فواتير
               </button>
               <button
                 type="button"
                 onClick={() => setTargetMode("party")}
-                className={`rounded-md px-2.5 py-1 font-bold ${targetMode === "party" ? "bg-navy-900 text-white" : "text-muted hover:text-ink"}`}
+                className={`rounded-md px-2.5 py-1 font-bold ${targetMode === "party" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}
               >
                 {isReceipt ? "دفعة عميل" : "دفعة مورد"}
               </button>
               <button
                 type="button"
                 onClick={() => setTargetMode("account")}
-                className={`rounded-md px-2.5 py-1 font-bold ${targetMode === "account" ? "bg-navy-900 text-white" : "text-muted hover:text-ink"}`}
+                className={`rounded-md px-2.5 py-1 font-bold ${targetMode === "account" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}
               >
                 حساب عام
               </button>
@@ -658,7 +658,7 @@ export function VouchersManager() {
                       onClick={() =>
                         setAllocMap((m) => ({ ...m, [inv.entry.id]: String(inv.remaining) }))
                       }
-                      className="rounded border border-line px-2 py-1 text-[11px] font-bold text-navy-800 hover:bg-navy-50"
+                      className="rounded border border-line px-2 py-1 text-[11px] font-bold text-navy-800 hover:bg-surface-2"
                     >
                       كامل
                     </button>
@@ -934,7 +934,7 @@ export function VouchersManager() {
                         <button type="button" onClick={() => setPrintEntry(entry)} title="مشاركة واتساب" className="rounded p-1.5 text-ok hover:bg-ok-soft">
                           <MessageCircle size={14} />
                         </button>
-                        <button type="button" onClick={() => loadIntoForm(entry, false)} title="تكرار" className="rounded p-1.5 text-navy-800 hover:bg-navy-100">
+                        <button type="button" onClick={() => loadIntoForm(entry, false)} title="تكرار" className="rounded p-1.5 text-navy-800 hover:bg-surface-3">
                           <Copy size={14} />
                         </button>
                         {isDraft && (

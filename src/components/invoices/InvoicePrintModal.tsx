@@ -87,9 +87,9 @@ export function InvoicePrintModal({
       }
       footer={<Btn onClick={onClose}>إغلاق</Btn>}
     >
-      <div className="space-y-4">
+      <div className="print-sheet space-y-4 rounded-lg p-4">
         {/* Invoice Header */}
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-navy-800 pb-3">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#0f2f66] pb-3">
           <div>
             <div className="text-lg font-extrabold text-navy-900">
               {company.name}

@@ -13,10 +13,10 @@ import {
   loadAllItemMeta, loadUnitCatalog, saveItemMeta,
   type AltUnit, type ItemExtendedMeta,
 } from "@/lib/items-pos-store";
-import { consumePendingPreAction } from "@/lib/quick-forms-store";
 import type { Item } from "@/lib/demo-data";
 import { BarcodeLabelsModal, BarcodeScannerModal } from "./BarcodeTools";
 import { QuickUnitModal } from "./QuickUnitModal";
+import { StockVouchersSection } from "./StockVouchersSection";
 
 type Mode = "items" | "inventory";
 type ItemFilter = "all" | "low" | "out" | "loss" | "inactive";
@@ -30,7 +30,7 @@ function readImageAsDataUrl(file: File, onLoad: (url: string) => void) {
 export function InventoryManager({ mode }: { mode: Mode }) {
   const {
     activeCompanyId, items, warehouses, entries, company,
-    addItem, updateItem, addWarehouse, submitEntry, openModal, toast, storageReady, storageError,
+    addItem, updateItem, addWarehouse, openModal, toast, storageReady, storageError,
   } = useApp();
 
   const [itemMeta, setItemMeta] = useState<Record<string, ItemExtendedMeta>>(() => loadAllItemMeta(activeCompanyId));
@@ -68,25 +68,6 @@ export function InventoryManager({ mode }: { mode: Mode }) {
   // Inventory tab state
   const [warehouseName, setWarehouseName] = useState("");
   const [warehouseLocation, setWarehouseLocation] = useState("");
-  const [stockItemCode, setStockItemCode] = useState("");
-  const [stockUnit, setStockUnit] = useState("");
-  const [stockQty, setStockQty] = useState("1");
-  const [stockAction, setStockAction] = useState<"stockIn" | "stockOut">("stockIn");
-  const [stockWarehouseId, setStockWarehouseId] = useState(activeWh[0]?.id ?? "");
-  const [transferFrom, setTransferFrom] = useState(activeWh[0]?.id ?? "");
-  const [transferTo, setTransferTo] = useState(activeWh[1]?.id ?? activeWh[0]?.id ?? "");
-  const [transferQty, setTransferQty] = useState("1");
-
-  // Consume pre-action stock voucher if navigated from Quick Forms
-  useEffect(() => {
-    const pre = consumePendingPreAction<{ kind?: "stockIn" | "stockOut" | "transfer"; warehouseId?: string; toWarehouseId?: string }>("stock-voucher");
-    if (!pre) return;
-    window.setTimeout(() => {
-      if (pre.kind === "stockIn" || pre.kind === "stockOut") setStockAction(pre.kind);
-      if (pre.warehouseId) { setStockWarehouseId(pre.warehouseId); setTransferFrom(pre.warehouseId); }
-      if (pre.toWarehouseId) setTransferTo(pre.toWarehouseId);
-    }, 0);
-  }, []);
 
   // Filters & Modals
   const [search, setSearch] = useState("");
@@ -228,76 +209,6 @@ export function InventoryManager({ mode }: { mode: Mode }) {
     URL.revokeObjectURL(url);
   };
 
-  const selectedStockItem = items.find((candidate) => candidate.code === stockItemCode);
-  const selectedStockAltUnits = getEffectiveAltUnits(selectedStockItem, selectedStockItem ? itemMeta[selectedStockItem.code] : undefined);
-  const selectedStockAlt = selectedStockAltUnits.find((u) => u.name === stockUnit);
-  const stockUnitFactor = selectedStockAlt ? selectedStockAlt.factor : 1;
-
-  const saveStockAdjustment = () => {
-    const item = selectedStockItem;
-    const displayQuantity = Number(stockQty);
-    const quantity = Math.round(displayQuantity * stockUnitFactor * 1000) / 1000;
-    if (!item || !Number.isFinite(displayQuantity) || displayQuantity <= 0 || item.cost <= 0 || !activeWh.some((w) => w.id === stockWarehouseId)) {
-      toast("error", "بيانات التسوية غير مكتملة", "اختر الصنف والمستودع وأدخل كمية موجبة وتأكد من وجود تكلفة للوحدة."); return;
-    }
-    const available = itemWarehouseBalance(entries, items, warehouses, item.code, stockWarehouseId);
-    if (stockAction === "stockOut" && quantity > available) {
-      toast("error", "لا يمكن صرف الكمية", "كمية التسوية أكبر من الرصيد المتاح في المستودع."); return;
-    }
-    const value = Math.round(quantity * item.cost * 100) / 100;
-    const lines = stockAction === "stockIn"
-      ? [{ acc: "1131", dr: value, cr: 0 }, { acc: "4202", dr: 0, cr: value }]
-      : [{ acc: "5210", dr: value, cr: 0 }, { acc: "1131", dr: 0, cr: value }];
-    const result = submitEntry({
-      date: localISODate(),
-      desc: (stockAction === "stockIn" ? "زيادة مخزون" : "نقص مخزون") + " – " + item.name + (selectedStockAlt ? ` (${displayQuantity} ${selectedStockAlt.name})` : ""),
-      type: "adjustment", cur: company.baseCurrency, rate: 1, lines, auto: true,
-      document: {
-        kind: stockAction, partyId: "", partyName: "تسوية مخزون", paidAmount: 0, dueAmount: 0,
-        warehouseId: stockWarehouseId,
-        lines: [{
-          itemCode: item.code, itemName: item.name, unit: item.unit, quantity, unitPrice: item.cost, lineTotal: value, costTotal: value,
-          ...(selectedStockAlt ? { displayUnit: selectedStockAlt.name, unitFactor: stockUnitFactor, displayQty: displayQuantity } : {}),
-        }],
-      },
-    }, "post");
-    if (!result.ok) { toast("error", "تعذر ترحيل التسوية", result.errors[0]); return; }
-    toast("success", "تم ترحيل تسوية المخزون", result.entry?.no);
-    setStockQty("1");
-  };
-
-  const saveTransfer = () => {
-    const item = selectedStockItem;
-    const displayQuantity = Number(transferQty);
-    const quantity = Math.round(displayQuantity * stockUnitFactor * 1000) / 1000;
-    const sourceWarehouse = activeWh.find((w) => w.id === transferFrom);
-    const destinationWarehouse = activeWh.find((w) => w.id === transferTo);
-    if (!item || !Number.isFinite(displayQuantity) || displayQuantity <= 0 || item.cost <= 0 || !sourceWarehouse || !destinationWarehouse || transferFrom === transferTo) {
-      toast("error", "بيانات التحويل غير مكتملة", "اختر صنفاً بتكلفة ومستودعين نشطين ومختلفين وكمية موجبة."); return;
-    }
-    const available = itemWarehouseBalance(entries, items, warehouses, item.code, sourceWarehouse.id);
-    if (quantity > available) { toast("error", "الرصيد غير كافٍ", "كمية التحويل أكبر من رصيد المستودع المصدر."); return; }
-    const value = Math.round(quantity * item.cost * 100) / 100;
-    const result = submitEntry({
-      date: localISODate(),
-      desc: "تحويل مخزون – " + item.name + (selectedStockAlt ? ` (${displayQuantity} ${selectedStockAlt.name})` : ""),
-      type: "transfer", cur: company.baseCurrency, rate: 1,
-      lines: [{ acc: "1131", dr: value, cr: 0, memo: "إلى مستودع آخر" }, { acc: "1131", dr: 0, cr: value, memo: "من المستودع المصدر" }],
-      auto: true,
-      document: {
-        kind: "transfer", partyId: "", partyName: "تحويل داخلي", paidAmount: 0, dueAmount: 0,
-        fromWarehouseId: transferFrom, toWarehouseId: transferTo,
-        lines: [{
-          itemCode: item.code, itemName: item.name, unit: item.unit, quantity, unitPrice: item.cost, lineTotal: value, costTotal: value,
-          ...(selectedStockAlt ? { displayUnit: selectedStockAlt.name, unitFactor: stockUnitFactor, displayQty: displayQuantity } : {}),
-        }],
-      },
-    }, "post");
-    if (!result.ok) { toast("error", "تعذر ترحيل التحويل", result.errors[0]); return; }
-    toast("success", "تم تحويل المخزون", result.entry?.no);
-    setTransferQty("1");
-  };
-
   const saveWarehouse = () => {
     const result = addWarehouse({ name: warehouseName, location: warehouseLocation });
     if (!result.ok) { toast("error", "تعذر إضافة المستودع", result.error); return; }
@@ -333,44 +244,24 @@ export function InventoryManager({ mode }: { mode: Mode }) {
             <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">عدد المستودعات</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{activeWh.length}</div></div>
             <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">أصناف عند حد إعادة الطلب أو أقل</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{lowStock.length}</div></div>
           </div>
-          <section className="rounded-xl border border-line bg-white p-4">
-            <h2 className="mb-3 font-bold text-navy-900">تسوية الجرد وزيادة / نقص المخزون</h2>
-            <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${selectedStockAltUnits.length > 0 ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
-              <select value={stockItemCode} onChange={(e) => { setStockItemCode(e.target.value); setStockUnit(""); }} className={inputCls}><option value="">اختر الصنف</option>{items.filter((i) => i.active !== false).map((i) => <option key={i.code} value={i.code}>{i.name}</option>)}</select>
-              <select value={stockWarehouseId} onChange={(e) => setStockWarehouseId(e.target.value)} className={inputCls}><option value="">اختر المستودع</option>{activeWh.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
-              <select value={stockAction} onChange={(e) => setStockAction(e.target.value as "stockIn" | "stockOut")} className={inputCls}><option value="stockIn">زيادة مخزون / جرد زائد</option><option value="stockOut">نقص مخزون / تالف</option></select>
-              {selectedStockAltUnits.length > 0 && selectedStockItem && (
-                <select value={stockUnit} onChange={(e) => setStockUnit(e.target.value)} className={inputCls} aria-label="وحدة القياس للتسوية">
-                  <option value="">{selectedStockItem.unit} (أساسية)</option>
-                  {selectedStockAltUnits.map((u) => <option key={u.name} value={u.name}>{u.name} (×{u.factor})</option>)}
-                </select>
-              )}
-              <input type="number" min="0.001" step="any" value={stockQty} onChange={(e) => setStockQty(e.target.value)} className={inputCls} placeholder="الكمية" />
-            </div>
-            <Btn variant="primary" className="mt-3" onClick={saveStockAdjustment}>ترحيل التسوية بقيد محاسبي</Btn>
-          </section>
-          <section className="rounded-xl border border-line bg-white p-4">
-            <h2 className="mb-3 font-bold text-navy-900">تحويل بين المستودعات</h2>
-            <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${selectedStockAltUnits.length > 0 ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
-              <select value={stockItemCode} onChange={(e) => { setStockItemCode(e.target.value); setStockUnit(""); }} className={inputCls}><option value="">اختر الصنف</option>{items.filter((i) => i.active !== false).map((i) => <option key={i.code} value={i.code}>{i.name}</option>)}</select>
-              <select value={transferFrom} onChange={(e) => setTransferFrom(e.target.value)} className={inputCls}><option value="">من مستودع</option>{activeWh.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
-              <select value={transferTo} onChange={(e) => setTransferTo(e.target.value)} className={inputCls}><option value="">إلى مستودع</option>{activeWh.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
-              {selectedStockAltUnits.length > 0 && selectedStockItem && (
-                <select value={stockUnit} onChange={(e) => setStockUnit(e.target.value)} className={inputCls} aria-label="وحدة القياس للتحويل">
-                  <option value="">{selectedStockItem.unit} (أساسية)</option>
-                  {selectedStockAltUnits.map((u) => <option key={u.name} value={u.name}>{u.name} (×{u.factor})</option>)}
-                </select>
-              )}
-              <input type="number" min="0.001" step="any" value={transferQty} onChange={(e) => setTransferQty(e.target.value)} className={inputCls} placeholder="الكمية" />
-            </div>
-            <Btn variant="primary" className="mt-3" onClick={saveTransfer}>ترحيل التحويل</Btn>
-          </section>
-          <section className="rounded-xl border border-line bg-white p-4">
-            <h2 className="mb-3 font-bold text-navy-900">إضافة مستودع</h2>
+          <StockVouchersSection itemMeta={itemMeta} />
+          <section className="rounded-xl border border-line bg-white p-4 space-y-3">
+            <h2 className="font-bold text-navy-900">إدارة المستودعات ({warehouses.length})</h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_auto]">
               <input value={warehouseName} onChange={(e) => setWarehouseName(e.target.value)} placeholder="اسم المستودع" className={inputCls} />
               <input value={warehouseLocation} onChange={(e) => setWarehouseLocation(e.target.value)} placeholder="الموقع (اختياري)" className={inputCls} />
               <Btn variant="primary" onClick={saveWarehouse}>إضافة المستودع</Btn>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {warehouses.map((w) => (
+                <div key={w.id} className="flex items-center justify-between rounded-lg border border-line bg-paper/50 px-3 py-2 text-xs">
+                  <div>
+                    <div className="font-bold text-navy-900">{w.name}</div>
+                    <div className="text-[11px] text-muted">{w.location || w.id}</div>
+                  </div>
+                  <Badge tone={w.active ? "green" : "red"}>{w.active ? "نشط" : "معطّل"}</Badge>
+                </div>
+              ))}
             </div>
           </section>
         </>
@@ -387,7 +278,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
           </button>
           {showAddForm && (
             <button type="button" onClick={toggleAllOptional}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-navy-50">
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-surface-2">
               {allOptionalOpen ? <><EyeOff size={14} /> إخفاء الحقول الإضافية</> : <><Eye size={14} /> إظهار كل الحقول</>}
             </button>
           )}
@@ -406,7 +297,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                   <button type="button" title="توليد باركود EAN-13" onClick={() => setBarcode(generateBarcode(items.map((i) => i.barcode)))}
                     className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-blue-mid hover:bg-blue-soft"><Sparkles size={15} /></button>
                   <button type="button" title="مسح بالكاميرا" onClick={() => setShowScanner("add")}
-                    className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-navy-50"><ScanBarcode size={15} /></button>
+                    className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-surface-2"><ScanBarcode size={15} /></button>
                 </div>
               </Field>
               <Field label="الوحدة الأساسية">
@@ -429,10 +320,10 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                 <button key={label} type="button" onClick={toggle}
                   className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 font-bold transition ${
                     open
-                      ? "border-navy-800 bg-navy-800 text-white"
+                      ? "border-accent bg-accent text-accent-ink"
                       : hasData
                         ? "border-blue-mid bg-blue-soft text-blue-mid"
-                        : "border-line bg-slate-50 text-navy-800 hover:bg-navy-50"
+                        : "border-line bg-slate-50 text-navy-800 hover:bg-surface-2"
                   }`}>
                   {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                   {label}
@@ -512,7 +403,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                         <div className="flex items-center gap-1">
                           <button type="button" title={`تعديل وحدة ${u.name}`} aria-label={`تعديل وحدة ${u.name}`}
                             onClick={() => setUnitModal({ target: "add", initialUnit: u, editingIndex: idx })}
-                            className="grid h-7 w-7 place-items-center rounded border border-line text-navy-800 hover:bg-navy-50"><Edit3 size={13} /></button>
+                            className="grid h-7 w-7 place-items-center rounded border border-line text-navy-800 hover:bg-surface-2"><Edit3 size={13} /></button>
                           <button type="button" title={`حذف وحدة ${u.name}`} aria-label={`حذف وحدة ${u.name}`}
                             onClick={() => setAltUnits((p) => p.filter((_, i) => i !== idx))}
                             className="grid h-7 w-7 place-items-center rounded border border-line text-bad hover:bg-bad-soft"><Trash2 size={13} /></button>
@@ -542,7 +433,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
             <div className="flex w-full gap-1.5 sm:w-auto">
               <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="بحث بالاسم أو الرمز أو الباركود أو الرف…" className={`${inputCls} sm:w-72`} />
               <button type="button" title="مسح بالكاميرا للبحث" onClick={() => setShowScanner("search")}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-navy-50"><ScanBarcode size={16} /></button>
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-surface-2"><ScanBarcode size={16} /></button>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -554,7 +445,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               ["inactive", "مؤرشف / غير نشط"],
             ] as const).map(([k, label]) => (
               <button key={k} type="button" onClick={() => setItemFilter(k)}
-                className={`rounded-md border px-2.5 py-1 font-bold ${itemFilter === k ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800 hover:bg-navy-50"}`}>
+                className={`rounded-md border px-2.5 py-1 font-bold ${itemFilter === k ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800 hover:bg-surface-2"}`}>
                 {label}
               </button>
             ))}
@@ -567,7 +458,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full min-w-[900px] text-right text-sm">
             <thead className="bg-navy-50 text-xs text-navy-800">
               <tr>
@@ -587,7 +478,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                 const total = balancesMap[item.code] ?? 0;
                 const loss = item.price < item.cost;
                 return (
-                  <tr key={item.code} className="border-t border-line hover:bg-slate-50/70">
+                  <tr key={item.code} className="border-t border-line hover:bg-surface-2/70">
                     <td className="px-3 py-2.5">
                       <div className="flex items-center gap-2">
                         {meta.imageDataUrl && (
@@ -629,7 +520,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                         <button type="button" title="كارت حركة الصنف" onClick={() => { setMovementItem(item); setMovementWh(""); }}
                           className="grid h-8 w-8 place-items-center rounded border border-line text-blue-mid hover:bg-blue-soft"><History size={14} /></button>
                         <button type="button" title="تعديل الصنف" onClick={() => setEditing({ item: { ...item }, meta: { ...meta, altUnits: [...getEffectiveAltUnits(item, meta)] } })}
-                          className="grid h-8 w-8 place-items-center rounded border border-line text-navy-800 hover:bg-navy-50"><Edit3 size={14} /></button>
+                          className="grid h-8 w-8 place-items-center rounded border border-line text-navy-800 hover:bg-surface-2"><Edit3 size={14} /></button>
                         <button type="button" title={item.active === false ? "إعادة تفعيل" : "تعطيل / أرشفة"} onClick={() => toggleActive(item)}
                           className="grid h-8 w-8 place-items-center rounded border border-line text-muted hover:bg-bad-soft hover:text-bad">
                           {item.active === false ? <RotateCcw size={14} /> : <Archive size={14} />}
@@ -642,6 +533,43 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               {filtered.length === 0 && <tr><td colSpan={8 + activeWh.length} className="p-8 text-center text-muted">لا توجد أصناف مطابقة للفلتر المحدد.</td></tr>}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Stacked Cards */}
+        <div className="divide-y divide-line md:hidden">
+          {filtered.map((item) => {
+            const meta = itemMeta[item.code] ?? {};
+            const total = balancesMap[item.code] ?? 0;
+            const loss = item.price < item.cost;
+            return (
+              <div key={item.code} className="space-y-2 p-3.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-navy-900">{item.name}</div>
+                    <div className="font-mono text-[11px] text-blue-mid" dir="ltr">{item.code}{item.barcode ? ` · ${item.barcode}` : ""}</div>
+                  </div>
+                  <Badge tone={total <= 0 ? "red" : total <= item.reorder ? "amber" : "green"}>{total} {item.unit}</Badge>
+                </div>
+                <div className="grid grid-cols-2 gap-2 rounded-lg bg-paper px-2.5 py-2 text-[11px]">
+                  <div><span className="text-muted">التكلفة:</span> <b className="num">{fmtMoney(item.cost, company.baseCurrency)}</b></div>
+                  <div><span className="text-muted">البيع:</span> <b className={`num ${loss ? "text-bad" : "text-navy-900"}`}>{fmtMoney(item.price, company.baseCurrency)}</b></div>
+                </div>
+                {mode === "inventory" && activeWh.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 text-[10.5px] text-muted">
+                    {activeWh.map((w) => (
+                      <span key={w.id} className="rounded bg-slate-100 px-2 py-0.5">{w.name}: <b className="num text-navy-900">{itemWarehouseBalance(entries, items, warehouses, item.code, w.id)}</b></span>
+                    ))}
+                  </div>
+                )}
+                <div className="no-print flex items-center justify-end gap-1">
+                  <button type="button" title="كارت حركة" onClick={() => { setMovementItem(item); setMovementWh(""); }} className="rounded border border-line p-1.5 text-blue-mid"><History size={14} /></button>
+                  <button type="button" title="تعديل" onClick={() => setEditing({ item: { ...item }, meta: { ...meta, altUnits: [...getEffectiveAltUnits(item, meta)] } })} className="rounded border border-line p-1.5 text-navy-800"><Edit3 size={14} /></button>
+                  <button type="button" title="تفعيل/أرشفة" onClick={() => toggleActive(item)} className="rounded border border-line p-1.5 text-muted">{item.active === false ? <RotateCcw size={14} /> : <Archive size={14} />}</button>
+                </div>
+              </div>
+            );
+          })}
+          {filtered.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد أصناف مطابقة للفلتر المحدد.</div>}
         </div>
       </section>
 
@@ -689,7 +617,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                     <div className="flex items-center gap-1">
                       <button type="button" title={`تعديل وحدة ${u.name}`} aria-label={`تعديل وحدة ${u.name}`}
                         onClick={() => setUnitModal({ target: "edit", initialUnit: u, editingIndex: idx })}
-                        className="grid h-7 w-7 place-items-center rounded border border-line text-navy-800 hover:bg-navy-50"><Edit3 size={13} /></button>
+                        className="grid h-7 w-7 place-items-center rounded border border-line text-navy-800 hover:bg-surface-2"><Edit3 size={13} /></button>
                       <button type="button" title={`حذف وحدة ${u.name}`} aria-label={`حذف وحدة ${u.name}`}
                         onClick={() => setEditing({ ...editing, meta: { ...editing.meta, altUnits: (editing.meta.altUnits ?? []).filter((_, i) => i !== idx) } })}
                         className="grid h-7 w-7 place-items-center rounded border border-line text-bad hover:bg-bad-soft"><Trash2 size={13} /></button>
@@ -729,7 +657,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               </thead>
               <tbody>
                 {movements.map((m, i) => (
-                  <tr key={`${m.entryNo}-${i}`} className="border-t border-line hover:bg-slate-50">
+                  <tr key={`${m.entryNo}-${i}`} className="border-t border-line hover:bg-surface-2">
                     <td className="num px-3 py-2">{m.date === "0000-00-00" ? "افتتاحي" : fmtDate(m.date)}</td>
                     <td className="num px-3 py-2">
                       {m.entryId ? <button onClick={() => openModal({ kind: "entry", id: m.entryId })} className="font-bold text-blue-mid hover:underline" dir="ltr">{m.entryNo}</button> : m.entryNo}

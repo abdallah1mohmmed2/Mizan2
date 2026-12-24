@@ -36,7 +36,7 @@ export function ModalHost() {
     case "sale": return <InvoiceModal kind="sale" preset={m.preset} />;
     case "purchase": return <InvoiceModal kind="purchase" preset={m.preset} />;
     case "invoice-pre": return <InvoicePreModal initialOp={m.initialOp} initialPartyId={m.initialPartyId} />;
-    case "return-pre": return <ReturnPreModal initialOp={m.initialOp} />;
+    case "return-pre": return <ReturnPreModal initialOp={m.initialOp} initialInvoiceId={m.initialInvoiceId} />;
     case "quote-pre": return <QuotePreModal kind={m.docKind} initialCustomerName={m.initialCustomerName} initialPartyId={m.initialPartyId} />;
     case "stock-voucher-pre": return <StockVoucherPreModal initialKind={m.initialKind} />;
     case "simple-entry": return <SimpleEntryModal />;

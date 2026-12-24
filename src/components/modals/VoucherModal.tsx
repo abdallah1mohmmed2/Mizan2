@@ -350,14 +350,14 @@ export function VoucherModal({
           <button
             type="button"
             onClick={() => setTargetMode("party")}
-            className={`rounded-md px-3 py-1.5 font-bold ${targetMode === "party" ? "bg-navy-900 text-white" : "text-muted hover:text-ink"}`}
+            className={`rounded-md px-3 py-1.5 font-bold ${targetMode === "party" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}
           >
             {isReceipt ? "عميل" : "مورد"}
           </button>
           <button
             type="button"
             onClick={() => setTargetMode("account")}
-            className={`rounded-md px-3 py-1.5 font-bold ${targetMode === "account" ? "bg-navy-900 text-white" : "text-muted hover:text-ink"}`}
+            className={`rounded-md px-3 py-1.5 font-bold ${targetMode === "account" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}
           >
             حساب عام (مصروف / إيراد)
           </button>

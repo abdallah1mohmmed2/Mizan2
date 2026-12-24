@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { BrowserMultiFormatReader } from "@zxing/browser";
 import { Camera, Printer, ScanBarcode } from "lucide-react";
 import { Btn, Field, Modal, inputCls } from "../ui/ui";
 import type { Item } from "@/lib/demo-data";
@@ -22,7 +21,7 @@ export function QrCodeImg({ value, size = 128, alt = "QR Code" }: { value: strin
 
   if (!src) return null;
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={src} width={size} height={size} alt={alt} className="mx-auto rounded border border-line bg-white p-1" />;
+  return <img src={src} width={size} height={size} alt={alt} className="mx-auto rounded border border-line bg-[#ffffff] p-1" />;
 }
 
 /** Simple deterministic SVG barcode bars visual for printable price/barcode labels. */
@@ -48,60 +47,69 @@ export function BarcodeSvg({ value }: { value: string }) {
   );
 }
 
-/** Camera scanner backed by ZXing, so scanning also works where BarcodeDetector is missing (including Android WebView). */
+interface BarcodeDetectorLike {
+  detect: (src: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
+}
+
+/** Camera barcode scanner using native BarcodeDetector API (Chrome/Android) with manual fallback. */
 export function BarcodeScannerModal({ onDetected, onClose }: {
   onDetected: (code: string) => void;
   onClose: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const detectedRef = useRef(onDetected);
   const [status, setStatus] = useState("جارٍ تشغيل الكاميرا…");
   const [manual, setManual] = useState("");
 
-  useEffect(() => { detectedRef.current = onDetected; }, [onDetected]);
-
   useEffect(() => {
     let active = true;
-    let controls: { stop: () => void } | undefined;
+    let stream: MediaStream | null = null;
+    let timer: number | undefined;
+
     const start = async () => {
-      if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
-        setStatus("الكاميرا تحتاج إلى اتصال آمن HTTPS أو تشغيل التطبيق المثبت. يمكنك إدخال الباركود يدوياً.");
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        setStatus("الكاميرا غير متاحة في هذا المتصفح — استخدم قارئ الباركود أو الإدخال اليدوي أدناه.");
         return;
       }
       try {
-        const reader = new BrowserMultiFormatReader();
-        const video = videoRef.current;
-        if (!video) return;
-        setStatus("يرجى السماح باستخدام الكاميرا…");
-        controls = await reader.decodeFromConstraints(
-          { video: { facingMode: { ideal: "environment" } }, audio: false },
-          video,
-          (result) => {
-            if (!active || !result) return;
-            const value = result.getText().trim();
-            if (!value) return;
-            active = false;
-            controls?.stop();
-            detectedRef.current(value);
-          },
-        );
-        if (active) setStatus("وجّه الكاميرا نحو الباركود أو رمز QR…");
-        else controls.stop();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "";
-        setStatus(/NotAllowed|Permission|denied/i.test(message)
-          ? "لم يُسمح بالوصول إلى الكاميرا. فعّل إذن الكاميرا للتطبيق من إعدادات الهاتف."
-          : "تعذر تشغيل الكاميرا. تحقق من عدم استخدامها بواسطة تطبيق آخر، أو أدخل الرمز يدوياً.");
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        if (!active) { stream.getTracks().forEach((t) => t.stop()); return; }
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+        }
+        const Detector = (window as unknown as { BarcodeDetector?: new (opts?: { formats?: string[] }) => BarcodeDetectorLike }).BarcodeDetector;
+        if (!Detector) {
+          setStatus("المسح التلقائي بالكاميرا يعمل على Chrome/Android. يمكنك إدخال الباركود يدوياً أدناه.");
+          return;
+        }
+        setStatus("وجّه الكاميرا نحو الباركود…");
+        const detector = new Detector({ formats: ["ean_13", "ean_8", "code_128", "code_39", "qr_code", "upc_a"] });
+        const scan = async () => {
+          if (!active || !videoRef.current) return;
+          try {
+            const hits = await detector.detect(videoRef.current);
+            const raw = hits[0]?.rawValue?.trim();
+            if (raw) {
+              onDetected(raw);
+              return;
+            }
+          } catch {
+            // Keep scanning.
+          }
+          timer = window.setTimeout(() => void scan(), 280);
+        };
+        void scan();
+      } catch {
+        setStatus("تعذر فتح الكاميرا — تأكد من منح إذن الكاميرا أو أدخل الباركود يدوياً.");
       }
     };
     void start();
     return () => {
       active = false;
-      controls?.stop();
-      const stream = videoRef.current?.srcObject;
-      if (stream instanceof MediaStream) stream.getTracks().forEach((track) => track.stop());
+      if (timer) window.clearTimeout(timer);
+      if (stream) stream.getTracks().forEach((t) => t.stop());
     };
-  }, []);
+  }, [onDetected]);
 
   return (
     <Modal title="مسح الباركود بالكاميرا" size="sm" onClose={onClose}
@@ -154,7 +162,7 @@ export function BarcodeLabelsModal({ items, companyName, baseCur, onClose }: {
       }>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
         {labels.map(({ item, idx }) => (
-          <div key={`${item.code}-${idx}`} className="print-card rounded-lg border border-dashed border-navy-200 bg-white p-2.5 text-center">
+          <div key={`${item.code}-${idx}`} className="print-card print-sheet rounded-lg border border-dashed border-slate-400 p-2.5 text-center">
             <div className="truncate text-[10px] font-bold text-muted">{companyName}</div>
             <div className="truncate text-xs font-extrabold text-navy-900">{item.name}</div>
             <div className="my-1"><BarcodeSvg value={item.barcode || item.code} /></div>

@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "نظام محاسبي وإداري متكامل يعمل محلياً (Local-First) لإدارة القيود والمبيعات والمخزون والتقارير.",
   appleWebApp: {
     capable: true,
-    statusBarStyle: "default",
+    statusBarStyle: "black-translucent",
     title: "ميزان الذكي",
   },
   icons: {
@@ -20,12 +20,15 @@ export const metadata: Metadata = {
   },
 };
 
-export const viewport: Viewport = { themeColor: "#081c40", width: "device-width", initialScale: 1 };
+export const viewport: Viewport = { themeColor: "#0b1220", width: "device-width", initialScale: 1 };
+
+const themeBootstrap = `(function(){try{var r=document.documentElement;var raw=localStorage.getItem("mizan-theme-settings");var m="dark";if(raw){var p=JSON.parse(raw);if(p&&p.mode==="light")m="light";}if(m==="light"){r.classList.remove("dark","mizan-dark");r.classList.add("mizan-light");r.dataset.theme="light";}else{r.classList.remove("mizan-light");r.classList.add("dark","mizan-dark");r.dataset.theme="dark";}}catch(e){}})();`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="ar" dir="rtl">
+    <html lang="ar" dir="rtl" className="dark mizan-dark" data-theme="dark" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         {/* eslint-disable-next-line @next/next/no-page-custom-font */}

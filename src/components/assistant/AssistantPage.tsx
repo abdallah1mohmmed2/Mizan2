@@ -116,7 +116,7 @@ export function AssistantPage() {
 
           {msgs.map((m, i) => (
             <div key={i} className="space-y-2">
-              <div className="ms-auto w-fit max-w-[85%] rounded-xl bg-navy-800 px-3.5 py-2 text-sm text-white">{m.q}</div>
+              <div className="ms-auto w-fit max-w-[85%] rounded-xl bg-accent px-3.5 py-2 text-sm text-accent-ink">{m.q}</div>
               <div className="max-w-[95%] rounded-xl border border-line bg-white p-4 shadow-sm">
                 <div className="mb-1.5 flex items-center gap-2">
                   <h3 className="text-sm font-extrabold text-navy-900">{m.a.title}</h3>

@@ -44,3 +44,23 @@ export async function verifyManagerPassword(password: string): Promise<boolean> 
   for (let i = 0; i < actual.length; i++) mismatch |= actual[i] ^ expected[i];
   return mismatch === 0;
 }
+
+export async function rotateManagerPassword(currentPassword: string, newPassword: string, confirmation: string): Promise<void> {
+  if (!(await verifyManagerPassword(currentPassword))) throw new Error("كلمة مرور المدير الحالية غير صحيحة.");
+  if (newPassword.length < 10) throw new Error("كلمة المرور الجديدة يجب ألا تقل عن 10 أحرف.");
+  if (newPassword !== confirmation) throw new Error("كلمتا المرور الجديدتان غير متطابقتين.");
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hash = await derive(newPassword, salt, ITERATIONS);
+  const credential: ManagerCredential = {
+    algorithm: "PBKDF2-SHA256", iterations: ITERATIONS,
+    salt: toBase64(salt), hash: toBase64(hash), createdAt: new Date().toISOString(),
+  };
+  await saveManagerCredential(credential);
+}
+
+export async function hashLocalPin(pin: string): Promise<string> {
+  const bytes = encoder.encode(`mizan-pin:${pin}`);
+  const buf = await crypto.subtle.digest("SHA-256", bytes);
+  return toBase64(new Uint8Array(buf));
+}
+

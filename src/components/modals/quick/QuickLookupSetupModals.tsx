@@ -68,7 +68,7 @@ export function StatementLookupModal() {
             </select>
             <button type="button" title="إضافة حساب جديد" aria-label="إضافة حساب جديد"
               onClick={() => openModal({ kind: "quick-account", defaultKind: "customer" })}
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-navy-800 text-white hover:bg-navy-700">
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-accent text-accent-ink hover:bg-accent-hover">
               <Plus size={17} />
             </button>
           </div>
@@ -128,12 +128,12 @@ export function NewStocktakeModal() {
         <Field label="نمط الجرد">
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
             <button type="button" onClick={() => setMode("summary")}
-              className={`h-9 rounded-md border text-xs font-bold ${mode === "summary" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white"}`}>جرد إجمالي بدون تواريخ</button>
+              className={`h-9 rounded-md border text-xs font-bold ${mode === "summary" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white"}`}>جرد إجمالي بدون تواريخ</button>
             <button type="button" onClick={() => setMode("expiry")}
-              className={`h-9 rounded-md border text-xs font-bold ${mode === "expiry" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white"}`}>جرد مفصل بحسب تواريخ الانتهاء</button>
+              className={`h-9 rounded-md border text-xs font-bold ${mode === "expiry" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white"}`}>جرد مفصل بحسب تواريخ الانتهاء</button>
           </div>
         </Field>
-        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-warn-border bg-warn-soft px-3 py-2 text-xs font-bold text-warn">
           <input type="checkbox" checked={blind} onChange={(e) => setBlind(e.target.checked)} />
           جرد أعمى (إخفاء الرصيد الدفتري أثناء العد حتى الاعتماد)
         </label>
@@ -190,8 +190,8 @@ export function NewCashBoxModal() {
       <div className="space-y-3">
         <Field label="النوع">
           <div className="grid grid-cols-2 gap-1.5">
-            <button type="button" onClick={() => setRole("cash")} className={`h-9 rounded-md border text-xs font-extrabold ${role === "cash" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white"}`}>صندوق نقدي</button>
-            <button type="button" onClick={() => setRole("bank")} className={`h-9 rounded-md border text-xs font-extrabold ${role === "bank" ? "border-blue-mid bg-blue-mid text-white" : "border-line bg-white"}`}>بنك ومصرف</button>
+            <button type="button" onClick={() => setRole("cash")} className={`h-9 rounded-md border text-xs font-extrabold ${role === "cash" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white"}`}>صندوق نقدي</button>
+            <button type="button" onClick={() => setRole("bank")} className={`h-9 rounded-md border text-xs font-extrabold ${role === "bank" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white"}`}>بنك ومصرف</button>
           </div>
         </Field>
         <Field label="الاسم"><input value={name} onChange={(e) => setName(e.target.value)} placeholder={role === "cash" ? "مثلاً: صندوق المحل" : "مثلاً: بنك الكريمي"} className={inputCls} /></Field>
@@ -334,8 +334,8 @@ export function NewMeteringModal() {
         </Field>
         <Field label="وحدة القياس">
           <div className="grid grid-cols-2 gap-1.5">
-            <button type="button" onClick={() => setUnit("m")} className={`h-9 rounded-md border text-xs font-extrabold ${unit === "m" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white"}`}>متر (م)</button>
-            <button type="button" onClick={() => setUnit("cm")} className={`h-9 rounded-md border text-xs font-extrabold ${unit === "cm" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white"}`}>سنتيمتر (سم)</button>
+            <button type="button" onClick={() => setUnit("m")} className={`h-9 rounded-md border text-xs font-extrabold ${unit === "m" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white"}`}>متر (م)</button>
+            <button type="button" onClick={() => setUnit("cm")} className={`h-9 rounded-md border text-xs font-extrabold ${unit === "cm" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white"}`}>سنتيمتر (سم)</button>
           </div>
         </Field>
       </div>

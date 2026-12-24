@@ -94,6 +94,54 @@ export function buildCostCenterReport(
   };
 }
 
+export interface CostCenterRollup extends CostCenterReportRow {
+  childrenCount: number;
+  rolledRevenue: number;
+  rolledExpenses: number;
+  rolledBudget: number;
+  rolledNetProfit: number;
+}
+
+export function buildCostCenterRollup(costCenters: CostCenter[], rows: CostCenterReportRow[]): CostCenterRollup[] {
+  const rowMap = new Map(rows.map((r) => [r.id, r]));
+  const childrenMap = new Map<string, string[]>();
+  for (const cc of costCenters) {
+    if (cc.parent) {
+      const list = childrenMap.get(cc.parent) ?? [];
+      list.push(cc.id);
+      childrenMap.set(cc.parent, list);
+    }
+  }
+  const sumSubtree = (id: string, visited = new Set<string>()): { rev: number; exp: number; bud: number; count: number } => {
+    if (visited.has(id)) return { rev: 0, exp: 0, bud: 0, count: 0 };
+    visited.add(id);
+    const self = rowMap.get(id);
+    let rev = self?.revenue ?? 0;
+    let exp = self?.expenses ?? 0;
+    let bud = self?.budget ?? 0;
+    let count = 0;
+    for (const childId of childrenMap.get(id) ?? []) {
+      const sub = sumSubtree(childId, visited);
+      rev = round2(rev + sub.rev);
+      exp = round2(exp + sub.exp);
+      bud = round2(bud + sub.bud);
+      count += 1 + sub.count;
+    }
+    return { rev, exp, bud, count };
+  };
+  return rows.map((r) => {
+    const agg = sumSubtree(r.id);
+    return {
+      ...r,
+      childrenCount: agg.count,
+      rolledRevenue: agg.rev,
+      rolledExpenses: agg.exp,
+      rolledBudget: agg.bud,
+      rolledNetProfit: round2(agg.rev - agg.exp),
+    };
+  });
+}
+
 /* ------------------------- الأصول الثابتة والإهلاك ------------------------- */
 
 export function assetAccumulatedDepreciation(asset: FixedAsset, entries: JEntry[]): number {
@@ -125,8 +173,57 @@ export function calculateMonthlyDepreciation(asset: FixedAsset, entries: JEntry[
   const accumulated = assetAccumulatedDepreciation(asset, entries);
   const remaining = round2(depreciable - accumulated);
   if (remaining <= 0.005) return 0;
+  if (asset.method === "decliningBalance") {
+    const currentNbv = round2(asset.cost - accumulated);
+    const monthlyRate = Math.min(1, 2 / asset.usefulLifeMonths);
+    const amount = round2(currentNbv * monthlyRate);
+    return round2(Math.min(Math.max(0.01, amount), remaining));
+  }
   const monthly = round2(depreciable / asset.usefulLifeMonths);
   return round2(Math.min(monthly, remaining));
+}
+
+export interface AssetScheduleRow {
+  monthIndex: number;
+  period: string;
+  amount: number;
+  accumulated: number;
+  nbv: number;
+}
+
+export function buildAssetDepreciationSchedule(asset: FixedAsset, entries: JEntry[], maxMonths = 120): AssetScheduleRow[] {
+  const rows: AssetScheduleRow[] = [];
+  const depreciable = round2(asset.cost - asset.salvageValue);
+  if (depreciable <= 0 || asset.usefulLifeMonths <= 0) return rows;
+  let accum = assetAccumulatedDepreciation(asset, entries);
+  const [startY, startM] = asset.purchaseDate.slice(0, 7).split("-").map(Number);
+  const limit = Math.min(maxMonths, Math.max(asset.usefulLifeMonths, 12));
+  let curY = startY || new Date().getFullYear();
+  let curM = startM || 1;
+  let idx = 0;
+  while (idx < limit && accum < depreciable - 0.005) {
+    const period = `${String(curY).padStart(4, "0")}-${String(curM).padStart(2, "0")}`;
+    const already = hasActiveDepreciationForPeriod(asset, entries, period);
+    if (!already) {
+      const remaining = round2(depreciable - accum);
+      const raw = asset.method === "decliningBalance"
+        ? round2((asset.cost - accum) * Math.min(1, 2 / asset.usefulLifeMonths))
+        : round2(depreciable / asset.usefulLifeMonths);
+      const amt = round2(Math.min(Math.max(0.01, raw), remaining));
+      accum = round2(accum + amt);
+      rows.push({
+        monthIndex: rows.length + 1,
+        period,
+        amount: amt,
+        accumulated: accum,
+        nbv: round2(Math.max(asset.salvageValue, asset.cost - accum)),
+      });
+    }
+    curM += 1;
+    if (curM > 12) { curM = 1; curY += 1; }
+    idx += 1;
+  }
+  return rows;
 }
 
 export interface DepreciationPlanItem {
@@ -234,11 +331,18 @@ export function buildDisposalPlan(
 
 /* ------------------------- الموظفون والرواتب ------------------------- */
 
-export function computePayrollLine(employee: Employee): PayrollLine {
+export function computePayrollLine(
+  employee: Employee,
+  adj?: { overtime?: number; bonus?: number; absenceDeduction?: number; advanceDeduction?: number; note?: string },
+): PayrollLine {
   const baseSalary = round2(employee.baseSalary);
   const allowances = round2(employee.allowances);
-  const gross = round2(baseSalary + allowances);
-  const deductions = round2(employee.deductions);
+  const overtime = round2(Math.max(0, adj?.overtime ?? 0));
+  const bonus = round2(Math.max(0, adj?.bonus ?? 0));
+  const gross = round2(baseSalary + allowances + overtime + bonus);
+  const absenceDeduction = round2(Math.max(0, adj?.absenceDeduction ?? 0));
+  const advanceDeduction = round2(Math.max(0, adj?.advanceDeduction ?? 0));
+  const deductions = round2(employee.deductions + absenceDeduction + advanceDeduction);
   const net = round2(gross - deductions);
   return {
     employeeId: employee.id,
@@ -246,9 +350,14 @@ export function computePayrollLine(employee: Employee): PayrollLine {
     name: employee.name,
     baseSalary,
     allowances,
+    ...(overtime > 0 ? { overtime } : {}),
+    ...(bonus > 0 ? { bonus } : {}),
     gross,
     deductions,
+    ...(absenceDeduction > 0 ? { absenceDeduction } : {}),
+    ...(advanceDeduction > 0 ? { advanceDeduction } : {}),
     net,
+    ...(adj?.note?.trim() ? { note: adj.note.trim() } : {}),
     ...(employee.costCenter ? { costCenter: employee.costCenter } : {}),
   };
 }

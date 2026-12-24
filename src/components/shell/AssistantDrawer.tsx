@@ -25,17 +25,17 @@ export function AssistantDrawer() {
 
   return (
     <div className="no-print fixed inset-0 z-[62]">
-      <div className="anim-fade absolute inset-0 bg-navy-950/40" onClick={() => setAssistant(false)} />
+      <div className="anim-fade absolute inset-0 bg-black/65" onClick={() => setAssistant(false)} />
       <aside role="dialog" aria-label="المساعد المحاسبي" className="anim-drawer-end absolute inset-y-0 end-0 flex w-full max-w-md flex-col bg-white shadow-2xl">
-        <header className="flex items-center justify-between bg-navy-900 px-4 py-3 text-white">
+        <header className="flex items-center justify-between bg-accent px-4 py-3 text-accent-ink">
           <div className="flex items-center gap-2.5">
-            <span className="grid h-9 w-9 place-items-center rounded-lg bg-blue-mid"><Bot size={20} /></span>
+            <span className="grid h-9 w-9 place-items-center rounded-lg bg-black/10"><Bot size={20} /></span>
             <div className="leading-tight">
               <div className="text-sm font-extrabold">المساعد المحاسبي الذكي</div>
-              <div className="text-[11px] text-navy-200">يجيب من دفتر الأستاذ الفعلي فقط</div>
+              <div className="text-[11px] text-accent-ink/75">يجيب من دفتر الأستاذ الفعلي فقط</div>
             </div>
           </div>
-          <button onClick={() => setAssistant(false)} aria-label="إغلاق" className="rounded p-1.5 hover:bg-white/10"><X size={19} /></button>
+          <button onClick={() => setAssistant(false)} aria-label="إغلاق" className="rounded p-1.5 hover:bg-black/10"><X size={19} /></button>
         </header>
 
         <div className="flex items-start gap-2 border-b border-line bg-blue-soft px-4 py-2.5 text-xs leading-relaxed text-navy-800">
@@ -56,7 +56,7 @@ export function AssistantDrawer() {
           )}
           {msgs.map((m, i) => (
             <div key={i} className="space-y-2">
-              <div className="ms-auto w-fit max-w-[85%] rounded-xl bg-navy-800 px-3.5 py-2 text-sm text-white">{m.q}</div>
+              <div className="ms-auto w-fit max-w-[85%] rounded-xl bg-accent px-3.5 py-2 text-sm text-accent-ink">{m.q}</div>
               <div className="max-w-[95%] rounded-xl border border-line bg-white p-3.5 shadow-sm">
                 <div className="mb-1.5 flex items-center gap-2"><h3 className="text-sm font-extrabold text-navy-900">{m.a.title}</h3><Badge tone="amber">بيانات عرض</Badge></div>
                 {m.a.lines.map((l, j) => <p key={j} className="mb-1 text-[13px] leading-relaxed text-ink">{l}</p>)}
@@ -87,7 +87,7 @@ export function AssistantDrawer() {
         <form onSubmit={(e) => { e.preventDefault(); ask(text); }} className="flex gap-2 border-t border-line bg-white p-3">
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder="اكتب سؤالك المحاسبي…" aria-label="سؤال للمساعد"
             className="h-10 flex-1 rounded-md border border-line px-3 text-sm" />
-          <button type="submit" aria-label="إرسال" className="grid h-10 w-10 place-items-center rounded-md bg-navy-800 text-white hover:bg-navy-700"><Send size={17} className="-scale-x-100" /></button>
+          <button type="submit" aria-label="إرسال" className="grid h-10 w-10 place-items-center rounded-md bg-accent text-accent-ink hover:bg-accent-hover"><Send size={17} className="-scale-x-100" /></button>
         </form>
       </aside>
     </div>

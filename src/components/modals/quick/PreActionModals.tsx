@@ -70,25 +70,25 @@ export function InvoicePreModal({ initialOp = "sale", initialPartyId }: {
         <Field label="نوع العملية">
           <div className="grid grid-cols-2 gap-1.5">
             <button type="button" onClick={() => setOp("sale")}
-              className={`h-9 rounded-md border text-xs font-extrabold ${op === "sale" ? "border-ok bg-ok text-white" : "border-line bg-white text-navy-800"}`}>بيع</button>
+              className={`h-9 rounded-md border text-xs font-extrabold ${op === "sale" ? "border-ok-btn bg-ok-btn text-white" : "border-line bg-white text-navy-800"}`}>بيع</button>
             <button type="button" onClick={() => setOp("purchase")}
-              className={`h-9 rounded-md border text-xs font-extrabold ${op === "purchase" ? "border-blue-mid bg-blue-mid text-white" : "border-line bg-white text-navy-800"}`}>شراء</button>
+              className={`h-9 rounded-md border text-xs font-extrabold ${op === "purchase" ? "border-blue-mid bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>شراء</button>
           </div>
         </Field>
         <Field label="نوع الفاتورة">
           <div className="grid grid-cols-2 gap-1.5">
             <button type="button" onClick={() => setInvoiceMode("items")}
-              className={`h-9 rounded-md border text-xs font-bold ${invoiceMode === "items" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>أصناف</button>
+              className={`h-9 rounded-md border text-xs font-bold ${invoiceMode === "items" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>أصناف</button>
             <button type="button" onClick={() => setInvoiceMode("free")}
-              className={`h-9 rounded-md border text-xs font-bold ${invoiceMode === "free" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>حرة</button>
+              className={`h-9 rounded-md border text-xs font-bold ${invoiceMode === "free" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>حرة</button>
           </div>
         </Field>
         <Field label="طريقة الدفع">
           <div className="grid grid-cols-2 gap-1.5">
             <button type="button" onClick={() => setPayMode("cash")}
-              className={`h-9 rounded-md border text-xs font-bold ${payMode === "cash" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>نقدي</button>
+              className={`h-9 rounded-md border text-xs font-bold ${payMode === "cash" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>نقدي</button>
             <button type="button" onClick={() => setPayMode("credit")}
-              className={`h-9 rounded-md border text-xs font-bold ${payMode === "credit" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>آجل</button>
+              className={`h-9 rounded-md border text-xs font-bold ${payMode === "credit" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>آجل</button>
           </div>
         </Field>
         <Field label="العملة">
@@ -114,7 +114,7 @@ export function InvoicePreModal({ initialOp = "sale", initialPartyId }: {
 }
 
 /** فورم مردود جديد (Pre-Action Dialog) */
-export function ReturnPreModal({ initialOp = "salesReturn" }: { initialOp?: "salesReturn" | "purchaseReturn" }) {
+export function ReturnPreModal({ initialOp = "salesReturn", initialInvoiceId }: { initialOp?: "salesReturn" | "purchaseReturn"; initialInvoiceId?: string }) {
   const router = useRouter();
   const { warehouses, rates, company, closeModal, toast } = useApp();
   const [date, setDate] = useState(localISODate);
@@ -132,7 +132,7 @@ export function ReturnPreModal({ initialOp = "salesReturn" }: { initialOp?: "sal
   };
 
   const go = () => {
-    savePendingPreAction("return", { date, invoiceMode, payMode, op, cur, rate: Number(rate) || 1, warehouseId, note: note.trim() });
+    savePendingPreAction("return", { date, invoiceMode, payMode, op, cur, rate: Number(rate) || 1, warehouseId, invoiceId: initialInvoiceId, note: note.trim() });
     toast("info", "تم تجهيز ترويسة المردود", op === "salesReturn" ? "مردود بيع" : "مردود شراء");
     closeModal();
     router.push("/returns");
@@ -148,25 +148,25 @@ export function ReturnPreModal({ initialOp = "salesReturn" }: { initialOp?: "sal
         <Field label="نوع المردود">
           <div className="grid grid-cols-2 gap-1.5">
             <button type="button" onClick={() => setOp("salesReturn")}
-              className={`h-9 rounded-md border text-xs font-extrabold ${op === "salesReturn" ? "border-bad bg-bad text-white" : "border-line bg-white text-navy-800"}`}>مردود بيع</button>
+              className={`h-9 rounded-md border text-xs font-extrabold ${op === "salesReturn" ? "border-bad-btn bg-bad-btn text-white" : "border-line bg-white text-navy-800"}`}>مردود بيع</button>
             <button type="button" onClick={() => setOp("purchaseReturn")}
-              className={`h-9 rounded-md border text-xs font-extrabold ${op === "purchaseReturn" ? "border-amber-600 bg-amber-600 text-white" : "border-line bg-white text-navy-800"}`}>مردود شراء</button>
+              className={`h-9 rounded-md border text-xs font-extrabold ${op === "purchaseReturn" ? "border-warn bg-warn text-[#081120]" : "border-line bg-white text-navy-800"}`}>مردود شراء</button>
           </div>
         </Field>
         <Field label="نوع الفاتورة">
           <div className="grid grid-cols-2 gap-1.5">
             <button type="button" onClick={() => setInvoiceMode("items")}
-              className={`h-9 rounded-md border text-xs font-bold ${invoiceMode === "items" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>أصناف</button>
+              className={`h-9 rounded-md border text-xs font-bold ${invoiceMode === "items" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>أصناف</button>
             <button type="button" onClick={() => setInvoiceMode("free")}
-              className={`h-9 rounded-md border text-xs font-bold ${invoiceMode === "free" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>حرة</button>
+              className={`h-9 rounded-md border text-xs font-bold ${invoiceMode === "free" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>حرة</button>
           </div>
         </Field>
         <Field label="طريقة التسوية">
           <div className="grid grid-cols-2 gap-1.5">
             <button type="button" onClick={() => setPayMode("cash")}
-              className={`h-9 rounded-md border text-xs font-bold ${payMode === "cash" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>نقدي</button>
+              className={`h-9 rounded-md border text-xs font-bold ${payMode === "cash" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>نقدي</button>
             <button type="button" onClick={() => setPayMode("credit")}
-              className={`h-9 rounded-md border text-xs font-bold ${payMode === "credit" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>آجل</button>
+              className={`h-9 rounded-md border text-xs font-bold ${payMode === "credit" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>آجل</button>
           </div>
         </Field>
         <Field label="العملة">
@@ -221,9 +221,9 @@ export function QuotePreModal({ kind = "quote", initialCustomerName = "", initia
         <Field label="نوع المستند" className="sm:col-span-2">
           <div className="grid grid-cols-2 gap-1.5">
             <button type="button" onClick={() => setDocKind("quote")}
-              className={`h-9 rounded-md border text-xs font-extrabold ${docKind === "quote" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>عرض سعر جديد</button>
+              className={`h-9 rounded-md border text-xs font-extrabold ${docKind === "quote" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>عرض سعر جديد</button>
             <button type="button" onClick={() => setDocKind("order")}
-              className={`h-9 rounded-md border text-xs font-extrabold ${docKind === "order" ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>طلبية جديدة</button>
+              className={`h-9 rounded-md border text-xs font-extrabold ${docKind === "order" ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>طلبية جديدة</button>
           </div>
         </Field>
         <Field label="اختر عميلاً (اختياري)">
@@ -290,7 +290,7 @@ export function StockVoucherPreModal({ initialKind = "stockIn" }: {
         <div className="grid grid-cols-3 gap-1.5">
           {(["stockIn", "stockOut", "transfer"] as const).map((k) => (
             <button key={k} type="button" onClick={() => setKind(k)}
-              className={`h-9 rounded-md border text-xs font-extrabold ${kind === k ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800"}`}>
+              className={`h-9 rounded-md border text-xs font-extrabold ${kind === k ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800"}`}>
               {k === "stockIn" ? "توريد مخزني" : k === "stockOut" ? "صرف مخزني" : "تحويل مخزني"}
             </button>
           ))}

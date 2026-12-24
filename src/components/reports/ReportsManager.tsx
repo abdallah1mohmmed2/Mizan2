@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle, BookOpen, CheckCircle2, Download, LockKeyhole, Package, Printer, Receipt, Scale,
-  TrendingUp, Unlock, Users,
+  Search, TrendingUp, Unlock, Users,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, Field, Panel, inputCls } from "@/components/ui/ui";
@@ -34,6 +34,7 @@ export function ReportsManager() {
   const [to, setTo] = useState(localISODate);
   const [glAccountCode, setGlAccountCode] = useState(() => accounts.find((a) => a.leaf)?.code ?? "");
   const [agingKind, setAgingKind] = useState<"customer" | "supplier">("customer");
+  const [tableSearch, setTableSearch] = useState("");
   const [lockDate, setLockDate] = useState(company.closedThrough ?? "");
 
   const range = useMemo(() => ({ from, to }), [from, to]);
@@ -46,6 +47,12 @@ export function ReportsManager() {
   const invVal = useMemo(() => buildInventoryValuation(entries, items, warehouses), [entries, items, warehouses]);
   const vat = useMemo(() => buildVatReport(entries, accounts, range, company.defaultTaxRate ?? 0), [entries, accounts, range, company.defaultTaxRate]);
   const vatBreakdown = useMemo(() => buildVatRateBreakdown(entries, accounts, range, company.defaultTaxRate ?? 0), [entries, accounts, range, company.defaultTaxRate]);
+  const needle = tableSearch.trim().toLowerCase();
+  const tbRows = useMemo(() => !needle ? tb.rows : tb.rows.filter((r) => `${r.code} ${r.name}`.toLowerCase().includes(needle)), [tb.rows, needle]);
+  const glRows = useMemo(() => !needle ? gl.rows : gl.rows.filter((r) => `${r.no} ${r.desc} ${TYPE_LABEL[r.type]}`.toLowerCase().includes(needle)), [gl.rows, needle]);
+  const agingRows = useMemo(() => !needle ? aging.rows : aging.rows.filter((r) => r.name.toLowerCase().includes(needle)), [aging.rows, needle]);
+  const invRows = useMemo(() => !needle ? invVal.rows : invVal.rows.filter((r) => `${r.code} ${r.name}`.toLowerCase().includes(needle)), [invVal.rows, needle]);
+  const vatRows = useMemo(() => !needle ? vat.movements : vat.movements.filter((m) => `${m.no} ${m.desc} ${TYPE_LABEL[m.type]}`.toLowerCase().includes(needle)), [vat.movements, needle]);
   const tlvSample = useMemo(() => {
     if (!company.taxNumber?.trim()) return "";
     try {
@@ -138,7 +145,7 @@ export function ReportsManager() {
 
   return (
     <div className="mx-auto max-w-[1500px] space-y-4">
-      <div className="print-only mb-3 border-b-2 border-navy-900 pb-2 text-center">
+      <div className="print-only mb-3 border-b-2 border-accent pb-2 text-center">
         <div className="text-lg font-extrabold">{company.name} — {TABS.find((t) => t.key === tab)?.label}</div>
         <div className="text-xs">الفترة: {fmtDate(from)} إلى {fmtDate(to)} • العملة الأساسية: {CURRENCIES[company.baseCurrency].name}</div>
       </div>
@@ -161,7 +168,7 @@ export function ReportsManager() {
           const active = tab === t.key;
           return (
             <button key={t.key} onClick={() => setTab(t.key)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-bold transition ${active ? "bg-navy-800 text-white" : "text-navy-800 hover:bg-navy-50"}`}>
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-bold transition ${active ? "bg-accent text-accent-ink" : "text-navy-800 hover:bg-surface-2"}`}>
               <Icon size={15} /> {t.label}
             </button>
           );
@@ -187,12 +194,37 @@ export function ReportsManager() {
               </select>
             </Field>
           )}
+          {(tab === "tb" || tab === "gl" || tab === "aging" || tab === "inv" || tab === "vat") && (
+            <Field label="بحث في التقرير" className={tab === "gl" ? "sm:col-span-2 lg:col-span-4" : ""}>
+              <div className="relative">
+                <Search size={14} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-muted" />
+                <input value={tableSearch} onChange={(e) => setTableSearch(e.target.value)} placeholder="ابحث بالاسم أو الكود أو رقم القيد…" className={`${inputCls} ps-8`} />
+              </div>
+            </Field>
+          )}
         </div>
       </Panel>
 
       {tab === "tb" && (
         <Panel title="ميزان المراجعة بالمجاميع والأرصدة" actions={tb.balanced ? <Badge tone="green"><CheckCircle2 size={12} className="me-1" />متوازن</Badge> : <Badge tone="red"><AlertTriangle size={12} className="me-1" />غير متوازن</Badge>}>
-          <div className="scroll-thin overflow-x-auto">
+          <div className="divide-y divide-line md:hidden">
+            {tbRows.map((r) => (
+              <button key={r.code} type="button" onClick={() => { setGlAccountCode(r.code); setTab("gl"); }} className="block w-full space-y-1.5 p-3.5 text-start text-xs hover:bg-surface-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-navy-900">{r.name}</span>
+                  <span className="font-mono text-[11px] font-bold text-blue-mid" dir="ltr">{r.code}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1 text-[11px]">
+                  <span className="text-muted">حركة مدين: <b className="num text-ink">{fmtNum(r.periodDr, baseDec)}</b></span>
+                  <span className="text-muted">حركة دائن: <b className="num text-ink">{fmtNum(r.periodCr, baseDec)}</b></span>
+                  <span className="text-muted">ختامي مدين: <b className="num text-navy-900">{fmtNum(r.closingDr, baseDec)}</b></span>
+                  <span className="text-muted">ختامي دائن: <b className="num text-navy-900">{fmtNum(r.closingCr, baseDec)}</b></span>
+                </div>
+              </button>
+            ))}
+            {tbRows.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد حركات مطابقة.</div>}
+          </div>
+          <div className="scroll-thin hidden overflow-x-auto md:block print:block">
             <table className="w-full min-w-[820px] text-[13px]">
               <thead className="bg-navy-50 text-xs font-bold text-navy-900">
                 <tr>
@@ -209,8 +241,8 @@ export function ReportsManager() {
                 </tr>
               </thead>
               <tbody>
-                {tb.rows.map((r) => (
-                  <tr key={r.code} className="cursor-pointer border-t border-line hover:bg-slate-50" onClick={() => { setGlAccountCode(r.code); setTab("gl"); }}>
+                {tbRows.map((r) => (
+                  <tr key={r.code} className="cursor-pointer border-t border-line hover:bg-surface-2" onClick={() => { setGlAccountCode(r.code); setTab("gl"); }}>
                     <td className="num px-3 py-2 font-mono text-xs text-blue-mid">{r.code}</td>
                     <td className="px-3 py-2 font-semibold">{r.name}</td>
                     <td className="num border-s border-line px-2 py-2 text-end">{r.openingDr ? fmtNum(r.openingDr, baseDec) : "—"}</td>
@@ -221,7 +253,7 @@ export function ReportsManager() {
                     <td className="num px-2 py-2 text-end font-bold">{r.closingCr ? fmtNum(r.closingCr, baseDec) : "—"}</td>
                   </tr>
                 ))}
-                {tb.rows.length === 0 && <tr><td colSpan={8} className="p-8 text-center text-muted">لا توجد حركات مرحّلة في الفترة المحددة.</td></tr>}
+                {tbRows.length === 0 && <tr><td colSpan={8} className="p-8 text-center text-muted">لا توجد حركات مرحّلة مطابقة في الفترة المحددة.</td></tr>}
               </tbody>
               <tfoot className="border-t-2 border-navy-200 bg-navy-50 font-extrabold">
                 <tr>
@@ -246,7 +278,7 @@ export function ReportsManager() {
             <div className="rounded-lg border border-line bg-navy-50 p-3"><div className="text-xs text-muted">صافي المبيعات</div><div className="num mt-1 text-lg font-extrabold text-navy-900">{money(pnl.netSales)}</div></div>
             <div className="rounded-lg border border-line bg-slate-50 p-3"><div className="text-xs text-muted">مجمل الربح</div><div className="num mt-1 text-lg font-extrabold text-navy-900">{money(pnl.grossProfit)}</div><div className="text-[11px] text-muted">هامش {fmtNum(pnl.grossMarginPct, 1)}%</div></div>
             <div className="rounded-lg border border-line bg-slate-50 p-3"><div className="text-xs text-muted">المصروفات التشغيلية</div><div className="num mt-1 text-lg font-extrabold text-warn">{money(pnl.totalOpex)}</div></div>
-            <div className={`rounded-lg border p-3 ${pnl.netProfit >= 0 ? "border-green-200 bg-ok-soft" : "border-red-200 bg-bad-soft"}`}><div className="text-xs text-muted">صافي الربح / الخسارة</div><div className={`num mt-1 text-lg font-extrabold ${pnl.netProfit >= 0 ? "text-ok" : "text-bad"}`}>{money(pnl.netProfit)}</div></div>
+            <div className={`rounded-lg border p-3 ${pnl.netProfit >= 0 ? "border-ok-border bg-ok-soft" : "border-bad-border bg-bad-soft"}`}><div className="text-xs text-muted">صافي الربح / الخسارة</div><div className={`num mt-1 text-lg font-extrabold ${pnl.netProfit >= 0 ? "text-ok" : "text-bad"}`}>{money(pnl.netProfit)}</div></div>
           </div>
 
           <div className="divide-y divide-line rounded-lg border border-line text-sm">
@@ -311,7 +343,28 @@ export function ReportsManager() {
 
       {tab === "gl" && (
         <Panel title={selectedAcc ? `دفتر الأستاذ: ${selectedAcc.code} — ${selectedAcc.name}` : "دفتر الأستاذ العام"} actions={<span className="text-xs font-bold text-muted">الرصيد الختامي: <b className="num text-navy-900">{money(gl.closingBalance)}</b></span>}>
-          <div className="scroll-thin overflow-x-auto">
+          <div className="divide-y divide-line md:hidden">
+            <div className="flex items-center justify-between bg-slate-50 px-3.5 py-2 text-xs font-bold">
+              <span>الرصيد الافتتاحي</span>
+              <span className="num">{fmtNum(gl.openingBalance, baseDec)}</span>
+            </div>
+            {glRows.map((r, i) => (
+              <div key={`${r.entryId}-${i}`} onClick={() => openModal({ kind: "entry", id: r.entryId })} className="space-y-1 p-3.5 text-xs active:bg-blue-soft/40">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-blue-mid" dir="ltr">{r.no}</span>
+                  <Badge tone="navy">{TYPE_LABEL[r.type]}</Badge>
+                </div>
+                <div className="font-semibold text-navy-900">{r.desc}</div>
+                <div className="flex flex-wrap justify-between gap-2 text-[11px] text-muted">
+                  <span>{fmtDate(r.date)}</span>
+                  <span>مدين: <b className="num text-ok">{r.baseDr ? fmtNum(r.baseDr, baseDec) : "—"}</b> • دائن: <b className="num text-bad">{r.baseCr ? fmtNum(r.baseCr, baseDec) : "—"}</b></span>
+                </div>
+                <div className="text-end text-[11px] font-extrabold text-navy-900">الرصيد: <span className="num">{fmtNum(r.runningBalance, baseDec)}</span></div>
+              </div>
+            ))}
+            {glRows.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد حركات مطابقة.</div>}
+          </div>
+          <div className="scroll-thin hidden overflow-x-auto md:block print:block">
             <table className="w-full min-w-[760px] text-[13px]">
               <thead className="bg-navy-50 text-xs font-bold text-navy-900">
                 <tr>
@@ -329,7 +382,7 @@ export function ReportsManager() {
                   <td colSpan={6} className="px-3 py-2">الرصيد الافتتاحي قبل {fmtDate(from)}</td>
                   <td className="num px-3 py-2 text-end font-bold">{fmtNum(gl.openingBalance, baseDec)}</td>
                 </tr>
-                {gl.rows.map((r, i) => (
+                {glRows.map((r, i) => (
                   <tr key={`${r.entryId}-${i}`} onClick={() => openModal({ kind: "entry", id: r.entryId })} className="cursor-pointer border-t border-line hover:bg-blue-soft/40">
                     <td className="num whitespace-nowrap px-3 py-2 text-xs">{fmtDate(r.date)}</td>
                     <td className="num px-3 py-2 font-bold text-blue-mid" dir="ltr">{r.no}</td>
@@ -340,7 +393,7 @@ export function ReportsManager() {
                     <td className="num px-3 py-2 text-end font-bold">{fmtNum(r.runningBalance, baseDec)}</td>
                   </tr>
                 ))}
-                {gl.rows.length === 0 && <tr><td colSpan={7} className="p-8 text-center text-muted">لا توجد حركات على هذا الحساب خلال الفترة المحددة.</td></tr>}
+                {glRows.length === 0 && <tr><td colSpan={7} className="p-8 text-center text-muted">لا توجد حركات مطابقة على هذا الحساب خلال الفترة المحددة.</td></tr>}
               </tbody>
               <tfoot className="border-t-2 border-navy-200 bg-navy-50 font-extrabold">
                 <tr>
@@ -357,7 +410,25 @@ export function ReportsManager() {
 
       {tab === "aging" && (
         <Panel title={`أعمار ديون ${agingKind === "customer" ? "العملاء" : "الموردين"} حتى ${fmtDate(to)}`}>
-          <div className="scroll-thin overflow-x-auto">
+          <div className="divide-y divide-line md:hidden">
+            {agingRows.map((r) => (
+              <div key={r.partyId} className="space-y-1.5 p-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-navy-900">{r.name}</span>
+                  <span className="num font-extrabold text-navy-900">{fmtNum(r.total, baseDec)}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1 text-[11px] text-muted">
+                  <span>0–30: <b className="num text-ink">{fmtNum(r.b0_30, baseDec)}</b></span>
+                  <span>31–60: <b className="num text-ink">{fmtNum(r.b31_60, baseDec)}</b></span>
+                  <span>61–90: <b className="num text-warn">{fmtNum(r.b61_90, baseDec)}</b></span>
+                  <span>+90: <b className="num text-bad">{fmtNum(r.b90plus, baseDec)}</b></span>
+                </div>
+                {r.advance > 0 && <div className="text-[11px] text-muted">دفعات مقدمة: <b className="num">{fmtNum(r.advance, baseDec)}</b></div>}
+              </div>
+            ))}
+            {agingRows.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد أرصدة مطابقة.</div>}
+          </div>
+          <div className="scroll-thin hidden overflow-x-auto md:block print:block">
             <table className="w-full min-w-[760px] text-[13px]">
               <thead className="bg-navy-50 text-xs font-bold text-navy-900">
                 <tr>
@@ -371,8 +442,8 @@ export function ReportsManager() {
                 </tr>
               </thead>
               <tbody>
-                {aging.rows.map((r) => (
-                  <tr key={r.partyId} className="border-t border-line hover:bg-slate-50">
+                {agingRows.map((r) => (
+                  <tr key={r.partyId} className="border-t border-line hover:bg-surface-2">
                     <td className="px-3 py-2 font-bold text-navy-900">{r.name}</td>
                     <td className="num px-3 py-2 text-end">{fmtNum(r.b0_30, baseDec)}</td>
                     <td className="num px-3 py-2 text-end">{fmtNum(r.b31_60, baseDec)}</td>
@@ -382,7 +453,7 @@ export function ReportsManager() {
                     <td className="num px-3 py-2 text-end text-muted">{r.advance ? fmtNum(r.advance, baseDec) : "—"}</td>
                   </tr>
                 ))}
-                {aging.rows.length === 0 && <tr><td colSpan={7} className="p-8 text-center text-muted">لا توجد أرصدة مفتوحة حتى تاريخ {fmtDate(to)}.</td></tr>}
+                {agingRows.length === 0 && <tr><td colSpan={7} className="p-8 text-center text-muted">لا توجد أرصدة مفتوحة مطابقة حتى تاريخ {fmtDate(to)}.</td></tr>}
               </tbody>
               <tfoot className="border-t-2 border-navy-200 bg-navy-50 font-extrabold">
                 <tr>
@@ -407,13 +478,29 @@ export function ReportsManager() {
             <div className="rounded-lg border border-line bg-slate-50 p-3"><div className="text-xs text-muted">رصيد حساب المخزون بالأستاذ (1131)</div><div className="num mt-1 text-lg font-extrabold text-navy-900">{money(invVal.glInventoryBalance)}</div></div>
             <div className="rounded-lg border border-line bg-slate-50 p-3"><div className="text-xs text-muted">الفرق للمطابقة</div><div className={`num mt-1 text-lg font-extrabold ${Math.abs(invVal.variance) < 0.05 ? "text-ok" : "text-warn"}`}>{money(invVal.variance)}</div></div>
           </div>
-          <div className="scroll-thin overflow-x-auto rounded-lg border border-line">
+          <div className="divide-y divide-line rounded-lg border border-line md:hidden">
+            {invRows.map((r) => (
+              <div key={r.code} className="space-y-1 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-navy-900">{r.name}</span>
+                  <span className="font-mono text-[11px] text-muted">{r.code}</span>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2 text-[11px] text-muted">
+                  <span>الكمية: <b className="num text-ink">{fmtNum(r.qty, 2)} {r.unit}</b></span>
+                  <span>التكلفة: <b className="num text-ink">{fmtNum(r.unitCost, baseDec)}</b></span>
+                  <span>القيمة: <b className="num text-navy-900">{fmtNum(r.value, baseDec)}</b></span>
+                </div>
+              </div>
+            ))}
+            {invRows.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد أصناف مطابقة.</div>}
+          </div>
+          <div className="scroll-thin hidden overflow-x-auto rounded-lg border border-line md:block print:block">
             <table className="w-full min-w-[680px] text-[13px]">
               <thead className="bg-navy-50 text-xs font-bold text-navy-900">
                 <tr><th className="px-3 py-2 text-start">الكود</th><th className="px-3 py-2 text-start">الصنف</th><th className="px-3 py-2 text-end">الكمية المتاحة</th><th className="px-3 py-2 text-end">تكلفة الوحدة</th><th className="px-3 py-2 text-end">القيمة ({baseSym})</th></tr>
               </thead>
               <tbody>
-                {invVal.rows.map((r) => (
+                {invRows.map((r) => (
                   <tr key={r.code} className="border-t border-line">
                     <td className="px-3 py-2 font-mono text-xs">{r.code}</td>
                     <td className="px-3 py-2 font-semibold">{r.name} <span className="text-xs text-muted">({r.unit})</span></td>
@@ -422,7 +509,7 @@ export function ReportsManager() {
                     <td className="num px-3 py-2 text-end font-bold">{fmtNum(r.value, baseDec)}</td>
                   </tr>
                 ))}
-                {invVal.rows.length === 0 && <tr><td colSpan={5} className="p-8 text-center text-muted">لا توجد أصناف مسجلة.</td></tr>}
+                {invRows.length === 0 && <tr><td colSpan={5} className="p-8 text-center text-muted">لا توجد أصناف مطابقة.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -450,14 +537,31 @@ export function ReportsManager() {
               <div className="text-xs text-muted">التسويات والمرتجعات والتوريد (مدين 2103)</div>
               <div className="num mt-1 text-lg font-extrabold text-ok">{money(vat.inputOrAdjustment)}</div>
             </div>
-            <div className={`rounded-lg border p-3 ${vat.closingVatBalance > 0 ? "border-amber-200 bg-warn-soft" : "border-green-200 bg-ok-soft"}`}>
+            <div className={`rounded-lg border p-3 ${vat.closingVatBalance > 0 ? "border-warn-border bg-warn-soft" : "border-ok-border bg-ok-soft"}`}>
               <div className="text-xs text-muted">صافي الضريبة المستحقة (الختامي)</div>
               <div className={`num mt-1 text-lg font-extrabold ${vat.closingVatBalance > 0 ? "text-warn" : "text-ok"}`}>{money(vat.closingVatBalance)}</div>
               <div className="text-[11px] text-muted">صافي الفترة: {money(vat.netVatPayable)}</div>
             </div>
           </div>
 
-          <div className="scroll-thin overflow-x-auto rounded-lg border border-line">
+          <div className="divide-y divide-line rounded-lg border border-line md:hidden">
+            {vatRows.map((m, idx) => (
+              <div key={`${m.entryId}-${idx}`} onClick={() => openModal({ kind: "entry", id: m.entryId })} className="space-y-1 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-blue-mid" dir="ltr">{m.no}</span>
+                  <Badge tone="navy">{TYPE_LABEL[m.type]}</Badge>
+                </div>
+                <div className="font-semibold text-navy-900">{m.desc}</div>
+                <div className="flex flex-wrap justify-between gap-2 text-[11px] text-muted">
+                  <span>{fmtDate(m.date)}</span>
+                  <span>مخرجات: <b className="num text-ink">{m.outputVat ? fmtNum(m.outputVat, baseDec) : "—"}</b> • تسوية: <b className="num text-ink">{m.inputOrAdjustment ? fmtNum(m.inputOrAdjustment, baseDec) : "—"}</b></span>
+                </div>
+                <div className="text-end text-[11px] font-extrabold text-navy-900">الرصيد: <span className="num">{fmtNum(m.runningBalance, baseDec)}</span></div>
+              </div>
+            ))}
+            {vatRows.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد حركات ضريبية مطابقة.</div>}
+          </div>
+          <div className="scroll-thin hidden overflow-x-auto rounded-lg border border-line md:block print:block">
             <table className="w-full min-w-[760px] text-[13px]">
               <thead className="bg-navy-50 text-xs font-bold text-navy-900">
                 <tr>
@@ -475,7 +579,7 @@ export function ReportsManager() {
                   <td colSpan={6} className="px-3 py-2">الرصيد الافتتاحي قبل {fmtDate(from)}</td>
                   <td className="num px-3 py-2 text-end font-bold">{fmtNum(vat.openingVatBalance, baseDec)}</td>
                 </tr>
-                {vat.movements.map((m, idx) => (
+                {vatRows.map((m, idx) => (
                   <tr key={`${m.entryId}-${idx}`} onClick={() => openModal({ kind: "entry", id: m.entryId })} className="cursor-pointer border-t border-line hover:bg-blue-soft/40">
                     <td className="num whitespace-nowrap px-3 py-2 text-xs">{fmtDate(m.date)}</td>
                     <td className="num px-3 py-2 font-bold text-blue-mid" dir="ltr">{m.no}</td>
@@ -486,8 +590,8 @@ export function ReportsManager() {
                     <td className="num px-3 py-2 text-end font-bold">{fmtNum(m.runningBalance, baseDec)}</td>
                   </tr>
                 ))}
-                {vat.movements.length === 0 && (
-                  <tr><td colSpan={7} className="p-8 text-center text-muted">لا توجد حركات ضريبية على حساب 2103 خلال الفترة المحددة.</td></tr>
+                {vatRows.length === 0 && (
+                  <tr><td colSpan={7} className="p-8 text-center text-muted">لا توجد حركات ضريبية مطابقة على حساب 2103 خلال الفترة المحددة.</td></tr>
                 )}
               </tbody>
               <tfoot className="border-t-2 border-navy-200 bg-navy-50 font-extrabold">
@@ -532,7 +636,7 @@ export function ReportsManager() {
           )}
 
           {tlvSample && (
-            <div className="rounded-lg border border-blue-200 bg-blue-soft/60 p-3 text-xs">
+            <div className="rounded-lg border border-accent/30 bg-blue-soft/60 p-3 text-xs">
               <div className="font-bold text-navy-900">حمولة QR الضريبية (TLV Base64 متوافقة مع ZATCA) — الرقم الضريبي: <span className="font-mono" dir="ltr">{company.taxNumber}</span></div>
               <code className="mt-1 block break-all rounded bg-white p-2 font-mono text-[11px] text-ink" dir="ltr">{tlvSample}</code>
             </div>

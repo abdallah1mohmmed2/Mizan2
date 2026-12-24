@@ -67,7 +67,7 @@ export function PWAInstallButton() {
       <button
         onClick={() => void install()}
         title="تثبيت ميزان الذكي كتطبيق على الجهاز"
-        className="hidden h-9 items-center gap-1.5 rounded-md border border-blue-mid/40 bg-blue-soft px-2.5 text-xs font-bold text-blue-mid hover:bg-navy-50 sm:inline-flex"
+        className="hidden h-9 items-center gap-1.5 rounded-md border border-blue-mid/40 bg-blue-soft px-2.5 text-xs font-bold text-blue-mid hover:bg-surface-2 sm:inline-flex"
       >
         <Download size={14} /> تثبيت التطبيق
       </button>
@@ -79,22 +79,22 @@ export function PWAInstallButton() {
       <>
         <button
           onClick={() => setShowIOSGuide(true)}
-          className="hidden h-9 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-navy-50 sm:inline-flex"
+          className="hidden h-9 items-center gap-1.5 rounded-lg border border-line bg-surface-2 px-2.5 text-xs font-bold text-ink hover:bg-surface-3 sm:inline-flex"
         >
           <Download size={14} /> تثبيت
         </button>
         {showIOSGuide && (
-          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-navy-950/55 p-4" onMouseDown={(e) => e.target === e.currentTarget && setShowIOSGuide(false)}>
-            <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-2xl" dir="rtl">
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/65 p-4 backdrop-blur-[2px]" onMouseDown={(e) => e.target === e.currentTarget && setShowIOSGuide(false)}>
+            <div className="w-full max-w-sm rounded-xl border border-line bg-surface p-5 shadow-2xl" dir="rtl">
               <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-base font-extrabold text-navy-900">تثبيت التطبيق على iPhone / iPad</h3>
-                <button onClick={() => setShowIOSGuide(false)} aria-label="إغلاق" className="rounded p-1 text-muted hover:bg-slate-100"><X size={16} /></button>
+                <h3 className="text-base font-extrabold text-ink">تثبيت التطبيق على iPhone / iPad</h3>
+                <button onClick={() => setShowIOSGuide(false)} aria-label="إغلاق" className="rounded p-1 text-muted hover:bg-surface-2 hover:text-ink"><X size={16} /></button>
               </div>
               <ol className="space-y-2 text-sm leading-relaxed text-ink">
                 <li>1. اضغط على زر <b>المشاركة</b> في شريط Safari.</li>
                 <li>2. اختر <b>إضافة إلى الشاشة الرئيسية</b> (Add to Home Screen).</li>
               </ol>
-              <button onClick={() => setShowIOSGuide(false)} className="mt-4 h-9 w-full rounded-md bg-navy-800 text-xs font-bold text-white hover:bg-navy-700">حسناً</button>
+              <button onClick={() => setShowIOSGuide(false)} className="mt-4 h-9 w-full rounded-lg bg-accent text-xs font-bold text-accent-ink hover:bg-accent-hover">حسناً</button>
             </div>
           </div>
         )}
@@ -130,7 +130,7 @@ export function OfflineIndicator() {
 
   if (isOnline) return null;
   return (
-    <div role="status" className="no-print fixed bottom-20 start-4 z-50 flex items-center gap-2 rounded-lg bg-warn px-3 py-2 text-xs font-bold text-white shadow-lg lg:bottom-4">
+    <div role="status" className="no-print fixed bottom-20 start-4 z-50 flex items-center gap-2 rounded-lg border border-warn-border bg-warn-soft px-3 py-2 text-xs font-bold text-warn shadow-lg lg:bottom-4">
       <WifiOff size={15} />
       وضع عدم الاتصال — جميع البيانات المحلية (IndexedDB) تعمل كالمعتاد
     </div>

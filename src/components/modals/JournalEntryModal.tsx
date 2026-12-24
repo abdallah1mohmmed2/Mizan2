@@ -454,7 +454,7 @@ export function JournalEntryModal({
             type="button"
             onClick={() => setCalcOpen((v) => !v)}
             title="حاسبة سريعة"
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-paper px-2 text-xs font-bold text-navy-900 hover:bg-navy-50"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-paper px-2 text-xs font-bold text-navy-900 hover:bg-surface-2"
           >
             <Calculator size={14} /> حاسبة
           </button>
@@ -462,7 +462,7 @@ export function JournalEntryModal({
             type="button"
             onClick={() => setSaveAsTemplateOpen((v) => !v)}
             title="حفظ كقالب جاهز"
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-paper px-2 text-xs font-bold text-navy-900 hover:bg-navy-50"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-paper px-2 text-xs font-bold text-navy-900 hover:bg-surface-2"
           >
             <BookmarkPlus size={14} /> قالب
           </button>
@@ -538,7 +538,7 @@ export function JournalEntryModal({
       <ErrorList errors={errors} />
 
       {isViewer && (
-        <div className="mb-3 rounded-lg border border-amber-300 bg-warn-soft px-3 py-2 text-xs font-bold text-warn">
+        <div className="mb-3 rounded-lg border border-warn-border bg-warn-soft px-3 py-2 text-xs font-bold text-warn">
           أنت تعمل بدور «مراقب»؛ يمكنك حفظ القيد كمسودة ليراجعه المحاسب أو المدير قبل الترحيل.
         </div>
       )}
@@ -702,7 +702,7 @@ export function JournalEntryModal({
                       value={l.party}
                       onChange={(e) => upd(i, { party: e.target.value })}
                       aria-label="الطرف"
-                      className={`${inputCls} ${l.party ? "" : "border-amber-400"}`}
+                      className={`${inputCls} ${l.party ? "" : "border-warn-border"}`}
                     >
                       <option value="">
                         {role === "ar" ? "اختر العميل (مطلوب)…" : "اختر المورد (مطلوب)…"}

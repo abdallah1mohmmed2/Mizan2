@@ -34,11 +34,11 @@ type Tab = "hub" | "quick9" | "messages" | "print" | "theme";
 
 const VARS = ["{name}", "{amount}", "{no}", "{date}", "{balance}", "{company}"];
 const ACCENTS = [
-  { name: "كحلي ميزان", hex: "#0b2554" },
-  { name: "أزرق ملكي", hex: "#1d4ed8" },
-  { name: "زمردي", hex: "#047857" },
-  { name: "أردوازي", hex: "#334155" },
-  { name: "عنابي", hex: "#881337" },
+  { name: "أزرق ميزان (افتراضي)", hex: "#82b4ff" },
+  { name: "أخضر ربحي", hex: "#55d6a0" },
+  { name: "كحلي كلاسيكي", hex: "#1e56a8" },
+  { name: "عنبر ذهبي", hex: "#f5be62" },
+  { name: "أحمر مرجاني", hex: "#ff8585" },
 ];
 
 export function SettingsHub() {
@@ -124,7 +124,7 @@ export function SettingsHub() {
           ["theme", "المظهر والخطوط", <Palette key="e" size={14} />],
         ] as const).map(([k, l, ic]) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
-            className={`flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-bold ${tab === k ? "bg-navy-800 text-white" : "text-navy-800 hover:bg-navy-50"}`}>
+            className={`flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-bold ${tab === k ? "bg-accent text-accent-ink" : "text-navy-800 hover:bg-surface-2"}`}>
             {ic}{l}
           </button>
         ))}
@@ -182,7 +182,7 @@ export function SettingsHub() {
                 <button
                   key={idx}
                   onClick={() => { setEditingSlot(idx); setPickerSearch(""); }}
-                  className={`flex items-center justify-between rounded-lg border p-3 text-start ${editingSlot === idx ? "border-navy-800 bg-navy-50" : "border-line bg-white hover:bg-slate-50"}`}
+                  className={`flex items-center justify-between rounded-lg border p-3 text-start ${editingSlot === idx ? "border-accent bg-navy-50" : "border-line bg-white hover:bg-surface-2"}`}
                 >
                   <div>
                     <div className="text-[11px] font-bold text-muted">الخانة #{idx + 1}</div>
@@ -195,7 +195,7 @@ export function SettingsHub() {
           </div>
 
           {editingSlot !== null && (
-            <div className="rounded-lg border border-blue-200 bg-blue-soft p-3 space-y-2">
+            <div className="rounded-lg border border-accent/30 bg-blue-soft p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-blue-mid">اختر وظيفة الخانة #{editingSlot + 1}:</span>
                 <input value={pickerSearch} onChange={(e) => setPickerSearch(e.target.value)} className={`${inputCls} max-w-xs bg-white`} placeholder="بحث في الوظائف…" />
@@ -205,7 +205,7 @@ export function SettingsHub() {
                   <button
                     key={a.id}
                     onClick={() => assignQuickSlot(editingSlot, a.id)}
-                    className="rounded-md border border-line bg-white px-3 py-2 text-start text-xs font-bold text-navy-900 hover:border-navy-800"
+                    className="rounded-md border border-line bg-white px-3 py-2 text-start text-xs font-bold text-navy-900 hover:border-accent"
                   >
                     {a.label}
                   </button>
@@ -251,7 +251,7 @@ export function SettingsHub() {
             <Field label="محرر صيغة الرسالة">
               <textarea rows={6} value={activeText} onChange={(e) => updateTemplateText(e.target.value)} className={`${inputCls} h-auto py-2 leading-relaxed`} />
             </Field>
-            <div className="rounded-lg border border-emerald-200 bg-ok-soft p-3">
+            <div className="rounded-lg border border-ok-border bg-ok-soft p-3">
               <div className="mb-1.5 text-xs font-bold text-ok">المعاينة المباشرة</div>
               <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-ink">{previewText}</pre>
             </div>
@@ -312,8 +312,8 @@ export function SettingsHub() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Field label="نمط الإضاءة">
               <div className="flex gap-2">
-                <Btn size="sm" variant={theme.mode === "light" ? "primary" : "ghost"} onClick={() => applyAndSaveTheme({ ...theme, mode: "light" })}>فاتح</Btn>
-                <Btn size="sm" variant={theme.mode === "dark" ? "primary" : "ghost"} onClick={() => applyAndSaveTheme({ ...theme, mode: "dark" })}>داكن</Btn>
+                <Btn size="sm" variant={theme.mode === "dark" ? "primary" : "ghost"} onClick={() => { applyAndSaveTheme({ ...theme, mode: "dark" }); window.dispatchEvent(new Event("mizan-theme-changed")); }}>داكن (افتراضي)</Btn>
+                <Btn size="sm" variant={theme.mode === "light" ? "primary" : "ghost"} onClick={() => { applyAndSaveTheme({ ...theme, mode: "light" }); window.dispatchEvent(new Event("mizan-theme-changed")); }}>فاتح</Btn>
               </div>
             </Field>
             <Field label="نوع الخط">
@@ -324,26 +324,26 @@ export function SettingsHub() {
                 <option value="system-ui">خط النظام</option>
               </select>
             </Field>
-            <label className="flex items-center gap-2 self-end rounded border border-line bg-slate-50 px-3 py-2 text-xs font-bold">
+            <label className="flex items-center gap-2 self-end rounded-lg border border-line bg-surface-2 px-3 py-2 text-xs font-bold text-ink">
               <input type="checkbox" checked={theme.compact} onChange={(e) => applyAndSaveTheme({ ...theme, compact: e.target.checked })} />
               تثبيت حجم واجهة مدمج (Compact)
             </label>
           </div>
 
           <div>
-            <div className="mb-2 text-xs font-bold text-navy-900">لون الهوية الأساسي</div>
+            <div className="mb-2 text-xs font-bold text-ink">لون الهوية الأساسي</div>
             <div className="flex flex-wrap gap-2">
               {ACCENTS.map((a) => (
                 <button key={a.hex} onClick={() => applyAndSaveTheme({ ...theme, accent: a.hex })}
-                  className={`flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-bold ${theme.accent === a.hex ? "border-navy-900 bg-navy-50" : "border-line bg-white"}`}>
-                  <span className="h-4 w-4 rounded-full" style={{ backgroundColor: a.hex }} />
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${theme.accent === a.hex ? "border-accent bg-blue-soft text-accent" : "border-line bg-surface-2 text-ink hover:bg-surface-3"}`}>
+                  <span className="h-4 w-4 rounded-full border border-[#ffffff]/25" style={{ backgroundColor: a.hex }} />
                   {a.name}
                 </button>
               ))}
             </div>
           </div>
 
-          <Btn variant="ghost" size="sm" onClick={() => { applyAndSaveTheme(DEFAULT_THEME_SETTINGS); toast("info", "تمت استعادة المظهر الافتراضي"); }}>
+          <Btn variant="ghost" size="sm" onClick={() => { applyAndSaveTheme(DEFAULT_THEME_SETTINGS); window.dispatchEvent(new Event("mizan-theme-changed")); toast("info", "تمت استعادة المظهر الافتراضي"); }}>
             <RotateCcw size={13} /> استعادة المظهر الافتراضي
           </Btn>
         </Panel>

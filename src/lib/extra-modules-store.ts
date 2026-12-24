@@ -6,7 +6,11 @@ export interface QuoteLine {
   unit: string;
   qty: number;
   price: number;
+  discount?: number;
+  unitFactor?: number;
 }
+
+export type QuoteStatus = "open" | "accepted" | "rejected" | "expired" | "converted";
 
 export interface QuoteDoc {
   id: string;
@@ -14,15 +18,20 @@ export interface QuoteDoc {
   kind: "quote" | "order";
   direction: "sale" | "purchase";
   date: string;
+  validUntil?: string;
   partyId?: string;
   partyName: string;
   cur: CurCode;
   rate: number;
   mode: "items" | "free";
+  warehouseId?: string;
   note: string;
   lines: QuoteLine[];
+  invoiceDiscount?: number;
+  taxRate?: number;
+  taxAmount?: number;
   total: number;
-  status: "open" | "converted";
+  status: QuoteStatus;
   convertedEntryNo?: string;
 }
 
@@ -61,7 +70,12 @@ export interface MeteringInvoice {
   lines: MeteringLine[];
   totalMeters: number;
   totalQty: number;
+  subtotal?: number;
+  discount?: number;
+  taxRate?: number;
+  taxAmount?: number;
   totalAmount: number;
+  note?: string;
   postedEntryNo?: string;
 }
 
@@ -86,6 +100,8 @@ export interface StocktakeSession {
   status: "open" | "posted";
   rows: StocktakeCountRow[];
   adjustmentEntryNo?: string;
+  adjustmentOutEntryNo?: string;
+  postedAt?: string;
 }
 
 export interface TrashRecord {

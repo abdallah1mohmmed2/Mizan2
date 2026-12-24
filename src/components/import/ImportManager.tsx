@@ -118,7 +118,7 @@ export function ImportManager() {
         <ErrorList errors={errors} />
 
         {validCount > 0 && (
-          <div className="space-y-3 rounded-lg border border-green-200 bg-ok-soft/50 p-4">
+          <div className="space-y-3 rounded-lg border border-ok-border bg-ok-soft/50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-extrabold text-ok">
                 <CheckCircle2 size={18} /> صفوف صالحة وجاهزة للاستيراد: <Badge tone="green">{validCount}</Badge>

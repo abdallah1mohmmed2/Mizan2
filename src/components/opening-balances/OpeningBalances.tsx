@@ -116,7 +116,7 @@ export function OpeningBalances() {
             <input value={description} onChange={(e) => setDescription(e.target.value)} className={inputClass} disabled={!storageReady || saving} />
           </Field>
         </div>
-        {duplicate && <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-800"><AlertTriangle size={16} className="shrink-0" /> يوجد قيد افتتاحي بالفعل بتاريخ {date} بعملة {currencyName}. لن يسمح النظام بتكراره.</div>}
+        {duplicate && <div className="mt-3 flex items-start gap-2 rounded-md border border-warn-border bg-warn-soft p-3 text-xs font-semibold text-warn"><AlertTriangle size={16} className="shrink-0" /> يوجد قيد افتتاحي بالفعل بتاريخ {date} بعملة {currencyName}. لن يسمح النظام بتكراره.</div>}
       </Panel>
 
       <Panel>
@@ -173,7 +173,7 @@ export function OpeningBalances() {
         {errors.length > 0 && <div role="alert" className="mt-3 rounded-md border border-bad/30 bg-bad-soft p-3 text-sm text-bad"><ul className="list-disc space-y-1 pr-5">{errors.map((error, i) => <li key={i}>{error}</li>)}</ul></div>}
       </Panel>
 
-      <div className="rounded-lg border border-blue-200 bg-blue-soft p-3 text-xs leading-relaxed text-blue-mid">
+      <div className="rounded-lg border border-accent/30 bg-blue-soft p-3 text-xs leading-relaxed text-blue-mid">
         <b>تنبيه محاسبي:</b> لن ينشئ النظام حساباً مقابلاً أو يضيف فرقاً تلقائياً. أدخل جميع الأرصدة الفعلية، بما فيها رأس المال أو حقوق الملكية عند انطباقها، حتى يتساوى المدين والدائن. لإدخال عملة أخرى، أنشئ قيداً مستقلاً بنفس التاريخ وبالعملة المطلوبة. يحوّل المحرك حالياً التقارير إلى {CURRENCIES[company.baseCurrency].name} كأساس محاسبي. تُستخدم قائمة العملاء والموردين المسجلة حالياً في النظام.
       </div>
     </div>

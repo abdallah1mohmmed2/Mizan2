@@ -1,8 +1,9 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Calculator, Camera, HelpCircle, Mic, MicOff, X } from "lucide-react";
 import { safeCalcEval } from "@/lib/quick-forms-store";
+import { parseSpokenNumber } from "@/lib/voice-parse";
 import { fmtNum } from "@/lib/format";
 import { useApp } from "../../AppProvider";
 
@@ -13,9 +14,9 @@ export function LiveBalanceBar({ label, amountText, tone = "orange" }: {
   tone?: "orange" | "blue" | "green";
 }) {
   const cls = {
-    orange: "border-amber-300 bg-amber-50 text-amber-900",
-    blue: "border-blue-200 bg-blue-soft text-blue-mid",
-    green: "border-green-200 bg-ok-soft text-ok",
+    orange: "border-warn-border bg-warn-soft text-warn",
+    blue: "border-accent/30 bg-blue-soft text-blue-mid",
+    green: "border-ok-border bg-ok-soft text-ok",
   }[tone];
   return (
     <div className={`mt-1.5 flex items-center justify-between rounded-md border px-2.5 py-1.5 text-[11.5px] font-bold ${cls}`}>
@@ -52,7 +53,7 @@ export function InlineCalcButton({ currentValue, onResult }: {
   return (
     <div className="relative">
       <button type="button" onClick={openCalc} title="حاسبة سريعة" aria-label="حاسبة سريعة"
-        className="grid h-9 w-9 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-navy-50">
+        className="grid h-9 w-9 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-surface-2">
         <Calculator size={16} />
       </button>
       {open && (
@@ -71,12 +72,12 @@ export function InlineCalcButton({ currentValue, onResult }: {
           <div className="grid grid-cols-4 gap-1">
             {keys.map((k) => (
               <button key={k} type="button" onClick={() => setExpr((v) => v + k)}
-                className="h-8 rounded border border-line bg-paper text-xs font-bold text-navy-900 hover:bg-navy-50">{k}</button>
+                className="h-8 rounded border border-line bg-paper text-xs font-bold text-navy-900 hover:bg-surface-2">{k}</button>
             ))}
-            <button type="button" onClick={() => setExpr("")} className="h-8 rounded border border-red-200 bg-bad-soft text-xs font-bold text-bad">C</button>
+            <button type="button" onClick={() => setExpr("")} className="h-8 rounded border border-bad-border bg-bad-soft text-xs font-bold text-bad">C</button>
             <button type="button" onClick={() => setExpr((v) => v.slice(0, -1))} className="h-8 rounded border border-line bg-slate-100 text-xs font-bold text-navy-800">⌫</button>
             <button type="button" onClick={() => setExpr((v) => v + ")")} className="h-8 rounded border border-line bg-paper text-xs font-bold text-navy-900">)</button>
-            <button type="button" onClick={apply} className="h-8 rounded bg-navy-800 text-xs font-bold text-white hover:bg-navy-700">=</button>
+            <button type="button" onClick={apply} className="h-8 rounded bg-accent text-xs font-bold text-accent-ink hover:bg-accent-hover">=</button>
           </div>
         </div>
       )}
@@ -89,21 +90,51 @@ interface SpeechRecognitionLike {
   interimResults: boolean;
   maxAlternatives: number;
   onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((e?: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
 }
 
-/** Browser Web Speech API button for Arabic dictation (amount/description). */
-export function VoiceInputButton({ onText, numericOnly = false }: {
+/** Browser Web Speech API button for Arabic dictation (amount/description/item commands). */
+export function VoiceInputButton({
+  onText,
+  numericOnly = false,
+  title = "إدخال صوتي",
+  label,
+  className = "",
+}: {
   onText: (text: string) => void;
   numericOnly?: boolean;
+  title?: string;
+  label?: string;
+  className?: string;
 }) {
   const { toast } = useApp();
   const [listening, setListening] = useState(false);
+  const recRef = useRef<SpeechRecognitionLike | null>(null);
+
+  useEffect(() => () => {
+    try {
+      recRef.current?.abort?.();
+    } catch { /* ignore */ }
+    recRef.current = null;
+  }, []);
+
+  const stopListening = () => {
+    try {
+      recRef.current?.stop();
+    } catch { /* ignore */ }
+    recRef.current = null;
+    setListening(false);
+  };
 
   const toggle = () => {
+    if (listening) {
+      stopListening();
+      return;
+    }
     if (typeof window === "undefined") return;
     const w = window as unknown as {
       SpeechRecognition?: new () => SpeechRecognitionLike;
@@ -119,36 +150,54 @@ export function VoiceInputButton({ onText, numericOnly = false }: {
       rec.lang = "ar-YE";
       rec.interimResults = false;
       rec.maxAlternatives = 1;
+      recRef.current = rec;
       setListening(true);
       rec.onresult = (event) => {
         const raw = event.results?.[0]?.[0]?.transcript ?? "";
         if (!raw) return;
         if (numericOnly) {
-          const digits = raw
-            .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-            .replace(/[^\d.]/g, "");
-          if (digits) onText(digits);
+          const parsed = parseSpokenNumber(raw);
+          if (parsed !== null) onText(String(parsed));
           else toast("warn", "لم يتم التقاط رقم واضح", raw);
         } else {
           onText(raw);
         }
       };
-      rec.onerror = () => {
+      rec.onerror = (ev) => {
+        recRef.current = null;
         setListening(false);
+        if (ev?.error === "aborted") return;
         toast("warn", "تعذر التقاط الصوت", "تأكد من إذن الميكروفون ثم حاول مجدداً.");
       };
-      rec.onend = () => setListening(false);
+      rec.onend = () => {
+        recRef.current = null;
+        setListening(false);
+      };
       rec.start();
     } catch {
+      recRef.current = null;
       setListening(false);
       toast("warn", "تعذر تشغيل الميكروفون");
     }
   };
 
   return (
-    <button type="button" onClick={toggle} title="إدخال صوتي" aria-label="إدخال صوتي"
-      className={`grid h-9 w-9 shrink-0 place-items-center rounded-md border ${listening ? "border-bad bg-bad-soft text-bad" : "border-line bg-white text-navy-800 hover:bg-navy-50"}`}>
-      {listening ? <MicOff size={16} /> : <Mic size={16} />}
+    <button
+      type="button"
+      onClick={toggle}
+      title={listening ? "إيقاف الاستماع" : title}
+      aria-label={listening ? "إيقاف الاستماع" : title}
+      aria-pressed={listening}
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border text-xs font-bold transition-colors ${
+        label ? "h-9 px-3" : "h-9 w-9"
+      } ${
+        listening
+          ? "animate-pulse border-bad bg-bad-soft text-bad"
+          : "border-line bg-surface text-ink hover:bg-surface-2"
+      } ${className}`}
+    >
+      {listening ? <MicOff size={15} /> : <Mic size={15} className="text-accent" />}
+      {label && <span>{listening ? "جارٍ الاستماع…" : label}</span>}
     </button>
   );
 }
@@ -173,7 +222,7 @@ export function ReceiptCameraButton({ imageName, onPick }: {
         onChange={(e) => handleFile(e.target.files?.[0])} />
       <button type="button" onClick={() => ref.current?.click()} title={imageName ? `مرفق: ${imageName}` : "إرفاق صورة سند بالكاميرا"}
         aria-label="إرفاق صورة سند"
-        className={`grid h-9 w-9 shrink-0 place-items-center rounded-md border ${imageName ? "border-ok bg-ok-soft text-ok" : "border-line bg-white text-navy-800 hover:bg-navy-50"}`}>
+        className={`grid h-9 w-9 shrink-0 place-items-center rounded-md border ${imageName ? "border-ok bg-ok-soft text-ok" : "border-line bg-white text-navy-800 hover:bg-surface-2"}`}>
         <Camera size={16} />
       </button>
       {imageName && (
@@ -192,11 +241,11 @@ export function HelpToggle({ text }: { text: string }) {
   return (
     <div className="inline-flex flex-col items-start">
       <button type="button" onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-9 items-center gap-1 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-navy-50">
+        className="inline-flex h-9 items-center gap-1 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-surface-2">
         <HelpCircle size={15} className="text-blue-mid" /> شرح
       </button>
       {open && (
-        <div className="mt-2 w-full rounded-md border border-blue-200 bg-blue-soft px-3 py-2 text-[11.5px] leading-relaxed text-navy-900">
+        <div className="mt-2 w-full rounded-md border border-accent/30 bg-blue-soft px-3 py-2 text-[11.5px] leading-relaxed text-navy-900">
           {text}
         </div>
       )}

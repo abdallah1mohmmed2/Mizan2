@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { ArrowRightLeft, Coins, RefreshCw } from "lucide-react";
+import { ArrowRightLeft, Coins, Download, Printer, RefreshCw } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, Panel } from "@/components/ui/ui";
-import { buildFxRevaluation } from "@/lib/reports";
+import { buildFxRevaluation, downloadCsv } from "@/lib/reports";
 import { CURRENCIES, CUR_CODES, fmtMoney, fmtNum, localISODate, round2 } from "@/lib/format";
 
 export function CurrenciesManager() {
@@ -48,17 +48,34 @@ export function CurrenciesManager() {
     toast("success", "تم ترحيل قيد فروق العملة", `رقم القيد ${res.entry?.no}`);
   };
 
+  const exportRevalCsv = () => {
+    downloadCsv(
+      `fx-revaluation-${localISODate()}`,
+      ["الحساب", "الاسم", "العملة", "الرصيد الأصلي", `الدفتري (${baseSym})`, "السعر الحالي", `المعاد تقييمه (${baseSym})`, "فرق العملة"],
+      revalRows.map((r) => [r.accountCode, r.accountName, r.currency, r.originalBalance, r.bookBaseBalance, r.currentRate, r.revaluedBaseBalance, r.difference]),
+    );
+  };
+
   return (
     <div className="mx-auto max-w-5xl space-y-4">
+      <div className="print-only mb-3 border-b-2 border-accent pb-2 text-center">
+        <div className="text-lg font-extrabold">{company.name} — تقرير إعادة تقييم العملات الأجنبية</div>
+        <div className="text-xs">الصافي: {fmtMoney(totalDiff, company.baseCurrency)}</div>
+      </div>
+
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <nav className="mb-0.5 text-xs text-muted">المحاسبة العامة / <span className="font-bold text-navy-800">العملات وأسعار الصرف</span></nav>
+          <nav className="no-print mb-0.5 text-xs text-muted">المحاسبة العامة / <span className="font-bold text-navy-800">العملات وأسعار الصرف</span></nav>
           <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">العملات وأسعار الصرف</h1>
           <p className="text-xs text-muted">إدارة أسعار الصرف الحالية وإعادة تقييم أرصدة الحسابات الأجنبية دون تعديل الأسعار التاريخية.</p>
         </div>
-        <Link href="/company" className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line bg-white px-3 text-xs font-bold text-navy-800 hover:bg-navy-50">
-          <ArrowRightLeft size={14} /> ترحيل العملة الأساسية
-        </Link>
+        <div className="no-print flex flex-wrap gap-1.5">
+          <Btn size="sm" onClick={exportRevalCsv} disabled={revalRows.length === 0}><Download size={14} /> تصدير</Btn>
+          <Btn size="sm" onClick={() => window.print()}><Printer size={14} /> طباعة</Btn>
+          <Link href="/company" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white px-3 text-xs font-bold text-navy-800 hover:bg-surface-2">
+            <ArrowRightLeft size={14} /> ترحيل العملة الأساسية
+          </Link>
+        </div>
       </header>
 
       <Panel title="أسعار الصرف المعتمدة" icon={<Coins size={17} className="text-blue-mid" />} bodyClass="p-4 space-y-4">
@@ -66,7 +83,7 @@ export function CurrenciesManager() {
           {CUR_CODES.map((code) => {
             const isBase = code === company.baseCurrency;
             return (
-              <div key={code} className={`rounded-xl border p-4 ${isBase ? "border-navy-800 bg-navy-50/50" : "border-line bg-white"}`}>
+              <div key={code} className={`rounded-xl border p-4 ${isBase ? "border-accent bg-navy-50/50" : "border-line bg-white"}`}>
                 <div className="flex items-center justify-between">
                   <div className="font-extrabold text-navy-900">{CURRENCIES[code].name}</div>
                   {isBase ? <Badge tone="navy">الأساسية</Badge> : <Badge tone="blue">{code}</Badge>}
@@ -79,7 +96,7 @@ export function CurrenciesManager() {
                     className="num mt-1 h-10 w-full rounded-md border border-line bg-white px-3 text-sm font-bold text-navy-900 disabled:bg-slate-100" />
                 </label>
                 <button onClick={() => setDisplayCur(code)}
-                  className={`mt-3 w-full rounded-md border py-1.5 text-xs font-bold ${displayCur === code ? "border-navy-800 bg-navy-800 text-white" : "border-line text-navy-800 hover:bg-navy-50"}`}>
+                  className={`mt-3 w-full rounded-md border py-1.5 text-xs font-bold ${displayCur === code ? "border-accent bg-accent text-accent-ink" : "border-line text-navy-800 hover:bg-surface-2"}`}>
                   {displayCur === code ? "عملة العرض الحالية" : "اعتماد كعملة عرض"}
                 </button>
               </div>
@@ -94,7 +111,24 @@ export function CurrenciesManager() {
       <Panel title="إعادة تقييم فروق العملة (غير المحققة)" icon={<RefreshCw size={16} className="text-blue-mid" />}
         actions={<span className={`num text-xs font-bold ${totalDiff >= 0 ? "text-ok" : "text-bad"}`}>الصافي: {fmtMoney(totalDiff, company.baseCurrency)}</span>}
         bodyClass="p-4 space-y-3">
-        <div className="scroll-thin overflow-x-auto rounded-lg border border-line">
+        <div className="divide-y divide-line rounded-lg border border-line md:hidden">
+          {revalRows.map((r) => (
+            <div key={r.accountCode} className="space-y-1 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-navy-900">{r.accountName}</span>
+                <span className="font-mono text-[11px] text-muted">{r.accountCode}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1 text-[11px] text-muted">
+                <span>الأصلي: <b className="num text-ink">{fmtMoney(r.originalBalance, r.currency)}</b></span>
+                <span>الدفتري: <b className="num text-ink">{fmtNum(r.bookBaseBalance, baseDec)}</b></span>
+                <span>المعاد تقييمه: <b className="num text-ink">{fmtNum(r.revaluedBaseBalance, baseDec)}</b></span>
+                <span>الفرق: <b className={`num ${r.difference >= 0 ? "text-ok" : "text-bad"}`}>{fmtNum(r.difference, baseDec)}</b></span>
+              </div>
+            </div>
+          ))}
+          {revalRows.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد أرصدة نقدية أو بنكية بعملات أجنبية حالياً.</div>}
+        </div>
+        <div className="scroll-thin hidden overflow-x-auto rounded-lg border border-line md:block print:block">
           <table className="w-full min-w-[680px] text-[13px]">
             <thead className="bg-navy-50 text-xs font-bold text-navy-900">
               <tr><th className="px-3 py-2 text-start">الحساب</th><th className="px-3 py-2 text-end">الرصيد الأصلي</th><th className="px-3 py-2 text-end">الدفتري ({baseSym})</th><th className="px-3 py-2 text-end">السعر الحالي</th><th className="px-3 py-2 text-end">المعاد تقييمه ({baseSym})</th><th className="px-3 py-2 text-end">فرق العملة</th></tr>

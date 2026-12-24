@@ -175,7 +175,13 @@ export function buildPosCheckoutPlan(input: {
 }
 
 export function buildShiftCloseSummary(shift: PosShift, countedCash: number) {
-  const expected = round2(shift.openingCash + shift.cashSales);
+  const expected = round2(
+    shift.openingCash +
+      shift.cashSales +
+      (shift.cashIns ?? 0) -
+      (shift.cashOuts ?? 0) -
+      (shift.cashReturns ?? 0),
+  );
   const counted = round2(Math.max(0, countedCash));
   const variance = round2(counted - expected); // + زيادة، - عجز
   const adjustmentLines: JLine[] =
