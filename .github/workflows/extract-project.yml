@@ -1,22 +1,21 @@
-name: Extract Mizan project archive
+name: Merge Mizan ERP archive safely
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - "mizan-smart-erp-local-first-v1.zip"
+      - "mizan.zip"
       - ".github/workflows/extract-project.yml"
-      - ".mizan-extract-trigger"
 
 permissions:
   contents: write
 
 concurrency:
-  group: extract-mizan-main
+  group: merge-mizan-main
   cancel-in-progress: false
 
 jobs:
-  extract-and-commit:
+  merge-archive:
     runs-on: ubuntu-latest
     steps:
       - name: Check out main
@@ -25,32 +24,88 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Verify and extract archive
+      - name: Validate and extract uploaded archive
         shell: bash
         run: |
           set -euo pipefail
-          ARCHIVE="mizan-smart-erp-local-first-v1.zip"
-          test -f "$ARCHIVE" || { echo "::error::Archive not found: $ARCHIVE"; exit 1; }
+          ARCHIVE="mizan.zip"
+          test -f "$ARCHIVE" || { echo "::error::Upload mizan.zip to the repository root first."; exit 1; }
+          if unzip -Z1 "$ARCHIVE" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+            echo "::error::Unsafe archive path detected."
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/mizan-extract"
           unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/mizan-extract"
-          mapfile -t entries < <(find "$RUNNER_TEMP/mizan-extract" -mindepth 1 -maxdepth 1 -print)
-          if [ "${#entries[@]}" -eq 1 ] && [ -d "${entries[0]}" ]; then
-            SOURCE="${entries[0]}"
-          else
-            SOURCE="$RUNNER_TEMP/mizan-extract"
+          SOURCE="$RUNNER_TEMP/mizan-extract"
+          if [ ! -f "$SOURCE/package.json" ]; then
+            mapfile -t manifests < <(find "$SOURCE" -mindepth 2 -maxdepth 4 -name package.json -print)
+            if [ "${#manifests[@]}" -ne 1 ]; then
+              echo "::error::Could not identify one project root in the archive."
+              exit 1
+            fi
+            SOURCE="$(dirname "${manifests[0]}")"
           fi
-          test -f "$SOURCE/package.json" || {
-            echo "::error::package.json was not found at the archive project root."
-            find "$RUNNER_TEMP/mizan-extract" -maxdepth 3 -type f | head -80
-            exit 1
-          }
-          # Copy project files into the repository root; keep the archive and workflow.
-          rsync -a --exclude='.git/' "$SOURCE/" ./
-          echo "Extracted project root: $SOURCE"
-          echo "Project files now present:"
-          ls -la
+          echo "MIZAN_SOURCE=$SOURCE" >> "$GITHUB_ENV"
 
-      - name: Commit extracted project files
+      - name: Merge ERP files while preserving Android and CI foundation
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE="$MIZAN_SOURCE"
+          test -f "$SOURCE/package.json"
+          mkdir -p "$RUNNER_TEMP/mizan-protected"
+          cp package.json "$RUNNER_TEMP/mizan-protected/package.json"
+          # Keep the latest Android export, health endpoint, browser smoke test and workflows.
+          rsync -a "$SOURCE/" ./ \
+            --exclude='.aistudio/' \
+            --exclude='.git/' \
+            --exclude='mizan.zip' \
+            --exclude='mizan-smart-erp-local-first-v1.zip' \
+            --exclude='bun.lock' \
+            --exclude='package.json' \
+            --exclude='next.config.ts' \
+            --exclude='capacitor.config.ts' \
+            --exclude='.github/workflows/ci.yml' \
+            --exclude='.github/workflows/android-apk.yml' \
+            --exclude='.github/workflows/extract-project.yml' \
+            --exclude='scripts/browser-smoke.mjs' \
+            --exclude='src/app/api/health/route.ts' \
+            --exclude='src/app/parties/[id]/page.tsx'
+          node <<'NODE'
+          const fs = require('node:fs');
+          const base = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/mizan-protected/package.json', 'utf8'));
+          const incoming = JSON.parse(fs.readFileSync(process.env.MIZAN_SOURCE + '/package.json', 'utf8'));
+          base.dependencies = { ...(incoming.dependencies || {}), ...(base.dependencies || {}) };
+          base.devDependencies = { ...(incoming.devDependencies || {}), ...(base.devDependencies || {}) };
+          base.scripts = { ...(incoming.scripts || {}), ...(base.scripts || {}) };
+          fs.writeFileSync('package.json', JSON.stringify(base, null, 2) + '\n');
+          NODE
+          # Keep the static-export-compatible party statement route instead of the ZIP's dynamic route.
+          rm -rf 'src/app/parties/[id]'
+          mkdir -p src/app/parties/statement
+          cat > src/app/parties/statement/page.tsx <<'PAGE'
+          import { PartyStatement } from "@/components/parties/PartyStatement";
+          export default function PartyStatementPage() {
+            return <PartyStatement />;
+          }
+          PAGE
+          node <<'NODE'
+          const fs = require('node:fs');
+          const p = 'src/components/parties/PartyStatement.tsx';
+          let s = fs.readFileSync(p, 'utf8');
+          s = s.replace('import { useParams } from "next/navigation";', 'import { useSearchParams } from "next/navigation";');
+          s = s.replace('const params = useParams<{ id: string }>();\n  const partyId = decodeURIComponent(params.id);', 'const params = useSearchParams();\n  const partyId = decodeURIComponent(params.get("id") ?? "");');
+          fs.writeFileSync(p, s);
+          const pm = 'src/components/parties/PartiesManager.tsx';
+          let m = fs.readFileSync(pm, 'utf8');
+          m = m.replaceAll('href={`/parties/${encodeURIComponent(party.id)}`}', 'href={`/parties/statement?id=${encodeURIComponent(party.id)}`}');
+          fs.writeFileSync(pm, m);
+          NODE
+          # Fail rather than silently keep a dynamic route or an unresolved old navigation pattern.
+          ! grep -R 'useParams<{ id: string }>' src/components/parties/PartyStatement.tsx
+          ! grep -F 'href={`/parties/${encodeURIComponent(party.id)}`}' src/components/parties/PartiesManager.tsx
+
+      - name: Commit merged project files
         shell: bash
         run: |
           set -euo pipefail
@@ -58,8 +113,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if git diff --cached --quiet; then
-            echo "No extracted-file changes to commit."
+            echo "No extracted-file changes."
             exit 0
           fi
-          git commit -m "Extract Mizan project archive into repository root"
+          git commit -m "Merge expanded Mizan ERP modules and preserve Android build"
           git push origin HEAD:main
