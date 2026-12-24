@@ -86,3 +86,26 @@ test("cost-center parent rollups include all descendant balances without changin
   assert.equal(rolled.find((row) => row.id === "P")?.childrenCount, 1);
   assert.equal(rolled.find((row) => row.id === "C")?.rolledRevenue, 30);
 });
+
+
+test("depreciation schedule fills a missed month without using later posted depreciation", () => {
+  const asset = decliningAsset();
+  const fullSchedule = buildAssetDepreciationSchedule(asset, [], 12);
+  const postedRows = [fullSchedule[0], fullSchedule[2]];
+  const entries: JEntry[] = postedRows.map((row, index) => ({
+    id: `HIST-${index + 1}`, no: `HIST-${index + 1}`, date: `${row.period}-28`,
+    desc: "إهلاك مرحّل", type: "depreciation", cur: "YER", rate: 1,
+    status: "posted", auto: true, user: "test", lines: [],
+  }));
+  const withHistory: FixedAsset = {
+    ...asset,
+    depreciationHistory: postedRows.map((row, index) => ({
+      period: row.period, date: `${row.period}-28`, amount: row.amount, entryId: `HIST-${index + 1}`,
+    })),
+  };
+  assert.equal(calculateMonthlyDepreciation(withHistory, entries, "2026-02"), fullSchedule[1].amount);
+  const remaining = buildAssetDepreciationSchedule(withHistory, entries, 12);
+  assert.equal(remaining[0].period, "2026-02");
+  assert.equal(remaining[0].amount, fullSchedule[1].amount);
+  assert.equal(remaining.reduce((sum, row) => sum + row.amount, 0), 1200 - postedRows.reduce((sum, row) => sum + row.amount, 0));
+});

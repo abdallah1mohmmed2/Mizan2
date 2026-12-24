@@ -190,7 +190,14 @@ export function calculateMonthlyDepreciation(asset: FixedAsset, entries: JEntry[
   if (!/^\d{4}-\d{2}$/.test(period)) return 0;
   if (period < asset.purchaseDate.slice(0, 7)) return 0;
   if (hasActiveDepreciationForPeriod(asset, entries, period)) return 0;
-  return depreciationAmountForPeriod(asset, assetAccumulatedDepreciation(asset, entries), period);
+  const activeIds = new Set(posted(entries).filter((entry) => !entry.reversedBy).map((entry) => entry.id));
+  const accumulatedBeforePeriod = round2(Math.min(
+    Math.max(0, asset.cost - asset.salvageValue),
+    asset.accumulatedOpening + (asset.depreciationHistory ?? [])
+      .filter((history) => history.period < period && activeIds.has(history.entryId))
+      .reduce((sum, history) => sum + history.amount, 0),
+  ));
+  return depreciationAmountForPeriod(asset, accumulatedBeforePeriod, period);
 }
 
 export interface AssetScheduleRow {
@@ -206,27 +213,24 @@ export function buildAssetDepreciationSchedule(asset: FixedAsset, entries: JEntr
   const depreciable = round2(asset.cost - asset.salvageValue);
   if (depreciable <= 0 || asset.usefulLifeMonths <= 0) return rows;
 
-  let accum = assetAccumulatedDepreciation(asset, entries);
   const activeIds = new Set(posted(entries).filter((entry) => !entry.reversedBy).map((entry) => entry.id));
-  const lastPostedPeriod = (asset.depreciationHistory ?? [])
-    .filter((history) => activeIds.has(history.entryId))
-    .map((history) => history.period)
-    .sort()
-    .at(-1);
-  const startPeriod = lastPostedPeriod
-    ? (() => {
-        const next = monthIndex(lastPostedPeriod) + 1;
-        return `${Math.floor(next / 12).toString().padStart(4, "0")}-${String((next % 12) + 1).padStart(2, "0")}`;
-      })()
-    : asset.purchaseDate.slice(0, 7);
-  const [startY, startM] = startPeriod.split("-").map(Number);
+  const postedByPeriod = new Map<string, number>();
+  for (const history of asset.depreciationHistory ?? []) {
+    if (!activeIds.has(history.entryId)) continue;
+    postedByPeriod.set(history.period, round2((postedByPeriod.get(history.period) ?? 0) + history.amount));
+  }
+  let accum = round2(Math.min(depreciable, Math.max(0, asset.accumulatedOpening)));
+  const [startY, startM] = asset.purchaseDate.slice(0, 7).split("-").map(Number);
   const limit = Math.max(0, Math.min(maxMonths, Math.max(asset.usefulLifeMonths, 12)));
   let curY = startY || new Date().getFullYear();
   let curM = startM || 1;
 
   for (let idx = 0; idx < limit && accum < depreciable - 0.005; idx += 1) {
     const period = `${String(curY).padStart(4, "0")}-${String(curM).padStart(2, "0")}`;
-    if (!hasActiveDepreciationForPeriod(asset, entries, period)) {
+    const alreadyPosted = postedByPeriod.get(period);
+    if (alreadyPosted !== undefined) {
+      accum = round2(Math.min(depreciable, accum + alreadyPosted));
+    } else {
       const amount = depreciationAmountForPeriod(asset, accum, period);
       if (amount > 0) {
         accum = round2(accum + amount);
