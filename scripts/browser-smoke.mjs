@@ -71,11 +71,11 @@ try {
   await postButton.waitFor();
   assert.equal(await postButton.isEnabled(), true, "Balanced journal entry should be postable.");
   await postButton.click();
-  await page.getByText(description, { exact: true }).waitFor();
+  await page.locator("span:visible").filter({ hasText: description }).first().waitFor();
   await page.waitForTimeout(400);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
-  await page.getByText(description, { exact: true }).waitFor();
+  await page.locator("span:visible").filter({ hasText: description }).first().waitFor();
 
   // Create a customer in the isolated browser profile; a fresh local-first database may start without parties.
   const customerName = `عميل اختبار آلي ${Date.now()}`;
