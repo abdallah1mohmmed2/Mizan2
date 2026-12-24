@@ -97,6 +97,27 @@ try {
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
   await page.getByText(/تم ترحيل الفاتورة .* بنجاح/).waitFor();
+  // Wait for the purchase to reach the durable IndexedDB snapshot before a full navigation.
+  await page.waitForFunction(() => new Promise((resolve) => {
+    const request = indexedDB.open("mizan-smart-erp", 2);
+    request.onerror = () => resolve(false);
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction("app-state", "readonly");
+      const read = transaction.objectStore("app-state").get("primary");
+      read.onsuccess = () => {
+        const snapshot = read.result;
+        const saved = snapshot?.entries?.some((entry) =>
+          entry.status === "posted" &&
+          entry.document?.kind === "purchase" &&
+          entry.document.lines?.some((line) => line.itemCode === "P001" && line.quantity === 1)
+        ) ?? false;
+        db.close();
+        resolve(saved);
+      };
+      read.onerror = () => { db.close(); resolve(false); };
+    };
+  }), { timeout: 10000 });
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
