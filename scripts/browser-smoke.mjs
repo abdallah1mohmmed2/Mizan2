@@ -169,7 +169,7 @@ try {
       };
       read.onerror = () => { db.close(); resolve(false); };
     };
-  }), { timeout: 10000 });
+  }), itemCode, { timeout: 10000 });
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
