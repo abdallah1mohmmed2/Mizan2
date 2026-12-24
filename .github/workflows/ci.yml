@@ -2,7 +2,7 @@ name: Mizan quality checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, "experiment/ui-ux-pro-max"]
   pull_request:
     branches: [main]
   workflow_dispatch:
