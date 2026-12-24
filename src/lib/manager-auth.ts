@@ -69,7 +69,7 @@ export async function hashLocalPin(pin: string): Promise<string> {
   if (!/^\d{4,8}$/.test(pin)) throw new Error("رمز PIN يجب أن يتكون من 4 إلى 8 أرقام.");
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const hash = await derive(pin, salt, ITERATIONS);
-  return `PBKDF2-SHA256${ITERATIONS}${toBase64(salt)}${toBase64(hash)}`;
+  return ["PBKDF2-SHA256", String(ITERATIONS), toBase64(salt), toBase64(hash)].join("$");
 }
 
 /** Verifies current PBKDF2 PIN hashes and safely migrates compatibility with legacy SHA-256 hashes. */
