@@ -83,6 +83,16 @@ export async function verifyLocalPin(pin: string, storedHash: string): Promise<b
       const actual = await derive(pin, fromBase64(saltText), iterations);
       return constantTimeEqual(actual, fromBase64(hashText));
     }
+    // Compatibility with the first rollout, which omitted separators between the PBKDF2 fields.
+    if (storedHash.startsWith("PBKDF2-SHA256") && !storedHash.includes("$")) {
+      const packed = storedHash.slice("PBKDF2-SHA256".length);
+      const iterations = Number(packed.slice(0, 6));
+      const saltText = packed.slice(6, 30);
+      const hashText = packed.slice(30);
+      if (!Number.isInteger(iterations) || iterations < 100_000 || iterations > 1_000_000 || !saltText || !hashText) return false;
+      const actual = await derive(pin, fromBase64(saltText), iterations);
+      return constantTimeEqual(actual, fromBase64(hashText));
+    }
     // Legacy hashes used a fixed prefix and remain verifiable for a one-time migration.
     const digest = await crypto.subtle.digest("SHA-256", encoder.encode(`mizan-pin:${pin}`));
     return constantTimeEqual(new Uint8Array(digest), fromBase64(storedHash));

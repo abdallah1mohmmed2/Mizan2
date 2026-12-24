@@ -16,3 +16,11 @@ test("legacy local PIN hashes remain verifiable for automatic migration", async 
   assert.equal(await verifyLocalPin("1234", legacy), true);
   assert.equal(await verifyLocalPin("1235", legacy), false);
 });
+
+
+test("PIN verifier accepts the first PBKDF2 serialization for one-time upgrade", async () => {
+  const current = await hashLocalPin("654321");
+  const packedLegacy = current.replaceAll("$", "");
+  assert.equal(await verifyLocalPin("654321", packedLegacy), true);
+  assert.equal(await verifyLocalPin("654322", packedLegacy), false);
+});
