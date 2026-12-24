@@ -102,7 +102,7 @@ export interface ThemeSettings {
 }
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
-  mode: "light",
+  mode: "dark",
   font: "Cairo",
   accent: "#0b2554",
   compact: false,
