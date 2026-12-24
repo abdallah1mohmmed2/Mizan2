@@ -156,7 +156,7 @@ try {
   await salesItemSelect.selectOption(itemCode);
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
-  await page.getByText("تم ترحيل الفاتورة", { exact: true }).waitFor();
+  await page.getByText(/تم حفظ الفاتورة .* بنجاح/).waitFor();
   console.log("Sales invoice page after posting:", (await page.locator("body").innerText()).slice(-1600));
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
@@ -178,7 +178,7 @@ try {
   await page.locator("tbody select").first().selectOption(itemCode);
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
-  await page.getByText("تم ترحيل الفاتورة", { exact: true }).waitFor();
+  await page.getByText(/تم حفظ الفاتورة .* بنجاح/).waitFor();
   // Wait for the purchase to reach the durable IndexedDB snapshot before a full navigation.
   await page.waitForFunction(() => new Promise((resolve) => {
     const request = indexedDB.open("mizan-smart-erp", 2);
