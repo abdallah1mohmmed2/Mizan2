@@ -104,7 +104,7 @@ try {
   await page.getByRole("button", { name: /الرمز والقسم والصورة/ }).click();
   await page.getByLabel("رمز الصنف (تلقائي إذا ترك فارغاً)").fill(itemCode);
   await page.getByRole("button", { name: /رصيد افتتاحي وحد الطلب/ }).click();
-  await page.getByLabel("الرصيد الافتتاحي").fill("840");
+  await page.getByRole("spinbutton", { name: "الرصيد الافتتاحي" }).fill("840");
   await page.getByRole("button", { name: "حفظ الصنف" }).click();
   await page.getByText(/تمت إضافة الصنف/).waitFor();
 
