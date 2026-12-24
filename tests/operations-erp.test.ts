@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { FixedAsset, JEntry } from "../src/lib/demo-data";
-import { buildAssetDepreciationSchedule, calculateMonthlyDepreciation } from "../src/lib/operations-erp";
+import { buildAssetDepreciationSchedule, buildCostCenterRollup, calculateMonthlyDepreciation } from "../src/lib/operations-erp";
 
 function decliningAsset(): FixedAsset {
   return {
@@ -68,4 +68,21 @@ test("payroll validation rejects duplicate employees and inconsistent line arith
   assert.deepEqual(validatePayrollLines([validLine]), []);
   assert.ok(validatePayrollLines([validLine, validLine]).some((message) => message.includes("مكرر")));
   assert.ok(validatePayrollLines([{ ...validLine, net: 900 }]).some((message) => message.includes("صافي")));
+});
+
+
+test("cost-center parent rollups include all descendant balances without changing child rows", () => {
+  const centers = [
+    { id: "P", code: "P", name: "رئيسي", budget: 100, active: true },
+    { id: "C", code: "C", name: "فرعي", parent: "P", budget: 50, active: true },
+  ];
+  const rows = [
+    { id: "P", code: "P", name: "رئيسي", budget: 100, revenue: 20, expenses: 5, netProfit: 15, variance: 95, usagePct: 5, active: true },
+    { id: "C", code: "C", name: "فرعي", budget: 50, revenue: 30, expenses: 10, netProfit: 20, variance: 40, usagePct: 20, active: true },
+  ];
+  const rolled = buildCostCenterRollup(centers, rows);
+  assert.equal(rolled.find((row) => row.id === "P")?.rolledRevenue, 50);
+  assert.equal(rolled.find((row) => row.id === "P")?.rolledExpenses, 15);
+  assert.equal(rolled.find((row) => row.id === "P")?.childrenCount, 1);
+  assert.equal(rolled.find((row) => row.id === "C")?.rolledRevenue, 30);
 });
