@@ -178,7 +178,7 @@ export function classifyInvoicePayStatus(
 export function getInvoiceDocTotal(entry: JEntry): number {
   const doc = entry.document;
   if (!doc) return 0;
-  if (doc.subtotal !== undefined || doc.taxAmount !== undefined || doc.extraCharges !== undefined) {
+  if (doc.subtotal !== undefined || doc.taxAmount !== undefined || doc.extraCharges !== undefined || doc.lines.length === 0) {
     return round2(doc.paidAmount + doc.dueAmount);
   }
   return round2(doc.lines.reduce((s, l) => s + l.lineTotal, 0));
