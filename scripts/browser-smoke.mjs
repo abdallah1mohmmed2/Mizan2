@@ -52,6 +52,7 @@ try {
   await page.getByRole("button", { name: /فاتورة بيع/ }).click();
   await page.getByRole("heading", { name: "فاتورة بيع جديدة" }).waitFor();
   await page.getByRole("button", { name: "إلغاء", exact: true }).click();
+  await page.getByRole("tab", { name: "الإحصائيات" }).click();
 
   // Post a balanced journal entry, then reload and verify IndexedDB persistence.
   const description = "اختبار متصفح آلي – قيد يومية";
