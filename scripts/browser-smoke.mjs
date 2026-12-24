@@ -148,7 +148,7 @@ try {
   await salesItemSelect.selectOption(itemCode);
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
-  await page.getByText(/تم حفظ الفاتورة .* بنجاح/).waitFor();
+  await page.getByText(/تم حفظ الفاتورة INV-.* بنجاح/).waitFor();
   console.log("Sales invoice page after posting:", (await page.locator("body").innerText()).slice(-1600));
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
@@ -177,9 +177,9 @@ try {
   await page.locator("tbody select").first().selectOption(itemCode);
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
-  await page.getByText(/تم حفظ الفاتورة .* بنجاح/).waitFor();
+  await page.getByText(/تم حفظ الفاتورة PUR-.* بنجاح/).waitFor();
   // Wait for the purchase to reach the durable IndexedDB snapshot before a full navigation.
-  await page.waitForFunction(() => new Promise((resolve) => {
+  await page.waitForFunction((expectedCode) => new Promise((resolve) => {
     const request = indexedDB.open("mizan-smart-erp", 2);
     request.onerror = () => resolve(false);
     request.onsuccess = () => {
@@ -191,7 +191,7 @@ try {
         const saved = snapshot?.entries?.some((entry) =>
           entry.status === "posted" &&
           entry.document?.kind === "purchase" &&
-          entry.document.lines?.some((line) => line.itemCode === itemCode && line.quantity === 1)
+          entry.document.lines?.some((line) => line.itemCode === expectedCode && line.quantity === 1)
         ) ?? false;
         db.close();
         resolve(saved);
