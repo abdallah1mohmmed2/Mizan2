@@ -76,11 +76,25 @@ try {
   await page.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
   await page.getByText(description, { exact: true }).waitFor();
 
+  // Create a customer in the isolated browser profile; a fresh local-first database may start without parties.
+  const customerName = `عميل اختبار آلي ${Date.now()}`;
+  await page.goto(`${baseUrl}/parties`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "العملاء" }).waitFor();
+  await page.getByRole("button", { name: "إضافة عميل جديد" }).click();
+  await page.getByLabel("اسم الحساب *").fill(customerName);
+  await page.getByRole("button", { name: "حفظ", exact: true }).click();
+  await page.getByText(/تم إضافة عميل جديد/).waitFor();
+
   // Exercise a real sales invoice and verify that it reduces the stock ledger.
   await page.goto(`${baseUrl}/sales`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "فواتير المبيعات" }).waitFor();
-  await page.getByLabel("العميل").selectOption({ index: 1 });
-  await page.getByLabel("المستودع").selectOption("WH-001");
+  await page.getByLabel("العميل").selectOption({ label: customerName });
+  const warehouseSelect = page.getByLabel("المستودع");
+  const warehouseValue = await warehouseSelect.locator("option").evaluateAll((options) =>
+    options.find((option) => option.value && !option.disabled)?.value ?? ""
+  );
+  assert.ok(warehouseValue, "A default active warehouse should be available.");
+  await warehouseSelect.selectOption(warehouseValue);
   await page.locator("tbody select").first().selectOption("P001");
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
@@ -97,7 +111,7 @@ try {
   await page.goto(`${baseUrl}/purchases`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "فواتير المشتريات" }).waitFor();
   await page.getByLabel("المورد").selectOption({ index: 1 });
-  await page.getByLabel("المستودع").selectOption("WH-001");
+  await page.getByLabel("المستودع").selectOption(warehouseValue);
   await page.locator("tbody select").first().selectOption("P001");
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
