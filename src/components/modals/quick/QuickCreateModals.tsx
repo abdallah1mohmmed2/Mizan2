@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Capacitor } from "@capacitor/core";
-import { Contacts } from "@capacitor/contacts";
+import { Contacts } from "@skektec/capacitor-contacts";
 import { ChevronDown, ChevronUp, Contact, Edit3, PackagePlus, Plus, Trash2, UserPlus } from "lucide-react";
 import { useApp } from "../../AppProvider";
 import { Badge, Btn, ErrorList, Field, Modal, inputCls } from "../../ui/ui";
