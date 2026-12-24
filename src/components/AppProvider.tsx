@@ -473,6 +473,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!code || !name) return { ok: false, error: "رمز مركز التكلفة والاسم مطلوبان." };
     if (costCenters.some((c) => c.code.toUpperCase() === code)) return { ok: false, error: "رمز مركز التكلفة مستخدم بالفعل." };
     if (cc.budget !== undefined && (!Number.isFinite(cc.budget) || cc.budget < 0)) return { ok: false, error: "الموازنة التقديرية يجب أن تكون صفراً أو أكبر." };
+    if (cc.parent && !costCenters.some((center) => center.id === cc.parent)) return { ok: false, error: "مركز التكلفة الأب غير موجود." };
     const id = "CC-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).slice(2, 5).toUpperCase();
     setCostCenters((current) => [...current, { ...cc, id, code, name, active: true }]);
     return { ok: true };
@@ -483,6 +484,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!costCenters.some((c) => c.id === id)) return { ok: false, error: "مركز التكلفة غير موجود." };
     if (!patch.name.trim()) return { ok: false, error: "اسم مركز التكلفة مطلوب." };
     if (patch.budget !== undefined && (!Number.isFinite(patch.budget) || patch.budget < 0)) return { ok: false, error: "الموازنة التقديرية غير صالحة." };
+    if (patch.parent) {
+      if (patch.parent === id) return { ok: false, error: "لا يمكن جعل مركز التكلفة أباً لنفسه." };
+      let cursor = costCenters.find((center) => center.id === patch.parent);
+      if (!cursor) return { ok: false, error: "مركز التكلفة الأب غير موجود." };
+      const visited = new Set<string>();
+      while (cursor) {
+        if (cursor.id === id) return { ok: false, error: "هذا التعديل ينشئ دورة في تسلسل مراكز التكلفة." };
+        if (visited.has(cursor.id)) return { ok: false, error: "يوجد تسلسل أبوة غير صالح في مراكز التكلفة." };
+        visited.add(cursor.id);
+        cursor = cursor.parent ? costCenters.find((center) => center.id === cursor!.parent) : undefined;
+      }
+    }
     setCostCenters((current) => current.map((c) => c.id === id ? { ...c, name: patch.name.trim(), budget: patch.budget, parent: patch.parent || undefined } : c));
     return { ok: true };
   }, [costCenters]);
@@ -762,6 +775,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...current.map((entry) => entry.id === id ? { ...entry, reversedBy: reversal.id } : entry),
       reversal,
     ]);
+    setPayrollRuns((runs) => runs.map((run) => {
+      if (!run.lines.some((line) => line.paidEntryId === id)) return run;
+      const lines = run.lines.map((line) => line.paidEntryId === id
+        ? { ...line, paid: false, paidAt: undefined, paidEntryId: undefined }
+        : line);
+      const paidLines = lines.filter((line) => line.paid && line.net > 0);
+      const allPaid = lines.every((line) => line.paid || line.net <= 0);
+      const paidAmount = round2(paidLines.reduce((sum, line) => sum + line.net, 0));
+      const paymentEntryId = lines.filter((line) => line.paidEntryId).at(-1)?.paidEntryId;
+      const paidAt = lines.filter((line) => line.paidAt).map((line) => line.paidAt!).sort().at(-1);
+      return {
+        ...run,
+        lines,
+        paidAmount,
+        status: allPaid ? "paid" : paidLines.length ? "partial" : "posted",
+        paymentEntryId,
+        paidAt,
+        ...(paidLines.length === 0 ? { paidFromAccount: undefined } : {}),
+      };
+    }));
     toast("success", "تم إنشاء القيد العكسي", `${reversal.no} يعكس ${original.no}. القيد الأصلي محفوظ دون تعديل.`);
     return true;
   }, [toast, company.user, commitEntries]);
@@ -769,6 +802,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const postMonthlyDepreciation: Ctx["postMonthlyDepreciation"] = useCallback((period, date) => {
     if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
     if (!/^\d{4}-\d{2}$/.test(period)) return { ok: false, error: "صيغة الشهر غير صالحة (YYYY-MM)." };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date.slice(0, 7) !== period) return { ok: false, error: "تاريخ قيد الإهلاك يجب أن يقع داخل شهر الإهلاك المحدد." };
     const plan = buildDepreciationPlan(fixedAssets, entriesRef.current, period);
     if (!plan.items.length || plan.total <= 0) {
       return { ok: false, error: "لا توجد أصول مستحقة للإهلاك في هذه الفترة (أو تم إهلاكها مسبقاً)." };
@@ -801,6 +835,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const asset = fixedAssets.find((a) => a.id === id);
     if (!asset) return { ok: false, error: "الأصل غير موجود." };
     if (asset.status === "disposed") return { ok: false, error: "هذا الأصل مستبعد بالفعل." };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < asset.purchaseDate) return { ok: false, error: "تاريخ الاستبعاد لا يمكن أن يسبق تاريخ شراء الأصل." };
     if (!Number.isFinite(proceeds) || proceeds < 0) return { ok: false, error: "قيمة البيع يجب أن تكون صفراً أو أكبر." };
     if (proceeds > 0 && (!cashAccount || !accounts.some((a) => a.code === cashAccount && a.leaf && (a.role === "cash" || a.role === "bank")))) {
       return { ok: false, error: "اختر صندوقاً أو بنكاً صالحاً لاستلام قيمة البيع." };
@@ -832,6 +867,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (payrollRuns.some((r) => r.period === period && r.status !== "reversed")) return { ok: false, error: `تم إنشاء مسيّر رواتب لشهر ${period} مسبقاً.` };
     const activeEmps = employees.filter((e) => e.active);
     const lines = customLines && customLines.length > 0 ? customLines : activeEmps.map((e) => computePayrollLine(e));
+    const activeEmployeeIds = new Set(activeEmps.map((employee) => employee.id));
+    if (lines.some((line) => !activeEmployeeIds.has(line.employeeId))) return { ok: false, error: "يحتوي مسيّر الرواتب على موظف غير نشط أو غير موجود." };
     const errs = validatePayrollLines(lines);
     if (errs.length) return { ok: false, error: errs[0] };
     const totalGross = round2(lines.reduce((s, l) => s + l.gross, 0));
@@ -919,8 +956,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const run = payrollRuns.find((r) => r.id === runId);
     if (!run) return { ok: false, error: "المسيّر غير موجود." };
     if (run.status === "reversed") return { ok: false, error: "تم عكس هذا المسيّر مسبقاً." };
-    if (run.status === "paid" || run.status === "partial") {
-      return { ok: false, error: "لا يمكن عكس مسيّر تم صرفه أو صرف جزء منه. اعكس قيد الصرف أولاً من القيود اليومية." };
+    const activeEntryIds = new Set(entriesRef.current
+      .filter((entry) => entry.status === "posted" && !entry.reversedBy)
+      .map((entry) => entry.id));
+    const hasActivePayment = run.lines.some((line) =>
+      line.paid && (!line.paidEntryId || activeEntryIds.has(line.paidEntryId)),
+    );
+    if (hasActivePayment) {
+      return { ok: false, error: "لا يمكن عكس الاستحقاق قبل عكس جميع قيود صرف الرواتب المرتبطة به." };
     }
     const ok = reverseEntry(run.accrualEntryId, reason || `إلغاء/عكس مسيّر رواتب شهر ${run.period}`);
     if (!ok) return { ok: false, error: "تعذر عكس قيد الاستحقاق (تأكد أن الفترة غير مقفلة وأن القيد غير معكوس)." };

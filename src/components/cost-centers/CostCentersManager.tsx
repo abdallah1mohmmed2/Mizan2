@@ -41,6 +41,22 @@ export function CostCentersManager() {
       .filter((r) => !q || `${r.code} ${r.name}`.toLowerCase().includes(q));
   }, [rolledRows, ccSearch, ccStatus]);
 
+  const drillCenterIds = useMemo(() => {
+    if (!drillCc) return new Set<string>();
+    const ids = new Set([drillCc.id]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const center of costCenters) {
+        if (center.parent && ids.has(center.parent) && !ids.has(center.id)) {
+          ids.add(center.id);
+          changed = true;
+        }
+      }
+    }
+    return ids;
+  }, [drillCc, costCenters]);
+
   const drillLines = useMemo(() => {
     if (!drillCc) return [];
     const accNames = new Map(accounts.map((a) => [a.code, a.name]));
@@ -48,17 +64,17 @@ export function CostCentersManager() {
     for (const e of posted(entries)) {
       if (range && (e.date < range.from || e.date > range.to)) continue;
       for (const l of e.lines) {
-        if (l.costCenter !== drillCc.id) continue;
+        if (!l.costCenter || !drillCenterIds.has(l.costCenter)) continue;
         const b = lineBase(e, l);
         rows.push({ id: e.id, no: e.no, date: e.date, acc: `${l.acc} – ${accNames.get(l.acc) ?? ""}`, desc: l.memo || e.desc, dr: b.dr, cr: b.cr });
       }
     }
     return rows.sort((a, b) => b.date.localeCompare(a.date));
-  }, [drillCc, entries, accounts, range]);
+  }, [drillCc, drillCenterIds, entries, accounts, range]);
 
   const baseSym = CURRENCIES[company.baseCurrency].symbol;
   const baseDec = CURRENCIES[company.baseCurrency].dec;
-  const maxBar = Math.max(1, ...filteredRows.map((r) => Math.max(r.budget, r.expenses)));
+  const maxBar = Math.max(1, ...filteredRows.map((r) => Math.max(r.rolledBudget, r.rolledExpenses)));
 
   const submitAdd = () => {
     const b = budget.trim() ? Number(budget) : 0;

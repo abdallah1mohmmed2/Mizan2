@@ -387,9 +387,31 @@ export function validatePayrollLines(lines: PayrollLine[]): string[] {
     errs.push("لا يوجد موظفون نشطون لإنشاء مسيّر الرواتب.");
     return errs;
   }
+  const seenEmployees = new Set<string>();
   for (const line of lines) {
-    if (!Number.isFinite(line.net) || line.net < 0) {
-      errs.push(`صافي راتب الموظف «${line.name}» سالب أو غير صالح.`);
+    if (!line.employeeId || seenEmployees.has(line.employeeId)) {
+      errs.push(`الموظف «${line.name}» مكرر في مسيّر الرواتب.`);
+      continue;
+    }
+    seenEmployees.add(line.employeeId);
+    const overtime = line.overtime ?? 0;
+    const bonus = line.bonus ?? 0;
+    const absence = line.absenceDeduction ?? 0;
+    const advance = line.advanceDeduction ?? 0;
+    const values = [line.baseSalary, line.allowances, overtime, bonus, line.gross, line.deductions, absence, advance, line.net];
+    if (values.some((value) => !Number.isFinite(value) || value < 0)) {
+      errs.push(`توجد قيمة راتب أو استقطاع غير صالحة للموظف «${line.name}».`);
+      continue;
+    }
+    const expectedGross = round2(line.baseSalary + line.allowances + overtime + bonus);
+    if (Math.abs(expectedGross - line.gross) > 0.01) {
+      errs.push(`إجمالي المستحقات للموظف «${line.name}» لا يطابق مكوناته.`);
+    }
+    if (line.deductions + 0.005 < absence + advance) {
+      errs.push(`تفاصيل الاستقطاعات للموظف «${line.name}» تتجاوز إجمالي الاستقطاعات.`);
+    }
+    if (Math.abs(round2(line.gross - line.deductions) - line.net) > 0.01) {
+      errs.push(`صافي راتب الموظف «${line.name}» لا يطابق المستحقات بعد الاستقطاعات.`);
     }
   }
   const totalNet = round2(lines.reduce((s, l) => s + l.net, 0));
