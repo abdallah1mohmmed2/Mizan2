@@ -46,6 +46,8 @@ try {
   await page.locator('html[lang="ar"][dir="rtl"]').waitFor();
   await page.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
 
+  // Quick actions moved into their own dashboard tab in the redesigned dashboard.
+  await page.getByRole("tab", { name: "الأزرار السريعة" }).click();
   // Verify invoice modal opens and closes without a client-side runtime error.
   await page.getByRole("button", { name: /فاتورة بيع/ }).click();
   await page.getByRole("heading", { name: "فاتورة بيع جديدة" }).waitFor();
