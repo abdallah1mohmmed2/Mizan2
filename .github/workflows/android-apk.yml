@@ -52,6 +52,17 @@ jobs:
         run: npm run build:android
       - name: Generate native Android project
         run: npx cap add android
+      - name: Grant Android camera permission for in-app barcode scanning
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          manifest = path.read_text()
+          permission = '<uses-permission android:name="android.permission.CAMERA" />'
+          if permission not in manifest:
+              manifest = manifest.replace('<application', permission + '\\n    <application', 1)
+              path.write_text(manifest)
+          PY
       - name: Copy web assets into Android project
         run: npx cap sync android
       - name: Assemble installable debug APK
