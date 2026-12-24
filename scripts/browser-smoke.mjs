@@ -53,7 +53,7 @@ try {
 
   // Post a balanced journal entry, then reload and verify IndexedDB persistence.
   const description = "اختبار متصفح آلي – قيد يومية";
-  await page.getByRole("button", { name: /قيد يومية/ }).click();
+  await page.getByRole("button", { name: /قيد مركب/ }).click();
   await page.getByRole("heading", { name: "قيد يومية جديد" }).waitFor();
   await page.locator('input[placeholder*="مثال: تسوية"]').fill(description);
   const accountSelects = page.locator('select[aria-label="الحساب"]');
@@ -157,7 +157,7 @@ try {
   await mobile.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
   await mobile.getByRole("button", { name: "عملية جديدة" }).click();
   await mobile.getByRole("heading", { name: "عملية جديدة" }).waitFor();
-  await mobile.getByRole("button", { name: /قيد يومية/ }).last().click();
+  await mobile.getByRole("button", { name: /قيد مركب/ }).last().click();
   await mobile.getByRole("heading", { name: "قيد يومية جديد" }).waitFor();
 
   assert.deepEqual(pageErrors, [], `Browser runtime errors detected: ${pageErrors.join(" | ")}`);
