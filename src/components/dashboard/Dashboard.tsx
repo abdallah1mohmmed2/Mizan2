@@ -30,10 +30,10 @@ function Kpi({ title, value, icon, sub, change, goodWhenUp = true, accent, onCli
   const good = change === null || change === undefined ? true : up === goodWhenUp;
   return (
     <button onClick={onClick} aria-label={`${title}: ${value}. انقر لعرض التفاصيل`}
-      className={`print-card group relative flex min-h-[104px] flex-col justify-between overflow-hidden rounded-lg border border-line border-s-4 bg-white p-3.5 text-start shadow-[0_1px_2px_rgba(15,47,102,.05)] transition hover:-translate-y-0.5 hover:shadow-md ${accent}`}>
+      className={`print-card group relative flex min-h-[104px] flex-col justify-between overflow-hidden rounded-2xl border border-line border-s-4 bg-white p-4 text-start shadow-[0_4px_18px_rgba(15,47,102,.06)] transition-all duration-200 hover:-translate-y-1 hover:shadow-[0_12px_28px_rgba(15,47,102,.12)] ${accent}`}>
       <div className="flex items-center justify-between gap-2 text-muted">
         <span className="text-[12.5px] font-bold">{title}</span>
-        <span className="rounded-md bg-navy-50 p-1.5 text-navy-700 group-hover:bg-blue-soft group-hover:text-blue-mid">{icon}</span>
+        <span className="rounded-xl bg-navy-50 p-2 text-navy-700 transition-colors group-hover:bg-blue-soft group-hover:text-blue-mid">{icon}</span>
       </div>
       <div className="num mt-1.5 text-[17px] font-extrabold leading-tight text-navy-900 md:text-[19px]">{value}</div>
       <div className="mt-1 flex min-h-5 items-center gap-1.5 text-[11px]">
@@ -121,7 +121,7 @@ export function Dashboard() {
         <div className="grid grid-cols-3 gap-2 md:gap-2.5">
           {quickIds.slice(0, 9).map((id, i) => {
             const def = QUICK_ACTION_CATALOG.find((a) => a.id === id) ?? QUICK_ACTION_CATALOG[0];
-            const cls = `flex min-h-[54px] items-center justify-center rounded-lg px-2 py-2.5 text-center text-xs font-extrabold shadow-sm transition hover:opacity-95 active:scale-[0.98] md:text-[13px] ${def.color}`;
+            const cls = `flex min-h-[58px] items-center justify-center rounded-xl px-2.5 py-3 text-center text-xs font-extrabold shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md active:scale-[0.98] md:text-[13px] ${def.color}`;
             return def.href ? (
               <Link key={`${id}-${i}`} href={def.href} className={cls}>{def.label}</Link>
             ) : (
@@ -133,35 +133,35 @@ export function Dashboard() {
 
       {/* بطاقات الأقسام مع أرصدتها الحية */}
       <section aria-label="الأقسام الرئيسية" className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <Link href="/parties" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+        <Link href="/parties" className="flex items-center gap-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-[0_3px_14px_rgba(15,47,102,.05)] transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-blue-soft text-blue-mid"><Users size={17} /></span>
           <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">العملاء ({custCount})</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(ar)}</span></span>
         </Link>
-        <Link href="/parties" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+        <Link href="/parties" className="flex items-center gap-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-[0_3px_14px_rgba(15,47,102,.05)] transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-warn-soft text-warn"><Truck size={17} /></span>
           <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">الموردون ({apCount})</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(ap)}</span></span>
         </Link>
-        <Link href="/cash-banks" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+        <Link href="/cash-banks" className="flex items-center gap-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-[0_3px_14px_rgba(15,47,102,.05)] transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-ok-soft text-ok"><Landmark size={17} /></span>
           <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">الصناديق والبنوك</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(cashTotal)}</span></span>
         </Link>
-        <Link href="/payroll" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+        <Link href="/payroll" className="flex items-center gap-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-[0_3px_14px_rgba(15,47,102,.05)] transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-navy-50 text-navy-700"><Users size={17} /></span>
           <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">الموظفون</span><span className="num block truncate text-xs font-extrabold text-navy-900">{empCount} موظف</span></span>
         </Link>
-        <Link href="/reports" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+        <Link href="/reports" className="flex items-center gap-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-[0_3px_14px_rgba(15,47,102,.05)] transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-bad-soft text-bad"><Wallet size={17} /></span>
           <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">الصرفيات (الفترة)</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(st.opex)}</span></span>
         </Link>
-        <Link href="/quotes" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+        <Link href="/quotes" className="flex items-center gap-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-[0_3px_14px_rgba(15,47,102,.05)] transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-blue-soft text-blue-mid"><FileSpreadsheet size={17} /></span>
           <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">عروض الأسعار المفتوحة</span><span className="num block truncate text-xs font-extrabold text-navy-900">{quotesCount} عرض/طلبية</span></span>
         </Link>
-        <Link href="/metering" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+        <Link href="/metering" className="flex items-center gap-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-[0_3px_14px_rgba(15,47,102,.05)] transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-ok-soft text-ok"><Ruler size={17} /></span>
           <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">التمتير والمقاسات</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(meteringTotal)}</span></span>
         </Link>
-        <Link href="/metering" className="flex items-center gap-2.5 rounded-lg border border-line bg-navy-800 p-3 text-white shadow-sm hover:bg-navy-700">
+        <Link href="/metering" className="flex items-center gap-2.5 rounded-2xl border border-line bg-navy-800 p-3.5 text-white shadow-[0_3px_14px_rgba(15,47,102,.12)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-navy-700 hover:shadow-md">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-white/15"><Ruler size={17} /></span>
           <span className="min-w-0"><span className="block text-xs font-extrabold">مقاس جديد</span><span className="block text-[10.5px] opacity-80">حساب الأمتار والترحيل</span></span>
         </Link>
