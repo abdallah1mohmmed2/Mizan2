@@ -4,12 +4,13 @@ import { useMemo, type ReactNode } from "react";
 import { useApp } from "../AppProvider";
 import { Badge, Btn, Modal, printModal } from "../ui/ui";
 import { DataTable, type Col } from "../ui/DataTable";
-import { ACCOUNTS, ITEMS, PARTIES, type JEntry } from "@/lib/demo-data";
+import type { JEntry } from "@/lib/demo-data";
 import {
   accountBalance, accountOriginalBalance, lineBase, net, partyBalances, partyName, periodStats, rangeFor,
   type PeriodKey, type Range,
 } from "@/lib/accounting";
 import { CURRENCIES, fmtDate, fmtNum, round2 } from "@/lib/format";
+import { itemTotalBalance } from "@/lib/inventory";
 import { Printer } from "lucide-react";
 
 export const KPI_TITLES: Record<string, string> = {
@@ -36,9 +37,9 @@ function entryAmount(e: JEntry, pred: (c: string) => boolean, side: "dr" | "cr")
 const partyOf = (e: JEntry) => partyName(e.lines.find((l) => l.party)?.party) || "—";
 
 export function KpiDetailModal({ kpi, period }: { kpi: string; period: string }) {
-  const { entries, closeModal, openModal, money } = useApp();
+  const { entries, closeModal, openModal, money, accounts, items, parties, warehouses, company } = useApp();
   const pk = period as PeriodKey;
-  const { cur, prev, label } = rangeFor(pk);
+  const { cur, prev, label } = rangeFor(pk, company.fiscalYearStart);
   const open = (id: string) => openModal({ kind: "entry", id });
   const inR = (e: JEntry, r: Range) => e.status === "posted" && e.date >= r.from && e.date <= r.to;
   const st = useMemo(() => periodStats(entries, cur), [entries, cur]);
@@ -79,7 +80,7 @@ export function KpiDetailModal({ kpi, period }: { kpi: string; period: string })
       </>
     );
   } else if (kpi === "profit" || kpi === "expenses") {
-    const accs = ACCOUNTS.filter((a) => a.leaf && a.code.startsWith("52"));
+    const accs = accounts.filter((a) => a.leaf && a.code.startsWith("52"));
     const val = (code: string, r: Range) => net(entries, (c) => c === code, r);
     const lineRows: { n: string; cur: number; prev: number | null; bold?: boolean; tone?: string }[] = [];
     if (kpi === "profit") {
@@ -122,21 +123,21 @@ export function KpiDetailModal({ kpi, period }: { kpi: string; period: string })
       </>
     );
   } else if (kpi === "cash") {
-    const rows = ACCOUNTS.filter((a) => a.leaf && (a.role === "cash" || a.role === "bank")).map((a) => ({
-      code: a.code, name: a.name, cur: a.cur ?? "YER", orig: accountOriginalBalance(entries, a.code), base: accountBalance(entries, a.code), type: a.role === "bank" ? "بنك" : "صندوق",
+    const rows = accounts.filter((a) => a.leaf && (a.role === "cash" || a.role === "bank")).map((a) => ({
+      code: a.code, name: a.name, cur: a.cur ?? company.baseCurrency, orig: accountOriginalBalance(entries, a.code, company.baseCurrency), base: accountBalance(entries, a.code), type: a.role === "bank" ? "بنك" : "صندوق",
     }));
     const total = rows.reduce((s, r) => s + r.base, 0);
     const cols: Col<(typeof rows)[number]>[] = [
       { key: "name", header: "الحساب", render: (r) => <span><b>{r.name}</b> <span className="num text-xs text-muted">{r.code}</span></span>, sort: (r) => r.name },
       { key: "type", header: "النوع", render: (r) => <Badge tone={r.type === "بنك" ? "blue" : "navy"}>{r.type}</Badge>, sort: (r) => r.type, hideMobile: true },
       { key: "orig", header: "الرصيد بالعملة الأصلية", align: "end", render: (r) => <span className="num">{fmtNum(r.orig, CURRENCIES[r.cur].dec)} {CURRENCIES[r.cur].symbol}</span>, sort: (r) => r.orig * 1 },
-      { key: "base", header: "المكافئ بالعملة الأساسية", align: "end", render: (r) => <span className="num font-bold">{fmtNum(r.base)} ر.ي</span>, sort: (r) => r.base },
+      { key: "base", header: "المكافئ بالعملة الأساسية", align: "end", render: (r) => <span className="num font-bold">{fmtNum(r.base)} {CURRENCIES[company.baseCurrency].symbol}</span>, sort: (r) => r.base },
     ];
     body = (
       <>
         <Summary items={[{ l: "إجمالي النقد والبنوك", v: money(total) }, { l: "الصناديق", v: money(rows.filter((r) => r.type === "صندوق").reduce((s, r) => s + r.base, 0)) }, { l: "البنوك", v: money(rows.filter((r) => r.type === "بنك").reduce((s, r) => s + r.base, 0)) }, { l: "عدد الحسابات", v: rows.length }]} />
         <div className="overflow-hidden rounded-lg border border-line">
-          <DataTable rows={rows} cols={cols} rowKey={(r) => r.code} toolbar={false} footer={<tr><td className="px-3 py-2" colSpan={3}>الإجمالي بالعملة الأساسية (ريال يمني)</td><td className="num px-3 py-2 text-end">{fmtNum(total)} ر.ي</td></tr>} />
+          <DataTable rows={rows} cols={cols} rowKey={(r) => r.code} toolbar={false} footer={<tr><td className="px-3 py-2" colSpan={3}>الإجمالي بالعملة الأساسية ({CURRENCIES[company.baseCurrency].name})</td><td className="num px-3 py-2 text-end">{fmtNum(total)} {CURRENCIES[company.baseCurrency].symbol}</td></tr>} />
         </div>
         <p className="mt-2 text-xs text-muted">الرصيد الأساسي = مجموع القيود المسجلة بسعر الصرف المحفوظ لكل قيد، وليس بسعر اليوم، لذلك لا تتغير الأرصدة التاريخية بتعديل أسعار الصرف.</p>
       </>
@@ -144,7 +145,7 @@ export function KpiDetailModal({ kpi, period }: { kpi: string; period: string })
   } else if (kpi === "ar" || kpi === "ap") {
     const isAR = kpi === "ar";
     const bal = partyBalances(entries, isAR ? "customer" : "supplier");
-    const rows = PARTIES.filter((p) => p.kind === (isAR ? "customer" : "supplier")).map((p) => ({ ...p, bal: bal.get(p.id) ?? 0, usage: p.limit ? (bal.get(p.id) ?? 0) / p.limit : 0 }));
+    const rows = parties.filter((p) => p.kind === (isAR ? "customer" : "supplier")).map((p) => ({ ...p, bal: bal.get(p.id) ?? 0, usage: p.limit ? (bal.get(p.id) ?? 0) / p.limit : 0 }));
     const total = rows.reduce((s, r) => s + r.bal, 0);
     const cols: Col<(typeof rows)[number]>[] = [
       { key: "name", header: isAR ? "العميل" : "المورد", render: (r) => <b>{r.name}</b>, sort: (r) => r.name },
@@ -164,7 +165,7 @@ export function KpiDetailModal({ kpi, period }: { kpi: string; period: string })
       <>
         <Summary items={isAR
           ? [{ l: "إجمالي الديون", v: money(total) }, { l: "عدد العملاء المدينين", v: rows.filter((r) => r.bal > 0).length }, { l: "تجاوزوا حد الائتمان", v: over, tone: over ? "text-bad" : "text-ok" }, { l: "أعلى مديونية", v: money(Math.max(...rows.map((r) => r.bal))) }]
-          : [{ l: "إجمالي المستحقات", v: money(total) }, { l: "عدد الموردين", v: rows.length }, { l: "أكبر مستحق", v: money(Math.max(...rows.map((r) => r.bal))) }, { l: "مورد بالدولار", v: "S05" }]} />
+          : [{ l: "إجمالي المستحقات", v: money(total) }, { l: "عدد الموردين", v: rows.length }, { l: "أكبر مستحق", v: money(Math.max(...rows.map((r) => r.bal))) }, { l: "موردون بالدولار", v: parties.filter((party) => party.kind === "supplier" && party.cur === "USD").length }]} />
         <div className="overflow-hidden rounded-lg border border-line">
           <DataTable rows={rows} cols={cols} rowKey={(r) => r.id} initialSort={{ key: "bal", dir: "desc" }} exportName={isAR ? "receivables" : "payables"} searchText={(r) => r.name + r.city}
             footer={<tr><td className="px-3 py-2" colSpan={2}>الإجمالي</td><td className="num px-3 py-2 text-end">{money(total)}</td>{isAR && <td className="hidden md:table-cell" />}{isAR && <td />}</tr>} />
@@ -173,7 +174,7 @@ export function KpiDetailModal({ kpi, period }: { kpi: string; period: string })
     );
   } else if (kpi === "inventory") {
     const ledger = accountBalance(entries, "1131");
-    const rows = ITEMS.map((i) => ({ ...i, value: i.stock * i.cost, low: i.stock <= i.reorder }));
+    const rows = items.map((i) => { const stock = itemTotalBalance(entries, items, warehouses, i.code); return { ...i, stock, value: stock * i.cost, low: stock <= i.reorder }; });
     const lowCount = rows.filter((r) => r.low).length;
     const cols: Col<(typeof rows)[number]>[] = [
       { key: "name", header: "الصنف", render: (r) => <span><b>{r.name}</b> <span className="num text-xs text-muted">{r.code}</span></span>, sort: (r) => r.name },
@@ -184,11 +185,11 @@ export function KpiDetailModal({ kpi, period }: { kpi: string; period: string })
     ];
     body = (
       <>
-        <Summary items={[{ l: "قيمة المخزون الدفترية", v: money(ledger) }, { l: "عدد الأصناف", v: ITEMS.length }, { l: "تحت حد الطلب", v: lowCount, tone: lowCount ? "text-bad" : "text-ok" }, { l: "مشتريات الفترة", v: money(st.purchases) }]} />
+        <Summary items={[{ l: "قيمة المخزون الدفترية", v: money(ledger) }, { l: "عدد الأصناف", v: items.length }, { l: "تحت حد الطلب", v: lowCount, tone: lowCount ? "text-bad" : "text-ok" }, { l: "مشتريات الفترة", v: money(st.purchases) }]} />
         <div className="overflow-hidden rounded-lg border border-line">
           <DataTable rows={rows} cols={cols} rowKey={(r) => r.code} exportName="inventory" searchText={(r) => r.name + r.code + r.barcode} filters={[{ label: "الحالة", options: [{ value: "low", label: "تحت حد الطلب" }], test: (r) => r.low }]} />
         </div>
-        <p className="mt-2 text-xs text-muted">القيمة الدفترية مأخوذة من حساب المخزون 1131 في دفتر الأستاذ. كميات الأصناف من بطاقات عرض تجريبية وستُطابَق مع الحساب عند تفعيل وحدة المخزون.</p>
+        <p className="mt-2 text-xs text-muted">الكميات محسوبة من حركات المستودعات المسجلة، والقيمة الدفترية مأخوذة من حساب المخزون 1131 في دفتر الأستاذ.</p>
       </>
     );
   }

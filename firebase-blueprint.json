@@ -1,0 +1,160 @@
+{
+  "entities": {
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Marks a verified global platform administrator UID.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "grantedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile (PII restricted to owner and global admin).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Cloud-synced ERP workspace metadata with optimistic concurrency version and SHA-256 content hash.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "baseCurrency": { "type": "string", "enum": ["YER", "SAR", "USD"] },
+        "version": { "type": "number" },
+        "contentHash": { "type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
+        "chunkCount": { "type": "number" },
+        "summary": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "baseCurrency", "version", "contentHash", "chunkCount", "summary", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Role-based access control membership record inside a workspace.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "accountant", "sales", "warehouse", "viewer"] },
+        "addedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "addedBy", "createdAt", "updatedAt"]
+    },
+    "UserWorkspaceRef": {
+      "title": "UserWorkspaceRef",
+      "description": "Lightweight pointer enabling a signed-in user to list workspaces they belong to without scanning all workspaces.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "baseCurrency": { "type": "string", "enum": ["YER", "SAR", "USD"] },
+        "role": { "type": "string", "enum": ["admin", "accountant", "sales", "warehouse", "viewer"] },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "baseCurrency", "role", "ownerId", "createdAt", "updatedAt"]
+    },
+    "SnapshotChunk": {
+      "title": "SnapshotChunk",
+      "description": "Bounded slice of a serialized ERP snapshot linked to a workspace version.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "number" },
+        "version": { "type": "number" },
+        "data": { "type": "string", "maxLength": 500000 },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["index", "version", "data", "updatedBy", "updatedAt"]
+    },
+    "SyncLogEntry": {
+      "title": "SyncLogEntry",
+      "description": "Append-only audit record for cloud sync pushes, conflict resolutions, and member role changes.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "enum": ["push", "pull", "conflict_overwrite", "member_add", "member_update", "member_remove", "einvoice_submit"] },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "version": { "type": "number" },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "actorUid", "actorEmail", "version", "note", "createdAt"]
+    },
+    "EInvoiceRecord": {
+      "title": "EInvoiceRecord",
+      "description": "Cloud-mirrored e-invoice submission record with hash chain and gateway status.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNo": { "type": "string", "maxLength": 80 },
+        "standard": { "type": "string", "enum": ["zatca-ubl-2.1", "eta-json"] },
+        "uuid": { "type": "string", "maxLength": 80 },
+        "invoiceHash": { "type": "string", "maxLength": 64 },
+        "previousHash": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["draft", "validated", "queued", "sandbox_verified", "cleared", "reported", "rejected"] },
+        "issueDate": { "type": "string", "maxLength": 20 },
+        "currency": { "type": "string", "enum": ["YER", "SAR", "USD"] },
+        "total": { "type": "number" },
+        "vatTotal": { "type": "number" },
+        "qrBase64": { "type": "string", "maxLength": 2000 },
+        "gatewayMessage": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "invoiceNo", "standard", "uuid", "invoiceHash", "previousHash", "status", "issueDate", "currency", "total", "vatTotal", "qrBase64", "gatewayMessage", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted global admin markers."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents isolated per owner."
+    },
+    "/userWorkspaces/{uid}/refs/{workspaceId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceRef" },
+      "description": "User-scoped list of workspace pointers for secure listing."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Shared cloud ERP workspace metadata and optimistic version state."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "RBAC membership records per workspace."
+    },
+    "/workspaces/{workspaceId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/SnapshotChunk" },
+      "description": "Snapshot data chunks bounded below Firestore document limits."
+    },
+    "/workspaces/{workspaceId}/syncLog/{logId}": {
+      "schema": { "$ref": "#/entities/SyncLogEntry" },
+      "description": "Append-only audit trail for sync and RBAC operations."
+    },
+    "/workspaces/{workspaceId}/einvoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/EInvoiceRecord" },
+      "description": "E-invoice cryptographic hash-chain queue and submission statuses."
+    }
+  }
+}

@@ -41,6 +41,15 @@ body {
 /* الأرقام: لاتينية، موحّدة العرض، ومعزولة اتجاهياً */
 .num { font-variant-numeric: tabular-nums; unicode-bidi: isolate; }
 
+/* الوضع الداكن الاختياري */
+html.mizan-dark body { background: #0f172a; color: #e2e8f0; }
+html.mizan-dark .bg-white { background-color: #1e293b !important; }
+html.mizan-dark .bg-paper { background-color: #0f172a !important; }
+html.mizan-dark .bg-slate-50, html.mizan-dark .bg-navy-50 { background-color: #273449 !important; }
+html.mizan-dark .border-line { border-color: #334155 !important; }
+html.mizan-dark .text-navy-900, html.mizan-dark .text-navy-800, html.mizan-dark .text-ink { color: #f1f5f9 !important; }
+html.mizan-dark .text-muted { color: #94a3b8 !important; }
+
 .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
 .scroll-thin::-webkit-scrollbar-thumb { background: #c4cde0; border-radius: 8px; }
 .scroll-thin::-webkit-scrollbar-track { background: transparent; }

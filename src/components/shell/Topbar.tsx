@@ -1,15 +1,18 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AlertTriangle, Bell, BookOpen, Bot, Building2, ChevronDown, Coins, Info, Keyboard, LogOut, Menu,
-  Plus, Receipt, Search, Settings, ShoppingBag, ShoppingCart, User, WalletCards, XCircle,
+  AlertTriangle, ArrowLeftRight, Bell, BookOpen, Bot, Building2, ChevronDown, ClipboardCheck, Cloud, Coins,
+  FileSpreadsheet, GitBranch, Info, Keyboard, Landmark, Menu, PackageCheck, PackagePlus, Plus, Receipt,
+  RotateCcw, Ruler, Search, Send, Settings, ShieldCheck, ShoppingCart, UserPlus, WalletCards, XCircle,
 } from "lucide-react";
 import { useApp } from "../AppProvider";
-import { COMPANY } from "@/lib/demo-data";
-import { CURRENCIES, CUR_CODES, type CurCode } from "@/lib/format";
+import { CURRENCIES, CUR_CODES } from "@/lib/format";
 import { Logo } from "./Sidebar";
 import { Badge } from "../ui/ui";
+import { PWAInstallButton } from "./PwaControls";
+import { useCloudAuth } from "../cloud/CloudAuthProvider";
 
 function usePopover() {
   const [open, setOpen] = useState(false);
@@ -40,13 +43,42 @@ function IconBtn({ children, label, onClick, badge, className = "" }: { children
 function NewMenu() {
   const { open, setOpen, ref } = usePopover();
   const { openModal } = useApp();
-  const items = [
-    { k: "journal", l: "قيد يومية يدوي", s: "Alt+N", i: <BookOpen size={16} /> },
-    { k: "sale", l: "فاتورة بيع", s: "Alt+S", i: <ShoppingCart size={16} /> },
-    { k: "purchase", l: "فاتورة شراء", s: "Alt+P", i: <ShoppingBag size={16} /> },
-    { k: "receipt", l: "سند قبض", s: "Alt+R", i: <Receipt size={16} /> },
-    { k: "payment", l: "سند صرف", s: "Alt+V", i: <WalletCards size={16} /> },
+  const groups = [
+    {
+      title: "تهيئة الفواتير والمستندات",
+      items: [
+        { k: "invoice-pre", l: "فاتورة جديدة (تهيئة)", s: "", i: <ShoppingCart size={15} /> },
+        { k: "return-pre", l: "مردود جديد", s: "", i: <RotateCcw size={15} /> },
+        { k: "quote-pre", l: "عرض سعر / طلبية", s: "", i: <FileSpreadsheet size={15} /> },
+        { k: "stock-voucher-pre", l: "سند مخزني / تحويل", s: "", i: <PackageCheck size={15} /> },
+      ],
+    },
+    {
+      title: "الإدخال المالي السريع",
+      items: [
+        { k: "simple-entry", l: "قيد بسيط", s: "", i: <ArrowLeftRight size={15} /> },
+        { k: "journal", l: "قيد مركب", s: "Alt+N", i: <BookOpen size={15} /> },
+        { k: "remittance", l: "حوالة جديدة", s: "", i: <Send size={15} /> },
+        { k: "fx-exchange", l: "صرف عملات", s: "", i: <Coins size={15} /> },
+        { k: "cash-transfer", l: "تحويل صناديق / بنوك", s: "", i: <Landmark size={15} /> },
+        { k: "receipt", l: "سند قبض", s: "Alt+R", i: <Receipt size={15} /> },
+        { k: "payment", l: "سند صرف", s: "Alt+V", i: <WalletCards size={15} /> },
+      ],
+    },
+    {
+      title: "بحث وتهيئة وإضافة سريعة",
+      items: [
+        { k: "statement-lookup", l: "كشف حساب سريع", s: "", i: <Search size={15} /> },
+        { k: "quick-account", l: "إضافة حساب (عميل/مورد…)", s: "", i: <UserPlus size={15} /> },
+        { k: "quick-item", l: "إضافة صنف سريع", s: "", i: <PackagePlus size={15} /> },
+        { k: "new-stocktake", l: "جلسة جرد جديدة", s: "", i: <ClipboardCheck size={15} /> },
+        { k: "new-cashbox", l: "صندوق / بنك جديد", s: "", i: <Landmark size={15} /> },
+        { k: "new-currency", l: "عملة جديدة", s: "", i: <Coins size={15} /> },
+        { k: "new-metering", l: "مقاس جديد (تمتير)", s: "", i: <Ruler size={15} /> },
+      ],
+    },
   ] as const;
+
   return (
     <div ref={ref} className="relative hidden md:block">
       <button onClick={() => setOpen(!open)} aria-haspopup="menu" aria-expanded={open}
@@ -54,13 +86,19 @@ function NewMenu() {
         <Plus size={16} /> جديد <ChevronDown size={14} />
       </button>
       {open && (
-        <div role="menu" className="anim-pop absolute end-0 top-full z-50 mt-1.5 w-60 rounded-lg border border-line bg-white p-1 shadow-xl">
-          {items.map((it) => (
-            <button key={it.k} role="menuitem" onClick={() => { setOpen(false); openModal({ kind: it.k }); }}
-              className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
-              <span className="text-blue-mid">{it.i}</span>{it.l}
-              <kbd dir="ltr" className="ms-auto rounded border border-line bg-slate-50 px-1.5 text-[10px] text-muted">{it.s}</kbd>
-            </button>
+        <div role="menu" className="scroll-thin anim-pop absolute end-0 top-full z-50 mt-1.5 max-h-[80dvh] w-72 overflow-y-auto rounded-lg border border-line bg-white p-1.5 shadow-xl">
+          {groups.map((g, gi) => (
+            <div key={g.title} className={gi > 0 ? "mt-1.5 border-t border-line pt-1.5" : ""}>
+              <div className="px-2.5 py-1 text-[10.5px] font-extrabold text-muted">{g.title}</div>
+              {g.items.map((it) => (
+                <button key={it.k} role="menuitem" onClick={() => { setOpen(false); openModal({ kind: it.k }); }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-bold text-navy-900 hover:bg-navy-50">
+                  <span className="text-blue-mid">{it.i}</span>
+                  <span>{it.l}</span>
+                  {it.s && <kbd dir="ltr" className="ms-auto rounded border border-line bg-slate-50 px-1.5 text-[10px] text-muted">{it.s}</kbd>}
+                </button>
+              ))}
+            </div>
           ))}
         </div>
       )}
@@ -70,7 +108,7 @@ function NewMenu() {
 
 function CurrencyMenu() {
   const { open, setOpen, ref } = usePopover();
-  const { displayCur, setDisplayCur, rates, setRate, toast } = useApp();
+  const { displayCur, setDisplayCur, rates, setRate, toast, company } = useApp();
   return (
     <div ref={ref} className="relative hidden sm:block">
       <button onClick={() => setOpen(!open)} aria-expanded={open} title="عملة العرض وأسعار الصرف"
@@ -88,14 +126,14 @@ function CurrencyMenu() {
               </button>
             ))}
           </div>
-          <div className="mb-1 text-xs font-bold text-navy-900">أسعار الصرف (مقابل العملة الأساسية: ريال يمني)</div>
-          {(["SAR", "USD"] as CurCode[]).map((c) => (
+          <div className="mb-1 text-xs font-bold text-navy-900">أسعار الصرف (مقابل العملة الأساسية: {CURRENCIES[company.baseCurrency].name})</div>
+          {CUR_CODES.map((c) => (
             <div key={c} className="mb-1.5 flex items-center gap-2 text-xs">
               <span className="w-24 text-muted">1 {CURRENCIES[c].name}</span>
               <span>=</span>
-              <input type="number" min={1} value={rates[c]} onChange={(e) => setRate(c, Number(e.target.value) || 0)}
-                className="h-8 w-24 rounded-md border border-line px-2 text-sm num" aria-label={`سعر ${CURRENCIES[c].name}`} />
-              <span className="text-muted">ر.ي</span>
+              <input type="number" min={0.0000001} step="any" value={c === company.baseCurrency ? 1 : rates[c]} disabled={c === company.baseCurrency} onChange={(e) => setRate(c, Number(e.target.value) || 0)}
+                className="h-8 w-24 rounded-md border border-line px-2 text-sm num disabled:bg-slate-100" aria-label={`سعر ${CURRENCIES[c].name}`} />
+              <span className="text-muted">{CURRENCIES[company.baseCurrency].symbol}</span>
             </div>
           ))}
           <p className="mt-2 rounded bg-blue-soft p-2 text-[11px] leading-relaxed text-blue-mid">
@@ -145,34 +183,40 @@ function Notifications() {
 
 function ProfileMenu() {
   const { open, setOpen, ref } = usePopover();
-  const { openModal, toast } = useApp();
+  const { openModal, company } = useApp();
+  const initials = (company.user || "م").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join(" ");
   return (
     <div ref={ref} className="md:relative">
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex h-9 items-center gap-2 rounded-md ps-1 pe-1 hover:bg-navy-50 md:pe-2">
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-navy-800 text-xs font-bold text-white">أ ح</span>
+        <span className="grid h-8 w-8 place-items-center rounded-full bg-navy-800 text-xs font-bold text-white">{initials}</span>
         <span className="hidden text-start leading-tight xl:block">
-          <span className="block text-xs font-bold text-navy-900">{COMPANY.user}</span>
-          <span className="block text-[10px] text-muted">{COMPANY.role}</span>
+          <span className="block text-xs font-bold text-navy-900">{company.user}</span>
+          <span className="block text-[10px] text-muted">{company.role}</span>
         </span>
         <ChevronDown size={13} className="hidden text-muted md:block" />
       </button>
       {open && (
         <div className={`${panelCls} md:w-64`}>
           <div className="border-b border-line bg-navy-50 px-4 py-3">
-            <div className="text-sm font-bold text-navy-900">{COMPANY.user}</div>
-            <div className="text-xs text-muted">{COMPANY.role} • مدير النظام</div>
+            <div className="text-sm font-bold text-navy-900">{company.user}</div>
+            <div className="text-xs text-muted">{company.role} • {company.branch}</div>
           </div>
           <div className="p-1">
-            {[
-              { l: "الملف الشخصي", i: <User size={15} />, f: () => toast("info", "الملف الشخصي", "هذه الشاشة نموذجية في المرحلة الحالية.") },
-              { l: "إعدادات الشركة", i: <Settings size={15} />, f: () => toast("info", "إعدادات الشركة", "ستتوفر في مرحلة الإدارة والنظام.") },
-              { l: "اختصارات لوحة المفاتيح", i: <Keyboard size={15} />, f: () => openModal({ kind: "shortcuts" }) },
-              { l: "تسجيل الخروج", i: <LogOut size={15} />, f: () => toast("info", "تسجيل الخروج", "لا توجد مصادقة في النموذج الأولي.") },
-            ].map((x) => (
-              <button key={x.l} onClick={() => { setOpen(false); x.f(); }} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
-                <span className="text-blue-mid">{x.i}</span>{x.l}
-              </button>
-            ))}
+            <Link href="/users" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
+              <span className="text-blue-mid"><ShieldCheck size={15} /></span>المستخدمون والأدوار
+            </Link>
+            <Link href="/company" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
+              <span className="text-blue-mid"><Settings size={15} /></span>إعدادات الشركة
+            </Link>
+            <Link href="/cloud" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
+              <span className="text-blue-mid"><Cloud size={15} /></span>المزامنة السحابية والحساب
+            </Link>
+            <Link href="/branches" onClick={() => setOpen(false)} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
+              <span className="text-blue-mid"><GitBranch size={15} /></span>الشركات والفروع
+            </Link>
+            <button onClick={() => { setOpen(false); openModal({ kind: "shortcuts" }); }} className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-semibold text-navy-900 hover:bg-navy-50">
+              <span className="text-blue-mid"><Keyboard size={15} /></span>اختصارات لوحة المفاتيح
+            </button>
           </div>
         </div>
       )}
@@ -182,23 +226,43 @@ function ProfileMenu() {
 
 function CompanyChip() {
   const { open, setOpen, ref } = usePopover();
+  const { company, companies, activeCompanyId, switchCompanyWorkspace, toast } = useApp();
   return (
     <div ref={ref} className="relative hidden xl:block">
       <button onClick={() => setOpen(!open)} className="flex h-9 items-center gap-2 rounded-md border border-line bg-white px-2.5 text-start hover:bg-navy-50">
         <Building2 size={16} className="text-blue-mid" />
         <span className="leading-tight">
-          <span className="block text-xs font-bold text-navy-900">{COMPANY.name}</span>
-          <span className="block text-[10px] text-muted">{COMPANY.branch}</span>
+          <span className="block max-w-44 truncate text-xs font-bold text-navy-900">{company.name}</span>
+          <span className="block max-w-44 truncate text-[10px] text-muted">{company.branch}</span>
         </span>
         <ChevronDown size={13} className="text-muted" />
       </button>
       {open && (
-        <div className="anim-pop absolute start-0 top-full z-50 mt-1.5 w-72 rounded-lg border border-line bg-white p-1 shadow-xl">
-          <div className="px-3 py-1.5 text-[11px] font-bold text-muted">الشركة والفرع الحالي</div>
-          <div className="flex items-center justify-between rounded-md bg-navy-50 px-3 py-2 text-sm font-bold text-navy-900">
-            {COMPANY.branch} <Badge tone="green">نشط</Badge>
+        <div className="anim-pop absolute start-0 top-full z-50 mt-1.5 w-80 rounded-lg border border-line bg-white p-1.5 shadow-xl">
+          <div className="px-2.5 py-1 text-[11px] font-bold text-muted">الشركات المعزولة محلياً</div>
+          <div className="space-y-1">
+            {companies.map((c) => {
+              const active = c.id === activeCompanyId;
+              return (
+                <button key={c.id} onClick={() => {
+                  setOpen(false);
+                  if (active) return;
+                  void switchCompanyWorkspace(c.id).then((res) => {
+                    if (!res.ok) toast("error", "تعذر التبديل", res.error);
+                    else toast("success", "تم التبديل إلى الشركة", c.name);
+                  });
+                }} className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-start text-xs font-bold ${active ? "bg-navy-50 text-navy-900" : "text-ink hover:bg-slate-50"}`}>
+                  <span className="truncate">{c.name}</span>
+                  {active ? <Badge tone="green">نشطة</Badge> : <Badge tone="gray">{c.baseCurrency}</Badge>}
+                </button>
+              );
+            })}
           </div>
-          <div className="px-3 py-2 text-xs leading-relaxed text-muted">تعدد الشركات والفروع مع عزل البيانات مخطط له في مرحلة «الفروع والمؤسسات».</div>
+          <div className="mt-1 border-t border-line pt-1">
+            <Link href="/branches" onClick={() => setOpen(false)} className="flex w-full items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-xs font-bold text-blue-mid hover:bg-blue-soft">
+              <GitBranch size={14} /> إدارة الشركات والفروع
+            </Link>
+          </div>
         </div>
       )}
     </div>
@@ -207,6 +271,7 @@ function CompanyChip() {
 
 export function Topbar() {
   const { setMobileNav, setPalette, setAssistant } = useApp();
+  const { user } = useCloudAuth();
   return (
     <header className="no-print sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-line bg-white/95 px-3 backdrop-blur md:px-5">
       <IconBtn label="فتح القائمة" onClick={() => setMobileNav(true)} className="lg:hidden"><Menu size={21} /></IconBtn>
@@ -218,8 +283,14 @@ export function Topbar() {
         <kbd dir="ltr" className="ms-auto hidden rounded border border-line bg-white px-1.5 text-[10px] md:block">Ctrl K</kbd>
       </button>
       <div className="ms-auto flex items-center gap-1">
+        <PWAInstallButton />
         <NewMenu />
         <CurrencyMenu />
+        <Link href="/cloud" aria-label="المزامنة السحابية" title={user ? `متصل سحابياً: ${user.email || user.displayName}` : "المزامنة السحابية (اختيارية)"}
+          className="relative grid h-9 w-9 place-items-center rounded-md text-navy-800 hover:bg-navy-50">
+          <Cloud size={19} className={user ? "text-ok" : "text-muted"} />
+          {user && <span className="absolute bottom-1.5 end-1.5 h-2 w-2 rounded-full bg-ok ring-2 ring-white" />}
+        </Link>
         <IconBtn label="المساعد المحاسبي الذكي (Alt+A)" onClick={() => setAssistant(true)}><Bot size={20} className="text-blue-mid" /></IconBtn>
         <Notifications />
         <ProfileMenu />

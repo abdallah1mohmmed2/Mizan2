@@ -1,4 +1,4 @@
-import type { CompanyProfile, Item, JEntry, Party } from "./demo-data";
+import type { BillOfMaterial, CompanyProfile, CostCenter, Employee, FixedAsset, Item, JEntry, Party, PayrollRun, PosShift, ProductionOrder } from "./demo-data";
 import type { CurCode } from "./format";
 
 export interface CurrencyMigrationAudit {
@@ -24,6 +24,13 @@ export interface CurrencyMigrationInput {
   entries: JEntry[];
   items: Item[];
   parties: Party[];
+  costCenters?: CostCenter[];
+  fixedAssets?: FixedAsset[];
+  employees?: Employee[];
+  payrollRuns?: PayrollRun[];
+  posShifts?: PosShift[];
+  boms?: BillOfMaterial[];
+  productionOrders?: ProductionOrder[];
   target: CurCode;
   approvedBy: string;
   auditId: string;
@@ -36,6 +43,13 @@ export interface CurrencyMigrationResult {
   entries: JEntry[];
   items: Item[];
   parties: Party[];
+  costCenters?: CostCenter[];
+  fixedAssets?: FixedAsset[];
+  employees?: Employee[];
+  payrollRuns?: PayrollRun[];
+  posShifts?: PosShift[];
+  boms?: BillOfMaterial[];
+  productionOrders?: ProductionOrder[];
   audit: CurrencyMigrationAudit;
 }
 
@@ -131,12 +145,75 @@ export function buildCurrencyMigration(input: CurrencyMigrationInput): CurrencyM
     throw new Error("نتجت قيمة غير صالحة أثناء التحويل؛ لم يتم اعتماد أي تغيير.");
   }
 
+  const migratedCostCenters = input.costCenters?.map((cc) => ({
+    ...cc,
+    ...(cc.budget === undefined ? {} : { budget: cc.budget * factor }),
+  }));
+  const migratedFixedAssets = input.fixedAssets?.map((fa) => ({
+    ...fa,
+    cost: fa.cost * factor,
+    salvageValue: fa.salvageValue * factor,
+    accumulatedOpening: fa.accumulatedOpening * factor,
+    ...(fa.disposalProceeds === undefined ? {} : { disposalProceeds: fa.disposalProceeds * factor }),
+    ...(fa.depreciationHistory ? {
+      depreciationHistory: fa.depreciationHistory.map((h) => ({ ...h, amount: h.amount * factor })),
+    } : {}),
+  }));
+  const migratedEmployees = input.employees?.map((em) => ({
+    ...em,
+    baseSalary: em.baseSalary * factor,
+    allowances: em.allowances * factor,
+    deductions: em.deductions * factor,
+  }));
+  const migratedPayrollRuns = input.payrollRuns?.map((pr) => ({
+    ...pr,
+    totalGross: pr.totalGross * factor,
+    totalDeductions: pr.totalDeductions * factor,
+    totalNet: pr.totalNet * factor,
+    lines: pr.lines.map((l) => ({
+      ...l,
+      baseSalary: l.baseSalary * factor,
+      allowances: l.allowances * factor,
+      gross: l.gross * factor,
+      deductions: l.deductions * factor,
+      net: l.net * factor,
+    })),
+  }));
+
+  const migratedPosShifts = input.posShifts?.map((sh) => ({
+    ...sh,
+    openingCash: sh.openingCash * factor,
+    cashSales: sh.cashSales * factor,
+    creditSales: sh.creditSales * factor,
+    taxCollected: sh.taxCollected * factor,
+    ...(sh.countedCash === undefined ? {} : { countedCash: sh.countedCash * factor }),
+    ...(sh.expectedCash === undefined ? {} : { expectedCash: sh.expectedCash * factor }),
+    ...(sh.variance === undefined ? {} : { variance: sh.variance * factor }),
+  }));
+  const migratedBoms = input.boms?.map((bom) => ({
+    ...bom,
+    overheadCost: bom.overheadCost * factor,
+  }));
+  const migratedProductionOrders = input.productionOrders?.map((po) => ({
+    ...po,
+    rawCost: po.rawCost * factor,
+    overheadCost: po.overheadCost * factor,
+    totalCost: po.totalCost * factor,
+  }));
+
   return {
     company: { ...company, baseCurrency: target },
     rates: ratesAfter,
     entries: migratedEntries,
     items: migratedItems,
     parties: migratedParties,
+    ...(migratedCostCenters ? { costCenters: migratedCostCenters } : {}),
+    ...(migratedFixedAssets ? { fixedAssets: migratedFixedAssets } : {}),
+    ...(migratedEmployees ? { employees: migratedEmployees } : {}),
+    ...(migratedPayrollRuns ? { payrollRuns: migratedPayrollRuns } : {}),
+    ...(migratedPosShifts ? { posShifts: migratedPosShifts } : {}),
+    ...(migratedBoms ? { boms: migratedBoms } : {}),
+    ...(migratedProductionOrders ? { productionOrders: migratedProductionOrders } : {}),
     audit: {
       id: input.auditId,
       from: input.ledgerBaseCurrency,

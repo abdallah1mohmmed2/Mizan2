@@ -5,6 +5,7 @@ import { useApp } from "@/components/AppProvider";
 import { fmtDate, fmtMoney, localISODate, round2 } from "@/lib/format";
 import type { JEntry, SourceDocumentLine } from "@/lib/demo-data";
 import { itemWarehouseBalance } from "@/lib/inventory";
+import { VouchersManager } from "@/components/vouchers/VouchersManager";
 
 type Mode = "returns" | "vouchers";
 type InvoiceEntry = JEntry & { document: NonNullable<JEntry["document"]> };
@@ -28,7 +29,13 @@ function returnedQuantity(entries: JEntry[], invoice: InvoiceEntry, itemCode: st
 }
 
 export function OperationsManager({ mode }: { mode: Mode }) {
-  const { entries, accounts, items, warehouses, submitEntry, toast, storageReady, storageError } = useApp();
+  if (mode === "vouchers") return <VouchersManager />;
+  return <ReturnsManager />;
+}
+
+function ReturnsManager() {
+  const { entries, accounts, items, warehouses, submitEntry, toast, storageReady, storageError, company } = useApp();
+  const mode: Mode = "returns";
   const [invoiceId, setInvoiceId] = useState("");
   const [date, setDate] = useState(localISODate);
   const [quantities, setQuantities] = useState<Record<number, string>>({});
@@ -46,8 +53,8 @@ export function OperationsManager({ mode }: { mode: Mode }) {
   const invoice = invoices.find((entry) => entry.id === invoiceId);
   const isSales = invoice?.document.kind === "sale";
   const isReceipt = invoice?.document.kind === "sale";
-  const cur = invoice?.cur ?? "YER";
-  const rate = invoice?.rate ?? 1;
+  const cur = invoice?.cur ?? company.baseCurrency;
+  const rate = invoice?.baseRate ?? invoice?.rate ?? 1;
   const cashAccounts = accounts.filter((account) => account.leaf && (account.role === "cash" || account.role === "bank") && (!account.cur || account.cur === cur));
 
   const returnLines = invoice ? invoice.document.lines.map((line, index) => {
@@ -154,24 +161,10 @@ export function OperationsManager({ mode }: { mode: Mode }) {
           </div>
         )}
 
-        {invoice && mode === "vouchers" && (
-          <div className="mt-4 space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="rounded-lg bg-navy-50 p-3"><div className="text-xs text-muted">نوع السند</div><div className="mt-1 font-bold">{isReceipt ? "قبض من عميل" : "صرف لمورد"}</div></div>
-              <div className="rounded-lg bg-navy-50 p-3"><div className="text-xs text-muted">المتبقي قبل السند</div><div className="mt-1 font-bold">{fmtMoney(voucherRemaining, cur)}</div></div>
-              <label className="text-xs font-semibold text-muted">مبلغ السند<input type="number" min="0" step="any" value={amount} onChange={(e) => setAmount(e.target.value)} className="mt-1 h-10 w-full rounded-md border border-line px-3 text-sm"/></label>
-            </div>
-            <label className="block max-w-md text-xs font-semibold text-muted">الصندوق / البنك<select value={settlementAccount} onChange={(e) => setSettlementAccount(e.target.value)} className="mt-1 h-10 w-full rounded-md border border-line bg-white px-3 text-sm"><option value="">اختر الحساب المالي</option>{cashAccounts.map((account) => <option key={account.code} value={account.code}>{account.name}</option>)}</select></label>
-            <div className="rounded-lg bg-blue-soft p-3 text-sm">الرصيد بعد السند: <b>{fmtMoney(Math.max(0, voucherRemaining - (Number.isFinite(parsedAmount) ? parsedAmount : 0)), cur)}</b></div>
-          </div>
-        )}
-
         {errors.length > 0 && <ul className="mt-4 list-disc rounded-lg border border-bad/30 bg-bad-soft p-3 pe-8 text-sm text-bad">{errors.map((error) => <li key={error}>{error}</li>)}</ul>}
         {savedNo && <div className="mt-3 rounded-lg bg-ok-soft p-3 text-sm font-bold text-ok">تم ترحيل العملية: {savedNo}</div>}
         <div className="mt-4 flex justify-end">
-          {mode === "returns"
-            ? <button onClick={saveReturn} disabled={!invoice} className="h-11 rounded-lg bg-navy-800 px-5 text-sm font-bold text-white disabled:opacity-50">ترحيل المرتجع</button>
-            : <button onClick={saveVoucher} disabled={!invoice} className="h-11 rounded-lg bg-navy-800 px-5 text-sm font-bold text-white disabled:opacity-50">ترحيل السند وربطه بالفاتورة</button>}
+          <button onClick={saveReturn} disabled={!invoice} className="h-11 rounded-lg bg-navy-800 px-5 text-sm font-bold text-white disabled:opacity-50">ترحيل المرتجع</button>
         </div>
       </section>
     </div>

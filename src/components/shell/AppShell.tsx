@@ -2,8 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
-import { BookOpen, Bot, LayoutDashboard, MoreHorizontal, Plus, Receipt, ShoppingBag, ShoppingCart, WalletCards, X } from "lucide-react";
+import { useEffect, type ReactNode } from "react";
+import {
+  ArrowLeftRight, BookOpen, Bot, ClipboardCheck, Coins, FileSpreadsheet, Landmark, LayoutDashboard,
+  MoreHorizontal, PackageCheck, PackagePlus, Plus, Receipt, RotateCcw, Ruler, Search, Send,
+  ShoppingCart, UserPlus, WalletCards, X,
+} from "lucide-react";
 import { AppProvider, useApp } from "../AppProvider";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
@@ -11,6 +15,9 @@ import { CommandPalette } from "./CommandPalette";
 import { AssistantDrawer } from "./AssistantDrawer";
 import { ModalHost } from "../modals/ModalHost";
 import { Toasts } from "../ui/ui";
+import { OfflineIndicator, ServiceWorkerRegistrar } from "./PwaControls";
+import { CloudAuthProvider } from "../cloud/CloudAuthProvider";
+import { applyThemeToDocument, loadThemeSettings } from "@/lib/app-prefs";
 
 function BottomNav() {
   const path = usePathname();
@@ -33,23 +40,37 @@ function QuickSheet() {
   const { quickSheet, setQuickSheet, openModal } = useApp();
   if (!quickSheet) return null;
   const items = [
-    { k: "journal", l: "قيد يومية", i: <BookOpen size={24} /> },
-    { k: "sale", l: "فاتورة بيع", i: <ShoppingCart size={24} /> },
-    { k: "purchase", l: "فاتورة شراء", i: <ShoppingBag size={24} /> },
-    { k: "receipt", l: "سند قبض", i: <Receipt size={24} /> },
-    { k: "payment", l: "سند صرف", i: <WalletCards size={24} /> },
+    { k: "invoice-pre", l: "فاتورة جديدة", i: <ShoppingCart size={20} /> },
+    { k: "return-pre", l: "مردود جديد", i: <RotateCcw size={20} /> },
+    { k: "quote-pre", l: "عرض سعر/طلبية", i: <FileSpreadsheet size={20} /> },
+    { k: "stock-voucher-pre", l: "سند مخزني", i: <PackageCheck size={20} /> },
+    { k: "simple-entry", l: "قيد بسيط", i: <ArrowLeftRight size={20} /> },
+    { k: "journal", l: "قيد مركب", i: <BookOpen size={20} /> },
+    { k: "remittance", l: "حوالة جديدة", i: <Send size={20} /> },
+    { k: "fx-exchange", l: "صرف عملات", i: <Coins size={20} /> },
+    { k: "cash-transfer", l: "تحويل صناديق", i: <Landmark size={20} /> },
+    { k: "receipt", l: "سند قبض", i: <Receipt size={20} /> },
+    { k: "payment", l: "سند صرف", i: <WalletCards size={20} /> },
+    { k: "statement-lookup", l: "كشف سريع", i: <Search size={20} /> },
+    { k: "quick-account", l: "حساب جديد", i: <UserPlus size={20} /> },
+    { k: "quick-item", l: "صنف سريع", i: <PackagePlus size={20} /> },
+    { k: "new-stocktake", l: "جلسة جرد", i: <ClipboardCheck size={20} /> },
+    { k: "new-cashbox", l: "صندوق جديد", i: <Landmark size={20} /> },
+    { k: "new-currency", l: "عملة جديدة", i: <Coins size={20} /> },
+    { k: "new-metering", l: "مقاس جديد", i: <Ruler size={20} /> },
   ] as const;
   return (
     <div className="no-print fixed inset-0 z-[55] flex items-end bg-navy-950/55 lg:hidden" onMouseDown={(e) => e.target === e.currentTarget && setQuickSheet(false)}>
-      <div className="anim-sheet w-full rounded-t-2xl bg-white p-4 pb-8">
+      <div className="anim-sheet scroll-thin max-h-[82dvh] w-full overflow-y-auto rounded-t-2xl bg-white p-4 pb-8">
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-base font-extrabold text-navy-900">عملية جديدة</h2>
+          <h2 className="text-base font-extrabold text-navy-900">الفورمات السريعة</h2>
           <button onClick={() => setQuickSheet(false)} aria-label="إغلاق" className="rounded p-1.5 text-muted hover:bg-slate-100"><X size={18} /></button>
         </div>
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-3 gap-2">
           {items.map((it) => (
-            <button key={it.k} onClick={() => openModal({ kind: it.k })} className="flex flex-col items-center gap-2 rounded-xl border border-line bg-paper py-4 text-xs font-bold text-navy-800 active:bg-blue-soft">
-              <span className="text-blue-mid">{it.i}</span>{it.l}
+            <button key={it.k} onClick={() => openModal({ kind: it.k })} className="flex flex-col items-center gap-1.5 rounded-xl border border-line bg-paper px-1 py-3 text-center text-[11px] font-bold text-navy-800 active:bg-blue-soft">
+              <span className="text-blue-mid">{it.i}</span>
+              <span className="leading-tight">{it.l}</span>
             </button>
           ))}
         </div>
@@ -60,6 +81,9 @@ function QuickSheet() {
 
 function Frame({ children }: { children: ReactNode }) {
   const { storageReady, storageError } = useApp();
+  useEffect(() => {
+    applyThemeToDocument(loadThemeSettings());
+  }, []);
   if (!storageReady || storageError) {
     return (
       <main dir="rtl" className="grid min-h-dvh place-items-center bg-paper p-6 text-center">
@@ -99,6 +123,8 @@ function Frame({ children }: { children: ReactNode }) {
       <AssistantDrawer />
       <ModalHost />
       <Toasts />
+      <OfflineIndicator />
+      <ServiceWorkerRegistrar />
     </>
   );
 }
@@ -106,7 +132,9 @@ function Frame({ children }: { children: ReactNode }) {
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <AppProvider>
-      <Frame>{children}</Frame>
+      <CloudAuthProvider>
+        <Frame>{children}</Frame>
+      </CloudAuthProvider>
     </AppProvider>
   );
 }

@@ -7,6 +7,10 @@ import { VoucherModal } from "./VoucherModal";
 import { InvoiceModal } from "./InvoiceModal";
 import { EntryDetailModal } from "./EntryDetailModal";
 import { KpiDetailModal } from "./KpiDetailModal";
+import { InvoicePreModal, QuotePreModal, ReturnPreModal, StockVoucherPreModal } from "./quick/PreActionModals";
+import { CashBankTransferModal, FxExchangeModal, RemittanceModal, SimpleEntryModal } from "./quick/FinancialQuickModals";
+import { NewCashBoxModal, NewCurrencyModal, NewMeteringModal, NewStocktakeModal, StatementLookupModal } from "./quick/QuickLookupSetupModals";
+import { QuickAccountModal, QuickItemModal } from "./quick/QuickCreateModals";
 
 const SHORTCUTS: [string, string][] = [
   ["Ctrl + K  أو  /", "البحث الشامل"],
@@ -26,11 +30,26 @@ export function ModalHost() {
   const m = modals[modals.length - 1];
   if (!m) return null;
   switch (m.kind) {
-    case "journal": return <JournalEntryModal />;
-    case "receipt": return <VoucherModal kind="receipt" />;
-    case "payment": return <VoucherModal kind="payment" />;
-    case "sale": return <InvoiceModal kind="sale" />;
-    case "purchase": return <InvoiceModal kind="purchase" />;
+    case "journal": return <JournalEntryModal editId={m.editId} duplicateFromId={m.duplicateFromId} templateId={m.templateId} />;
+    case "receipt": return <VoucherModal kind="receipt" preset={m.preset} />;
+    case "payment": return <VoucherModal kind="payment" preset={m.preset} />;
+    case "sale": return <InvoiceModal kind="sale" preset={m.preset} />;
+    case "purchase": return <InvoiceModal kind="purchase" preset={m.preset} />;
+    case "invoice-pre": return <InvoicePreModal initialOp={m.initialOp} initialPartyId={m.initialPartyId} />;
+    case "return-pre": return <ReturnPreModal initialOp={m.initialOp} />;
+    case "quote-pre": return <QuotePreModal kind={m.docKind} initialCustomerName={m.initialCustomerName} initialPartyId={m.initialPartyId} />;
+    case "stock-voucher-pre": return <StockVoucherPreModal initialKind={m.initialKind} />;
+    case "simple-entry": return <SimpleEntryModal />;
+    case "remittance": return <RemittanceModal />;
+    case "fx-exchange": return <FxExchangeModal />;
+    case "cash-transfer": return <CashBankTransferModal />;
+    case "statement-lookup": return <StatementLookupModal />;
+    case "new-stocktake": return <NewStocktakeModal />;
+    case "new-cashbox": return <NewCashBoxModal />;
+    case "new-currency": return <NewCurrencyModal />;
+    case "new-metering": return <NewMeteringModal />;
+    case "quick-account": return <QuickAccountModal defaultKind={m.defaultKind} />;
+    case "quick-item": return <QuickItemModal initialBarcode={m.initialBarcode} onCreated={m.onCreated} />;
     case "entry": return <EntryDetailModal id={m.id} />;
     case "kpi": return <KpiDetailModal kpi={m.key} period={m.period} />;
     case "shortcuts":

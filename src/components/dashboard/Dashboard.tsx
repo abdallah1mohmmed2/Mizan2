@@ -3,19 +3,21 @@
 import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
-  AlertTriangle, ArrowDownLeft, ArrowUpLeft, BookOpen, Boxes, HandCoins, Info, Landmark, Package,
-  Printer, Receipt, ShoppingBag, ShoppingCart, TrendingUp, Truck, Wallet, WalletCards, XCircle,
+  AlertTriangle, ArrowDownLeft, ArrowUpLeft, Boxes, FileSpreadsheet, Grid3X3, HandCoins, Info, Landmark, Package,
+  Printer, Ruler, ShoppingBag, ShoppingCart, TrendingUp, Truck, Users, Wallet, XCircle,
 } from "lucide-react";
 import { useApp } from "../AppProvider";
 import { Badge, Btn, Panel } from "../ui/ui";
 import { DataTable, type Col } from "../ui/DataTable";
 import { DailyChart, MonthlyChart } from "./Charts";
-import { ACCOUNTS, COMPANY, DEMO_TODAY, type JEntry } from "@/lib/demo-data";
+import type { JEntry } from "@/lib/demo-data";
 import {
   accountBalance, accountOriginalBalance, creditStatus, dailySales, entryTotalBase, monthlySeries, partyBalances,
   pctChange, periodStats, rangeFor, TYPE_LABEL, type PeriodKey,
 } from "@/lib/accounting";
-import { CURRENCIES, fmtDate, fmtDateLong, fmtNum } from "@/lib/format";
+import { CURRENCIES, fmtDate, fmtDateLong, fmtNum, localISODate } from "@/lib/format";
+import { loadQuickActionIds, QUICK_ACTION_CATALOG } from "@/lib/app-prefs";
+import { loadMeteringInvoices, loadQuotes } from "@/lib/extra-modules-store";
 
 const PERIODS: { k: PeriodKey; l: string }[] = [
   { k: "month", l: "هذا الشهر" }, { k: "lastMonth", l: "الشهر السابق" }, { k: "ytd", l: "منذ بداية السنة" },
@@ -47,21 +49,26 @@ function Kpi({ title, value, icon, sub, change, goodWhenUp = true, accent, onCli
 }
 
 export function Dashboard() {
-  const { entries, money, openModal, alerts, displayCur } = useApp();
+  const { entries, money, openModal, alerts, displayCur, company, accounts, activeCompanyId, parties, employees } = useApp();
   const [period, setPeriod] = useState<PeriodKey>("month");
-  const R = useMemo(() => rangeFor(period), [period]);
+  const [quickIds] = useState<string[]>(() => loadQuickActionIds());
+  const quotesCount = useMemo(() => loadQuotes(activeCompanyId).filter((q) => q.status === "open").length, [activeCompanyId]);
+  const meteringTotal = useMemo(() => loadMeteringInvoices(activeCompanyId).reduce((s, m) => s + m.totalAmount, 0), [activeCompanyId]);
+  const R = useMemo(() => rangeFor(period, company.fiscalYearStart), [period, company.fiscalYearStart]);
   const st = useMemo(() => periodStats(entries, R.cur), [entries, R]);
   const pst = useMemo(() => (R.prev ? periodStats(entries, R.prev) : null), [entries, R]);
   const monthly = useMemo(() => monthlySeries(entries), [entries]);
   const daily = useMemo(() => dailySales(entries), [entries]);
   const credit = useMemo(() => creditStatus(entries), [entries]);
 
-  const cashAccs = ACCOUNTS.filter((a) => a.leaf && (a.role === "cash" || a.role === "bank"));
+  const cashAccs = accounts.filter((a) => a.leaf && (a.role === "cash" || a.role === "bank"));
   const cashTotal = cashAccs.reduce((s, a) => s + accountBalance(entries, a.code), 0);
   const ar = accountBalance(entries, "1121");
   const ap = accountBalance(entries, "2101");
   const inv = accountBalance(entries, "1131");
+  const custCount = parties.filter((p) => p.kind === "customer" && p.active !== false).length;
   const apCount = [...partyBalances(entries, "supplier").values()].filter((v) => v > 0).length;
+  const empCount = employees.filter((e) => e.active).length;
   const over = credit.filter((c) => c.over > 0);
   const lowItems = alerts.find((a) => a.id === "low-stock");
   const k = (key: string) => () => openModal({ kind: "kpi", key, period });
@@ -83,8 +90,8 @@ export function Dashboard() {
   return (
     <div className="mx-auto max-w-[1500px]">
       <div className="print-only mb-3 border-b-2 border-navy-900 pb-2 text-center">
-        <div className="text-lg font-extrabold">{COMPANY.name} – لوحة التحكم المالية</div>
-        <div className="text-xs">{R.label} • طُبع بتاريخ {fmtDateLong(DEMO_TODAY)} • بيانات عرض</div>
+        <div className="text-lg font-extrabold">{company.name} – لوحة التحكم المالية</div>
+        <div className="text-xs">{R.label} • طُبع بتاريخ {fmtDateLong(localISODate())}</div>
       </div>
 
       {/* العنوان والأدوات */}
@@ -92,7 +99,7 @@ export function Dashboard() {
         <div>
           <nav aria-label="مسار التنقل" className="no-print mb-0.5 text-xs text-muted">الرئيسية / <span className="font-bold text-navy-800">لوحة التحكم</span></nav>
           <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">لوحة التحكم المالية</h1>
-          <p className="text-xs text-muted">{COMPANY.name} • {COMPANY.branch} • اليوم {fmtDateLong(DEMO_TODAY)} • العرض بـ{CURRENCIES[displayCur].name}</p>
+          <p className="text-xs text-muted">{company.name} • {company.branch} • اليوم {fmtDateLong(localISODate())} • العرض بـ{CURRENCIES[displayCur].name}</p>
         </div>
         <div className="no-print flex flex-wrap items-center gap-2">
           <div role="tablist" aria-label="الفترة" className="flex rounded-md border border-line bg-white p-0.5">
@@ -105,22 +112,60 @@ export function Dashboard() {
         </div>
       </div>
 
-      {/* إجراءات سريعة */}
-      <div className="no-print scroll-thin mb-4 flex gap-2 overflow-x-auto pb-1">
-        {([
-          ["journal", "قيد يومية", "Alt+N", <BookOpen key="a" size={15} />],
-          ["sale", "فاتورة بيع", "Alt+S", <ShoppingCart key="b" size={15} />],
-          ["purchase", "فاتورة شراء", "Alt+P", <ShoppingBag key="c" size={15} />],
-          ["receipt", "سند قبض", "Alt+R", <Receipt key="d" size={15} />],
-          ["payment", "سند صرف", "Alt+V", <WalletCards key="e" size={15} />],
-        ] as const).map(([kind, label, sc, ic]) => (
-          <button key={kind} onClick={() => openModal({ kind })}
-            className="flex shrink-0 items-center gap-2 rounded-md border border-line bg-white px-3.5 py-2 text-[13px] font-bold text-navy-800 shadow-sm hover:border-blue-mid hover:bg-blue-soft">
-            <span className="text-blue-mid">{ic}</span>{label}
-            <kbd dir="ltr" className="hidden rounded border border-line bg-slate-50 px-1.5 text-[10px] font-semibold text-muted lg:block">{sc}</kbd>
-          </button>
-        ))}
-      </div>
+      {/* شبكة الأزرار الـ 9 السريعة القابلة للتخصيص (3×3) */}
+      <section aria-label="العمليات السريعة" className="no-print mb-4">
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="flex items-center gap-1.5 text-xs font-extrabold text-navy-900"><Grid3X3 size={14} className="text-blue-mid" /> الأزرار السريعة (قابلة للتخصيص)</h2>
+          <Link href="/settings" className="text-[11px] font-bold text-blue-mid hover:underline">تخصيص الأزرار الـ 9 ←</Link>
+        </div>
+        <div className="grid grid-cols-3 gap-2 md:gap-2.5">
+          {quickIds.slice(0, 9).map((id, i) => {
+            const def = QUICK_ACTION_CATALOG.find((a) => a.id === id) ?? QUICK_ACTION_CATALOG[0];
+            const cls = `flex min-h-[54px] items-center justify-center rounded-lg px-2 py-2.5 text-center text-xs font-extrabold shadow-sm transition hover:opacity-95 active:scale-[0.98] md:text-[13px] ${def.color}`;
+            return def.href ? (
+              <Link key={`${id}-${i}`} href={def.href} className={cls}>{def.label}</Link>
+            ) : (
+              <button key={`${id}-${i}`} onClick={() => def.modal && openModal({ kind: def.modal })} className={cls}>{def.label}</button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* بطاقات الأقسام مع أرصدتها الحية */}
+      <section aria-label="الأقسام الرئيسية" className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <Link href="/parties" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-blue-soft text-blue-mid"><Users size={17} /></span>
+          <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">العملاء ({custCount})</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(ar)}</span></span>
+        </Link>
+        <Link href="/parties" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-warn-soft text-warn"><Truck size={17} /></span>
+          <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">الموردون ({apCount})</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(ap)}</span></span>
+        </Link>
+        <Link href="/cash-banks" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-ok-soft text-ok"><Landmark size={17} /></span>
+          <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">الصناديق والبنوك</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(cashTotal)}</span></span>
+        </Link>
+        <Link href="/payroll" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-navy-50 text-navy-700"><Users size={17} /></span>
+          <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">الموظفون</span><span className="num block truncate text-xs font-extrabold text-navy-900">{empCount} موظف</span></span>
+        </Link>
+        <Link href="/reports" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-bad-soft text-bad"><Wallet size={17} /></span>
+          <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">الصرفيات (الفترة)</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(st.opex)}</span></span>
+        </Link>
+        <Link href="/quotes" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-blue-soft text-blue-mid"><FileSpreadsheet size={17} /></span>
+          <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">عروض الأسعار المفتوحة</span><span className="num block truncate text-xs font-extrabold text-navy-900">{quotesCount} عرض/طلبية</span></span>
+        </Link>
+        <Link href="/metering" className="flex items-center gap-2.5 rounded-lg border border-line bg-white p-3 shadow-sm hover:border-blue-mid">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-ok-soft text-ok"><Ruler size={17} /></span>
+          <span className="min-w-0"><span className="block text-[11px] font-bold text-muted">التمتير والمقاسات</span><span className="num block truncate text-xs font-extrabold text-navy-900">{money(meteringTotal)}</span></span>
+        </Link>
+        <Link href="/metering" className="flex items-center gap-2.5 rounded-lg border border-line bg-navy-800 p-3 text-white shadow-sm hover:bg-navy-700">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-white/15"><Ruler size={17} /></span>
+          <span className="min-w-0"><span className="block text-xs font-extrabold">مقاس جديد</span><span className="block text-[10.5px] opacity-80">حساب الأمتار والترحيل</span></span>
+        </Link>
+      </section>
 
       {/* المؤشرات الرئيسية */}
       <section aria-label="المؤشرات الرئيسية" className="mb-4 grid grid-cols-2 gap-2.5 md:gap-3 lg:grid-cols-4">
@@ -139,7 +184,7 @@ export function Dashboard() {
         <Panel className="lg:col-span-2" title="مقارنة الإيرادات والمصروفات الشهرية" bodyClass="p-3 md:p-4"
           actions={<div className="flex items-center gap-3 text-[11px] font-semibold text-muted"><span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-navy-600" />الإيرادات</span><span className="flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-[#7ea6dc]" />المصروفات والتكاليف</span></div>}>
           <MonthlyChart data={monthly} fmt={money} onSelect={() => openModal({ kind: "kpi", key: "profit", period: "ytd" })} />
-          <p className="mt-1 text-[11px] text-muted">الرقم الأخضر أسفل كل شهر هو صافي الربح. شهر مايو حتى {DEMO_TODAY.slice(8)} منه فقط.</p>
+          <p className="mt-1 text-[11px] text-muted">الرقم الأخضر أسفل كل شهر هو صافي الربح. الشهر الحالي حتى {localISODate().slice(8, 10)} منه فقط.</p>
         </Panel>
         <Panel title="المبيعات اليومية – آخر 14 يوماً" bodyClass="p-3 md:p-4">
           <DailyChart data={daily} fmt={money} />
@@ -176,11 +221,11 @@ export function Dashboard() {
               <thead><tr className="bg-navy-50 text-xs font-bold text-navy-900"><th className="px-3 py-2 text-start">الحساب</th><th className="px-3 py-2 text-end">بالعملة الأصلية</th><th className="px-3 py-2 text-end">بعملة العرض</th></tr></thead>
               <tbody>
                 {cashAccs.map((a) => {
-                  const c = a.cur ?? "YER";
+                  const c = a.cur ?? company.baseCurrency;
                   return (
                     <tr key={a.code} className="border-t border-line">
                       <td className="px-3 py-2"><span className="font-bold">{a.name}</span></td>
-                      <td className="num px-3 py-2 text-end text-muted">{fmtNum(accountOriginalBalance(entries, a.code), CURRENCIES[c].dec)} {CURRENCIES[c].symbol}</td>
+                      <td className="num px-3 py-2 text-end text-muted">{fmtNum(accountOriginalBalance(entries, a.code, company.baseCurrency), CURRENCIES[c].dec)} {CURRENCIES[c].symbol}</td>
                       <td className="num px-3 py-2 text-end font-bold">{money(accountBalance(entries, a.code))}</td>
                     </tr>
                   );

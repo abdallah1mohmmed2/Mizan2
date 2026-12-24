@@ -18,6 +18,30 @@ export const COMPANY = {
   role: "محاسب رئيسي",
 };
 
+export interface CompanyProfile {
+  name: string;
+  activity: string;
+  phone: string;
+  address: string;
+  baseCurrency: CurCode;
+  fiscalYearStart: string;
+  closedThrough?: string;
+  defaultTaxRate?: number;
+  taxNumber?: string;
+  branch: string;
+  user: string;
+  role: string;
+}
+
+export interface Branch {
+  id: string;
+  code: string;
+  name: string;
+  city: string;
+  phone: string;
+  active: boolean;
+}
+
 export type AccType = "asset" | "liability" | "equity" | "revenue" | "expense";
 export type AccRole =
   | "cash" | "bank" | "ar" | "ap" | "inventory" | "cogs" | "sales" | "salesReturn" | "fxGain" | "fxLoss";
@@ -52,6 +76,7 @@ export const ACCOUNTS: Account[] = [
   { code: "21", name: "الخصوم المتداولة", type: "liability", parent: "2", leaf: false },
   { code: "2101", name: "الموردون (الذمم الدائنة)", type: "liability", parent: "21", leaf: true, role: "ap" },
   { code: "2102", name: "رواتب مستحقة", type: "liability", parent: "21", leaf: true },
+  { code: "2103", name: "ضريبة القيمة المضافة المستحقة", type: "liability", parent: "21", leaf: true },
   { code: "3", name: "حقوق الملكية", type: "equity", leaf: false },
   { code: "3101", name: "رأس المال", type: "equity", parent: "3", leaf: true },
   { code: "3201", name: "الأرباح المحتجزة", type: "equity", parent: "3", leaf: true },
@@ -61,7 +86,7 @@ export const ACCOUNTS: Account[] = [
   { code: "4102", name: "مردودات المبيعات", type: "revenue", parent: "41", leaf: true, role: "salesReturn", nature: "dr" },
   { code: "42", name: "إيرادات أخرى", type: "revenue", parent: "4", leaf: false },
   { code: "4201", name: "أرباح فروق العملة", type: "revenue", parent: "42", leaf: true, role: "fxGain" },
-  { code: "4202", name: "إيرادات تسوية المخزون", type: "revenue", parent: "42", leaf: true },
+  { code: "4202", name: "أرباح تسوية المخزون", type: "revenue", parent: "42", leaf: true },
   { code: "5", name: "التكاليف والمصروفات", type: "expense", leaf: false },
   { code: "51", name: "تكلفة المبيعات", type: "expense", parent: "5", leaf: false },
   { code: "5101", name: "تكلفة البضاعة المباعة", type: "expense", parent: "51", leaf: true, role: "cogs" },
@@ -75,7 +100,7 @@ export const ACCOUNTS: Account[] = [
   { code: "5207", name: "اتصالات وإنترنت", type: "expense", parent: "52", leaf: true },
   { code: "5208", name: "مصروفات عامة وإدارية", type: "expense", parent: "52", leaf: true },
   { code: "5209", name: "خسائر فروق العملة", type: "expense", parent: "52", leaf: true, role: "fxLoss" },
-  { code: "5210", name: "خسائر تسوية المخزون", type: "expense", parent: "52", leaf: true },
+  { code: "5210", name: "خسائر وتسويات المخزون", type: "expense", parent: "52", leaf: true },
 ];
 
 export interface Party {
@@ -117,23 +142,51 @@ export interface JLine {
   dr: number; // بعملة القيد
   cr: number; // بعملة القيد
   party?: string;
+  costCenter?: string;
   memo?: string;
 }
 
 export interface SourceDocumentLine {
-  itemCode: string; itemName: string; unit: string; quantity: number;
-  unitPrice: number; lineTotal: number; costTotal?: number;
+  itemCode: string;
+  itemName: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  costTotal?: number;
+  discount?: number;
+  isFree?: boolean;
+  displayUnit?: string;
+  unitFactor?: number;
+  displayQty?: number;
 }
+
 export interface SourceDocument {
-  kind: "purchase" | "purchaseReturn" | "sale" | "salesReturn" | "receipt" | "payment" | "stockIn" | "stockOut" | "transfer";
-  partyId: string; partyName: string; paidAmount: number; dueAmount: number;
-  warehouseId?: string; fromWarehouseId?: string; toWarehouseId?: string;
-  originalEntryId?: string; allocatedAmount?: number; settlementAccount?: string; lines: SourceDocumentLine[];
-}
-export interface Warehouse { id: string; name: string; location: string; active: boolean }
-export interface CompanyProfile {
-  name: string; activity: string; phone: string; address: string; baseCurrency: CurCode;
-  fiscalYearStart: string; branch: string; user: string; role: string;
+  kind: "sale" | "purchase" | "salesReturn" | "purchaseReturn" | "receipt" | "payment" | "stockIn" | "stockOut" | "transfer";
+  partyId: string;
+  partyName: string;
+  paidAmount: number;
+  dueAmount: number;
+  settlementAccount?: string;
+  warehouseId?: string;
+  originalEntryId?: string;
+  allocatedAmount?: number;
+  fromWarehouseId?: string;
+  toWarehouseId?: string;
+  dueDate?: string;
+  subtotal?: number;
+  discountTotal?: number;
+  taxRate?: number;
+  taxAmount?: number;
+  extraCharges?: number;
+  note?: string;
+  invoiceMode?: "items" | "free";
+  paymentMethod?: "cash" | "bank" | "cheque" | "transfer";
+  targetMode?: "party" | "account";
+  targetAccountCode?: string;
+  targetAccountName?: string;
+  allocations?: { entryId: string; entryNo: string; amount: number }[];
+  lines: SourceDocumentLine[];
 }
 
 export interface JEntry {
@@ -143,18 +196,38 @@ export interface JEntry {
   desc: string;
   type: EntryType;
   cur: CurCode;
-  rate: number; // سعر الصرف المحفوظ وقت العملية
+  rate: number; // سعر الصرف التاريخي الأصلي وقت العملية
+  /** السعر المكافئ بوحدة العملة الأساسية الحالية؛ لا يستبدل rate التاريخي. */
+  baseRate?: number;
+  /** العملة الأساسية التي كان rate التاريخي مقوماً بها. */
+  rateBaseCurrency?: CurCode;
+  /** العملة التي يمثلها baseRate الحالي. */
+  baseRateCurrency?: CurCode;
   lines: JLine[];
   status: "posted" | "draft";
   auto: boolean;
   user: string;
   reverses?: string;
   reversedBy?: string;
-  document?: SourceDocument;
+  reversalReason?: string;
+  reversedAt?: string;
+  reversedByUser?: string;
+  refNo?: string;
+  attachment?: string;
   openingKey?: string;
-  baseRate?: number;
-  rateBaseCurrency?: CurCode;
-  baseRateCurrency?: CurCode;
+  document?: SourceDocument;
+}
+
+export interface ItemAltUnit {
+  name: string;
+  factor: number;
+  price: number;
+  barcode?: string;
+  cost?: number;
+  wholesalePrice?: number;
+  minPrice?: number;
+  isDefaultSale?: boolean;
+  isDefaultPurchase?: boolean;
 }
 
 export interface Item {
@@ -169,6 +242,161 @@ export interface Item {
   sold: number; // الكمية المباعة منذ بداية السنة (عرض)
   prevSold: number;
   active?: boolean;
+  altUnits?: ItemAltUnit[];
+}
+
+export interface Warehouse {
+  id: string;
+  name: string;
+  location: string;
+  active: boolean;
+}
+
+export const DEFAULT_WAREHOUSES: Warehouse[] = [
+  { id: "WH-MAIN", name: "المستودع الرئيسي", location: "", active: true },
+];
+
+export interface CostCenter {
+  id: string;
+  code: string;
+  name: string;
+  parent?: string;
+  budget?: number;
+  active: boolean;
+}
+
+export interface DepreciationHistoryItem {
+  period: string; // YYYY-MM
+  date: string;   // YYYY-MM-DD
+  amount: number;
+  entryId: string;
+}
+
+export interface FixedAsset {
+  id: string;
+  code: string;
+  name: string;
+  category: string;
+  assetAccount: string; // e.g. 1201, 1202
+  purchaseDate: string; // YYYY-MM-DD
+  cost: number;
+  salvageValue: number;
+  usefulLifeMonths: number;
+  method: "straightLine";
+  accumulatedOpening: number;
+  depreciationHistory?: DepreciationHistoryItem[];
+  location?: string;
+  costCenter?: string;
+  status: "active" | "disposed";
+  disposedAt?: string;
+  disposalProceeds?: number;
+  disposalEntryId?: string;
+}
+
+export interface Employee {
+  id: string;
+  code: string;
+  name: string;
+  role: string;
+  department: string;
+  hireDate: string;
+  baseSalary: number;
+  allowances: number;
+  deductions: number;
+  phone: string;
+  costCenter?: string;
+  active: boolean;
+}
+
+export interface PayrollLine {
+  employeeId: string;
+  code: string;
+  name: string;
+  baseSalary: number;
+  allowances: number;
+  gross: number;
+  deductions: number;
+  net: number;
+  costCenter?: string;
+}
+
+export interface PayrollRun {
+  id: string;
+  period: string; // YYYY-MM
+  date: string;   // YYYY-MM-DD
+  status: "posted" | "paid";
+  lines: PayrollLine[];
+  totalGross: number;
+  totalDeductions: number;
+  totalNet: number;
+  accrualEntryId: string;
+  paymentEntryId?: string;
+  paidFromAccount?: string;
+  paidAt?: string;
+}
+
+export interface PosShift {
+  id: string;
+  openedAt: string;
+  openedBy: string;
+  warehouseId: string;
+  cashAccount: string;
+  openingCash: number;
+  cashSales: number;
+  creditSales: number;
+  taxCollected: number;
+  salesCount: number;
+  entryIds: string[];
+  status: "open" | "closed";
+  closedAt?: string;
+  countedCash?: number;
+  expectedCash?: number;
+  variance?: number;
+  adjustmentEntryId?: string;
+}
+
+export interface BomComponent {
+  itemCode: string;
+  quantity: number;
+}
+
+export interface BillOfMaterial {
+  id: string;
+  code: string;
+  name: string;
+  finishedItemCode: string;
+  outputQty: number;
+  overheadCost: number;
+  components: BomComponent[];
+  active: boolean;
+}
+
+export interface ProductionOrder {
+  id: string;
+  no: string;
+  date: string;
+  bomId: string;
+  bomName: string;
+  finishedItemCode: string;
+  outputQty: number;
+  warehouseId: string;
+  batches: number;
+  rawCost: number;
+  overheadCost: number;
+  totalCost: number;
+  issueEntryId: string;
+  receiptEntryId: string;
+}
+
+export type UserRole = "admin" | "accountant" | "sales" | "warehouse" | "viewer";
+
+export interface LocalUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  active: boolean;
+  createdAt: string;
 }
 
 export const ITEMS: Item[] = [

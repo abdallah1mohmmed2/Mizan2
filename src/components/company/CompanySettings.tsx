@@ -6,6 +6,7 @@ import { useApp } from "@/components/AppProvider";
 import type { CompanyProfile } from "@/lib/demo-data";
 import type { CurCode } from "@/lib/format";
 import { configureManagerPassword, managerPasswordConfigured } from "@/lib/manager-auth";
+import { VAT_PRESETS } from "@/lib/tax-utils";
 
 const currencyName: Record<CurCode, string> = { YER: "ريال يمني", SAR: "ريال سعودي", USD: "دولار أمريكي" };
 
@@ -71,6 +72,8 @@ export function CompanySettings() {
         <label className="text-sm font-semibold">بداية السنة المالية<input type="date" value={form.fiscalYearStart} onChange={e=>field("fiscalYearStart",e.target.value)} className="mt-1 h-10 w-full rounded-md border border-line px-3"/></label>
         <label className="text-sm font-semibold">اسم المستخدم<input value={form.user} onChange={e=>field("user",e.target.value)} className="mt-1 h-10 w-full rounded-md border border-line px-3"/></label>
         <label className="text-sm font-semibold">المسمى الوظيفي<input value={form.role} onChange={e=>field("role",e.target.value)} className="mt-1 h-10 w-full rounded-md border border-line px-3"/></label>
+        <label className="text-sm font-semibold">نسبة ضريبة القيمة المضافة الافتراضية (%)<input type="number" min={0} max={100} step="0.5" value={form.defaultTaxRate ?? 0} onChange={e=>setForm(s=>({...s,defaultTaxRate:Math.max(0,Math.min(100,Number(e.target.value)||0))}))} className="mt-1 h-10 w-full rounded-md border border-line px-3 num" dir="ltr"/><span className="mt-1 flex flex-wrap gap-1.5">{VAT_PRESETS.map(p=>(<button key={p.id} type="button" onClick={()=>setForm(s=>({...s,defaultTaxRate:p.rate}))} className={`rounded border px-2 py-0.5 text-[11px] font-bold ${(form.defaultTaxRate ?? 0) === p.rate ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-paper text-navy-800 hover:bg-navy-50"}`}>{p.label}</button>))}</span></label>
+        <label className="text-sm font-semibold">الرقم الضريبي للمنشأة (اختياري)<input value={form.taxNumber ?? ""} onChange={e=>setForm(s=>({...s,taxNumber:e.target.value}))} placeholder="مثال: 300000000000003" className="mt-1 h-10 w-full rounded-md border border-line px-3 num" dir="ltr"/><span className="mt-1 block text-xs font-normal text-muted">يُستخدم في توليد رمز QR المتوافق مع TLV / ZATCA وتقرير الإقرار الضريبي.</span></label>
       </div>
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4"><p className="text-xs text-muted">{storageError ? "يوجد خطأ في التخزين المحلي؛ راجع التنبيه أعلى التطبيق." : storageReady ? "التخزين المحلي جاهز." : "جارٍ تجهيز التخزين المحلي..."}</p><button onClick={save} disabled={!storageReady || !!storageError} className="inline-flex h-10 items-center gap-2 rounded-lg bg-navy-800 px-4 text-sm font-bold text-white disabled:opacity-50"><Save size={16}/> حفظ بيانات الشركة</button></div>
     </div>

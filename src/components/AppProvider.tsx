@@ -1,38 +1,52 @@
 "use client";
 
 import {
-  createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode,
+  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode,
 } from "react";
-import {
-  ACCOUNTS, COMPANY as DEMO_COMPANY, DEFAULT_RATES, FISCAL_START, ITEMS, PARTIES, SEED_ENTRIES,
-  type Account, type CompanyProfile, type Item, type JEntry, type Party, type Warehouse,
-} from "@/lib/demo-data";
-import { fmtMoney, type CurCode } from "@/lib/format";
-import {
-  readLocalSnapshot, writeLocalSnapshot, writeCurrencyMigrationAtomically,
-} from "@/lib/local-store";
-import {
-  buildAlerts, buildEntry, buildReversalEntry, validateEntry, type AppAlert, type EntryInput,
-} from "@/lib/accounting";
+import { ACCOUNTS, COMPANY, DEFAULT_RATES, DEFAULT_WAREHOUSES, type Account, type BillOfMaterial, type Branch, type CompanyProfile, type CostCenter, type Employee, type FixedAsset, type JEntry, type LocalUser, type Party, type Item, type PayrollRun, type PosShift, type ProductionOrder, type UserRole, type Warehouse } from "@/lib/demo-data";
+import { fmtMoney, localISODate, round2, type CurCode } from "@/lib/format";
+import { createIsolatedCompany, deleteIsolatedCompany, readCompaniesRegistry, readLocalSnapshot, restoreSnapshotAtomically, saveCompaniesRegistry, writeLocalSnapshot, writeCurrencyMigrationAtomically, type CompanyWorkspaceMeta, type LocalSnapshot } from "@/lib/local-store";
 import { buildCurrencyMigration, type CurrencyMigrationResult } from "@/lib/currency-migration";
 import { verifyManagerPassword } from "@/lib/manager-auth";
+import {
+  accountOriginalBalance, buildAlerts, buildEntry, buildReversalEntry, nextId, nextNo, TYPE_PREFIX, validateEntry, registerAccounts, registerParties, type AppAlert, type EntryInput,
+} from "@/lib/accounting";
+import {
+  buildDepreciationPlan, buildDisposalPlan, buildPayrollAccrualLines, buildPayrollPaymentLines, computePayrollLine, validatePayrollLines,
+} from "@/lib/operations-erp";
+import {
+  buildPosCheckoutPlan, buildProductionPlan, buildShiftCloseSummary, ROLE_LABEL, type PosCartItem, type PosSplitPayment,
+} from "@/lib/batch3-erp";
+
+import type { InvoicePreset } from "@/lib/quick-forms-store";
+import type { VoucherPreset } from "@/lib/voucher-utils";
 
 export type ModalState =
-  | { kind: "journal" }
-  | { kind: "receipt" }
-  | { kind: "payment" }
-  | { kind: "sale" }
-  | { kind: "purchase" }
+  | { kind: "journal"; editId?: string; duplicateFromId?: string; templateId?: string }
+  | { kind: "receipt"; preset?: VoucherPreset }
+  | { kind: "payment"; preset?: VoucherPreset }
+  | { kind: "sale"; preset?: InvoicePreset }
+  | { kind: "purchase"; preset?: InvoicePreset }
+  | { kind: "invoice-pre"; initialOp?: "sale" | "purchase"; initialPartyId?: string }
+  | { kind: "return-pre"; initialOp?: "salesReturn" | "purchaseReturn" }
+  | { kind: "quote-pre"; docKind?: "quote" | "order"; initialCustomerName?: string; initialPartyId?: string }
+  | { kind: "stock-voucher-pre"; initialKind?: "stockIn" | "stockOut" | "transfer" }
+  | { kind: "simple-entry" }
+  | { kind: "remittance" }
+  | { kind: "fx-exchange" }
+  | { kind: "cash-transfer" }
+  | { kind: "statement-lookup" }
+  | { kind: "new-stocktake" }
+  | { kind: "new-cashbox" }
+  | { kind: "new-currency" }
+  | { kind: "new-metering" }
+  | { kind: "quick-account"; defaultKind?: "customer" | "supplier" | "employee" | "expense" | "other" }
+  | { kind: "quick-item"; initialBarcode?: string; onCreated?: (code: string) => void }
   | { kind: "entry"; id: string }
   | { kind: "kpi"; key: string; period: string }
   | { kind: "shortcuts" };
 
 export interface Toast { id: number; kind: "success" | "error" | "warn" | "info"; title: string; text?: string }
-
-type MutationResult = { ok: true } | { ok: false; error: string };
-type MigrationPreview =
-  | { ok: true; preview: CurrencyMigrationResult; fingerprint: string }
-  | { ok: false; error: string };
 
 interface Ctx {
   entries: JEntry[];
@@ -40,17 +54,56 @@ interface Ctx {
   parties: Party[];
   items: Item[];
   warehouses: Warehouse[];
+  costCenters: CostCenter[];
+  fixedAssets: FixedAsset[];
+  employees: Employee[];
+  payrollRuns: PayrollRun[];
+  posShifts: PosShift[];
+  boms: BillOfMaterial[];
+  productionOrders: ProductionOrder[];
+  localUsers: LocalUser[];
+  branches: Branch[];
+  activeCompanyId: string;
+  companies: CompanyWorkspaceMeta[];
+  addBranch: (branch: { code: string; name: string; city: string; phone: string }) => { ok: boolean; error?: string };
+  setBranchActive: (id: string, active: boolean) => { ok: boolean; error?: string };
+  switchBranch: (id: string) => { ok: boolean; error?: string };
+  createCompanyWorkspace: (input: { name: string; activity: string; branch: string; baseCurrency: CurCode; fiscalYearStart: string }) => Promise<{ ok: boolean; error?: string }>;
+  switchCompanyWorkspace: (companyId: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteCompanyWorkspace: (companyId: string) => Promise<{ ok: boolean; error?: string }>;
+  addItem: (item: Omit<Item, "sold" | "prevSold">, openingEntry?: EntryInput) => { ok: boolean; error?: string };
+  updateItem: (code: string, item: Omit<Item, "sold" | "prevSold">) => { ok: boolean; error?: string };
+  addWarehouse: (warehouse: Omit<Warehouse, "id" | "active">) => { ok: boolean; error?: string };
+  addCostCenter: (cc: Omit<CostCenter, "id" | "active">) => { ok: boolean; error?: string };
+  updateCostCenter: (id: string, patch: Pick<CostCenter, "name" | "budget" | "parent">) => { ok: boolean; error?: string };
+  setCostCenterActive: (id: string, active: boolean) => { ok: boolean; error?: string };
+  addFixedAsset: (asset: Omit<FixedAsset, "id" | "status" | "depreciationHistory" | "disposedAt" | "disposalProceeds" | "disposalEntryId">) => { ok: boolean; error?: string };
+  postMonthlyDepreciation: (period: string, date: string) => { ok: boolean; error?: string; entryNo?: string; total?: number };
+  disposeFixedAsset: (id: string, date: string, proceeds: number, cashAccount?: string) => { ok: boolean; error?: string; entryNo?: string; gainLoss?: number };
+  addEmployee: (emp: Omit<Employee, "id" | "active">) => { ok: boolean; error?: string };
+  updateEmployee: (id: string, patch: Omit<Employee, "id" | "code" | "active">) => { ok: boolean; error?: string };
+  setEmployeeActive: (id: string, active: boolean) => { ok: boolean; error?: string };
+  postPayrollAccrual: (period: string, date: string) => { ok: boolean; error?: string; run?: PayrollRun; entryNo?: string };
+  payPayrollRun: (runId: string, date: string, cashAccount: string) => { ok: boolean; error?: string; entryNo?: string };
+  openPosShift: (warehouseId: string, cashAccount: string, openingCash: number) => { ok: boolean; error?: string; shift?: PosShift };
+  checkoutPos: (input: { cart: PosCartItem[]; discount: number; taxRate: number; paymentMode: "cash" | "credit" | "split"; settlementAccount?: string; partyId?: string; date: string; split?: PosSplitPayment }) => { ok: boolean; error?: string; entry?: JEntry; total?: number; taxAmount?: number; subtotal?: number; discount?: number };
+  closePosShift: (shiftId: string, countedCash: number, date: string) => { ok: boolean; error?: string; variance?: number; adjustmentEntryNo?: string };
+  addBom: (bom: Omit<BillOfMaterial, "id" | "active">) => { ok: boolean; error?: string };
+  setBomActive: (id: string, active: boolean) => { ok: boolean; error?: string };
+  executeProductionOrder: (bomId: string, batches: number, warehouseId: string, date: string) => { ok: boolean; error?: string; order?: ProductionOrder };
+  addLocalUser: (user: { username: string; displayName: string; role: UserRole }) => { ok: boolean; error?: string };
+  setLocalUserActive: (id: string, active: boolean) => { ok: boolean; error?: string };
+  switchActiveUser: (id: string) => { ok: boolean; error?: string };
+  importAccountsBatch: (rows: Account[]) => { ok: boolean; imported: number; error?: string };
+  importPartiesBatch: (rows: Omit<Party, "id">[]) => { ok: boolean; imported: number; error?: string };
+  importItemsBatch: (rows: Omit<Item, "sold" | "prevSold">[]) => { ok: boolean; imported: number; error?: string };
+  addParty: (party: Omit<Party, "id">) => { ok: boolean; error?: string };
+  updateParty: (id: string, patch: Pick<Party, "name" | "city" | "phone" | "limit" | "cur">) => { ok: boolean; error?: string };
+  setPartyActive: (id: string, active: boolean) => { ok: boolean; error?: string };
   company: CompanyProfile;
-  addAccount: (input: Omit<Account, "leaf"> & { leaf?: boolean }) => MutationResult;
-  updateAccount: (code: string, patch: Partial<Account>) => MutationResult;
-  addParty: (input: Omit<Party, "id">) => MutationResult;
-  updateParty: (id: string, patch: Partial<Party>) => MutationResult;
-  setPartyActive: (id: string, active: boolean) => MutationResult;
-  addItem: (input: Omit<Item, "sold" | "prevSold"> & Partial<Pick<Item, "sold" | "prevSold">>, openingEntry?: EntryInput) => MutationResult;
-  addWarehouse: (input: { name: string; location: string }) => MutationResult;
-  updateCompany: (company: CompanyProfile) => MutationResult;
-  previewCurrencyMigration: (target: CurCode) => MigrationPreview;
-  migrateBaseCurrency: (target: CurCode, password: string, fingerprint: string) => Promise<{ ok: boolean; error?: string }>;
+  updateCompany: (company: CompanyProfile) => { ok: boolean; error?: string };
+  addAccount: (account: Account) => { ok: boolean; error?: string };
+  updateAccount: (code: string, patch: Pick<Account, "name" | "type">) => { ok: boolean; error?: string };
   rates: Record<CurCode, number>;
   setRate: (c: CurCode, v: number) => void;
   displayCur: CurCode;
@@ -61,7 +114,10 @@ interface Ctx {
   readAlerts: Set<string>;
   markAlertsRead: () => void;
   submitEntry: (inp: EntryInput, mode: "post" | "draft") => { ok: boolean; errors: string[]; entry?: JEntry };
+  updateDraft: (id: string, inp: EntryInput, mode: "post" | "draft") => { ok: boolean; errors: string[]; entry?: JEntry };
+  deleteDraft: (id: string) => { ok: boolean; error?: string };
   postDraft: (id: string) => boolean;
+  postDraftsBatch: (ids: string[]) => { posted: number; failed: number };
   reverseEntry: (id: string, reason?: string) => boolean;
   toast: (kind: Toast["kind"], title: string, text?: string) => void;
   toasts: Toast[];
@@ -82,6 +138,11 @@ interface Ctx {
   setQuickSheet: (v: boolean) => void;
   storageReady: boolean;
   storageError: string | null;
+  previewCurrencyMigration: (target: CurCode) => { ok: true; preview: CurrencyMigrationResult; fingerprint: string } | { ok: false; error: string };
+  migrateBaseCurrency: (target: CurCode, password: string, expectedFingerprint: string) => Promise<{ ok: boolean; error?: string }>;
+  getCurrentSnapshot: () => Omit<LocalSnapshot, "updatedAt">;
+  restoreBackup: (snapshot: Omit<LocalSnapshot, "updatedAt">) => Promise<{ ok: boolean; error?: string }>;
+  updateClosedThrough: (date: string | undefined) => { ok: boolean; error?: string };
 }
 
 const AppCtx = createContext<Ctx | null>(null);
@@ -92,16 +153,27 @@ export const useApp = () => {
 };
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [entries, setEntries] = useState<JEntry[]>(SEED_ENTRIES);
+  const [entries, setEntries] = useState<JEntry[]>([]);
+  // Synchronous ledger snapshot: React state updates are deferred, but numbering must not be.
+  const entriesRef = useRef<JEntry[]>([]);
+  const commitEntries = useCallback((next: JEntry[]) => { entriesRef.current = next; setEntries(next); }, []);
   const [accounts, setAccounts] = useState<Account[]>(ACCOUNTS);
-  const [parties, setParties] = useState<Party[]>(PARTIES);
-  const [items, setItems] = useState<Item[]>(ITEMS);
-  const [warehouses, setWarehouses] = useState<Warehouse[]>([{ id: "WH-001", name: "المستودع الرئيسي", location: "", active: true }]);
-  const [company, setCompany] = useState<CompanyProfile>({
-    name: DEMO_COMPANY.name, activity: "تجارة عامة", phone: "", address: "",
-    baseCurrency: "YER", fiscalYearStart: FISCAL_START,
-    branch: DEMO_COMPANY.branch, user: DEMO_COMPANY.user, role: DEMO_COMPANY.role,
-  });
+  const [parties, setParties] = useState<Party[]>([]);
+  const [items, setItems] = useState<Item[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>(DEFAULT_WAREHOUSES);
+  const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
+  const [fixedAssets, setFixedAssets] = useState<FixedAsset[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [payrollRuns, setPayrollRuns] = useState<PayrollRun[]>([]);
+  const [posShifts, setPosShifts] = useState<PosShift[]>([]);
+  const [boms, setBoms] = useState<BillOfMaterial[]>([]);
+  const [productionOrders, setProductionOrders] = useState<ProductionOrder[]>([]);
+  const [localUsers, setLocalUsers] = useState<LocalUser[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [activeCompanyId, setActiveCompanyId] = useState<string>("primary");
+  const activeCompanyIdRef = useRef<string>("primary");
+  const [companies, setCompanies] = useState<CompanyWorkspaceMeta[]>([]);
+  const [company, setCompany] = useState<CompanyProfile>({ ...COMPANY, activity: "تجارة عامة", phone: "", address: "", baseCurrency: "YER", fiscalYearStart: "2026-01-01" });
   const [rates, setRates] = useState(DEFAULT_RATES);
   const [displayCur, setDisplayCur] = useState<CurCode>("YER");
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -114,32 +186,116 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [readAlerts, setRead] = useState<Set<string>>(new Set());
   const [storageReady, setStorageReady] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const reversalLocks = useRef<Set<string>>(new Set());
+  const migrationLock = useRef(false);
+  const skipNextAutoSave = useRef(false);
+  const snapshotRevisionRef = useRef<string | null>(null);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const saveFailedRef = useRef(false);
 
-  // Restore the last durable local snapshot before enabling writes.
+  const hydrateSnapshot = useCallback((snapshot: LocalSnapshot | null, fallbackCompany?: CompanyProfile) => {
+    snapshotRevisionRef.current = snapshot?.updatedAt ?? null;
+    if (snapshot !== null) {
+      const ids = new Set<string>();
+      const numbers = new Set<string>();
+      const entriesValid = Array.isArray(snapshot.entries) && snapshot.entries.every((entry) => {
+        if (!entry || typeof entry.id !== "string" || !entry.id ||
+          typeof entry.no !== "string" || !entry.no ||
+          typeof entry.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date) ||
+          !Number.isFinite(Date.parse(`${entry.date}T00:00:00Z`)) ||
+          new Date(`${entry.date}T00:00:00Z`).toISOString().slice(0, 10) !== entry.date ||
+          typeof entry.desc !== "string" || !entry.desc.trim() ||
+          !["YER", "SAR", "USD"].includes(entry.cur) ||
+          !Number.isFinite(entry.rate) || entry.rate <= 0 ||
+          !["posted", "draft"].includes(entry.status) ||
+          !Array.isArray(entry.lines) || entry.lines.length < 2 ||
+          entry.lines.some((line) => !line || typeof line.acc !== "string" ||
+            !Number.isFinite(line.dr) || !Number.isFinite(line.cr) ||
+            line.dr < 0 || line.cr < 0 || (line.dr > 0 && line.cr > 0))) return false;
+        if (ids.has(entry.id) || numbers.has(entry.no)) return false;
+        ids.add(entry.id);
+        numbers.add(entry.no);
+        return true;
+      });
+      const valid =
+        [1, 2, 3, 4, 5, 6, 7, 8, 9].includes(snapshot.schemaVersion) &&
+        entriesValid &&
+        snapshot.rates &&
+        Number.isFinite(snapshot.rates.YER) && snapshot.rates.YER > 0 &&
+        Number.isFinite(snapshot.rates.SAR) && snapshot.rates.SAR > 0 &&
+        Number.isFinite(snapshot.rates.USD) && snapshot.rates.USD > 0 &&
+        ["YER", "SAR", "USD"].includes(snapshot.displayCur);
+      if (!valid) throw new Error("نسخة البيانات المحلية غير صالحة أو من إصدار غير مدعوم. أوقفنا الكتابة لحماية بياناتك.");
+      const restoredAccounts = snapshot.accounts ? [...snapshot.accounts, ...ACCOUNTS.filter((account) => (account.code === "4202" || account.code === "5210" || account.code === "2103") && !snapshot.accounts?.some((saved) => saved.code === account.code))] : ACCOUNTS;
+      if (!Array.isArray(restoredAccounts) || restoredAccounts.some((a) => !a || typeof a.code !== "string" || !a.code.trim() || typeof a.name !== "string" || !a.name.trim() || !["asset", "liability", "equity", "revenue", "expense"].includes(a.type) || typeof a.leaf !== "boolean") || new Set(restoredAccounts.map((a) => a.code)).size !== restoredAccounts.length || restoredAccounts.some((a) => a.parent && !restoredAccounts.some((p) => p.code === a.parent && !p.leaf))) throw new Error("دليل الحسابات المحلي غير صالح. أوقفنا الكتابة لحماية البيانات.");
+      const restoredParties = snapshot.parties ?? [];
+      if (!Array.isArray(restoredParties) || restoredParties.some((p) => !p || typeof p.id !== "string" || !p.id.trim() || typeof p.name !== "string" || !p.name.trim() || !["customer", "supplier"].includes(p.kind) || typeof p.city !== "string" || typeof p.phone !== "string" || (p.active !== undefined && typeof p.active !== "boolean") || (p.limit !== undefined && (!Number.isFinite(p.limit) || p.limit < 0))) || new Set(restoredParties.map((p) => p.id)).size !== restoredParties.length) throw new Error("قائمة العملاء والموردين المحلية غير صالحة. أوقفنا الكتابة لحماية البيانات.");
+      registerParties(restoredParties);
+      setParties(restoredParties);
+      const restoredCompany = snapshot.company ?? fallbackCompany ?? { ...COMPANY, activity: "تجارة عامة", phone: "", address: "", baseCurrency: "YER" as const, fiscalYearStart: "2026-01-01" };
+      if (!restoredCompany || typeof restoredCompany.name !== "string" || !restoredCompany.name.trim() || typeof restoredCompany.activity !== "string" || !["YER", "SAR", "USD"].includes(restoredCompany.baseCurrency) || typeof restoredCompany.fiscalYearStart !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(restoredCompany.fiscalYearStart) || typeof restoredCompany.branch !== "string" || typeof restoredCompany.phone !== "string" || typeof restoredCompany.address !== "string" || typeof restoredCompany.user !== "string" || typeof restoredCompany.role !== "string") throw new Error("ملف الشركة المحلي غير صالح. أوقفنا الكتابة لحماية البيانات.");
+      setCompany(restoredCompany);
+      registerAccounts(restoredAccounts);
+      setAccounts(restoredAccounts);
+      const restoredItems = snapshot.items ?? [];
+      if (!Array.isArray(restoredItems) || restoredItems.some((item) => !item || typeof item.code !== "string" || !item.code.trim() || typeof item.name !== "string" || !item.name.trim() || typeof item.barcode !== "string" || typeof item.unit !== "string" || !item.unit.trim() || ![item.cost, item.price, item.stock, item.reorder].every((v) => Number.isFinite(v) && v >= 0)) || new Set(restoredItems.map((item) => item.code)).size !== restoredItems.length || new Set(restoredItems.map((item) => item.barcode).filter(Boolean)).size !== restoredItems.filter((item) => item.barcode).length) throw new Error("قائمة الأصناف المحلية غير صالحة. أوقفنا الكتابة لحماية البيانات.");
+      const restoredWarehouses = snapshot.warehouses ?? DEFAULT_WAREHOUSES;
+      if (!Array.isArray(restoredWarehouses) || restoredWarehouses.length === 0 || restoredWarehouses.some((warehouse) => !warehouse || typeof warehouse.id !== "string" || !warehouse.id.trim() || typeof warehouse.name !== "string" || !warehouse.name.trim() || typeof warehouse.location !== "string" || typeof warehouse.active !== "boolean") || new Set(restoredWarehouses.map((warehouse) => warehouse.id)).size !== restoredWarehouses.length) throw new Error("قائمة المستودعات المحلية غير صالحة. أوقفنا الكتابة لحماية البيانات.");
+      setItems(restoredItems);
+      setWarehouses(restoredWarehouses);
+      setCostCenters(Array.isArray(snapshot.costCenters) ? snapshot.costCenters : []);
+      setFixedAssets(Array.isArray(snapshot.fixedAssets) ? snapshot.fixedAssets : []);
+      setEmployees(Array.isArray(snapshot.employees) ? snapshot.employees : []);
+      setPayrollRuns(Array.isArray(snapshot.payrollRuns) ? snapshot.payrollRuns : []);
+      setPosShifts(Array.isArray(snapshot.posShifts) ? snapshot.posShifts : []);
+      setBoms(Array.isArray(snapshot.boms) ? snapshot.boms : []);
+      setProductionOrders(Array.isArray(snapshot.productionOrders) ? snapshot.productionOrders : []);
+      setLocalUsers(Array.isArray(snapshot.localUsers) ? snapshot.localUsers : []);
+      setBranches(Array.isArray(snapshot.branches) ? snapshot.branches : [{ id: "BR-01", code: "MAIN", name: restoredCompany.branch || "الفرع الرئيسي", city: "", phone: restoredCompany.phone || "", active: true }]);
+      commitEntries(snapshot.entries.map((entry) => entry.document && (entry.document.kind === "sale" || entry.document.kind === "purchase") && !entry.document.warehouseId ? { ...entry, document: { ...entry.document, warehouseId: restoredWarehouses[0].id } } : entry));
+      setRates(snapshot.rates);
+      setDisplayCur(snapshot.displayCur);
+      return restoredCompany;
+    }
+    const freshCompany = fallbackCompany ?? { ...COMPANY, activity: "تجارة عامة", phone: "", address: "", baseCurrency: "YER" as const, fiscalYearStart: "2026-01-01" };
+    registerAccounts(ACCOUNTS);
+    setAccounts(ACCOUNTS);
+    registerParties([]);
+    setParties([]);
+    setItems([]);
+    setWarehouses(DEFAULT_WAREHOUSES);
+    setCostCenters([]);
+    setFixedAssets([]);
+    setEmployees([]);
+    setPayrollRuns([]);
+    setPosShifts([]);
+    setBoms([]);
+    setProductionOrders([]);
+    setLocalUsers([]);
+    setBranches([{ id: "BR-01", code: "MAIN", name: freshCompany.branch || "الفرع الرئيسي", city: "", phone: "", active: true }]);
+    setCompany(freshCompany);
+    setRates(DEFAULT_RATES);
+    setDisplayCur(freshCompany.baseCurrency);
+    commitEntries([]);
+    return freshCompany;
+  }, [commitEntries]);
+
+  // Restore the active company workspace from durable IndexedDB before enabling writes.
   useEffect(() => {
     let active = true;
-    void readLocalSnapshot()
-      .then((snapshot) => {
+    void readCompaniesRegistry({ id: "primary", name: COMPANY.name, baseCurrency: "YER", createdAt: new Date().toISOString() })
+      .then(async (registry) => {
         if (!active) return;
-        if (snapshot !== null) {
-          const valid =
-            [1, 6].includes(snapshot.schemaVersion) &&
-            Array.isArray(snapshot.entries) &&
-            snapshot.rates &&
-            Number.isFinite(snapshot.rates.YER) && snapshot.rates.YER > 0 &&
-            Number.isFinite(snapshot.rates.SAR) && snapshot.rates.SAR > 0 &&
-            Number.isFinite(snapshot.rates.USD) && snapshot.rates.USD > 0 &&
-            ["YER", "SAR", "USD"].includes(snapshot.displayCur);
-          if (!valid) throw new Error("نسخة البيانات المحلية غير صالحة أو من إصدار غير مدعوم. أوقفنا الكتابة لحماية بياناتك.");
-          setEntries(snapshot.entries);
-          setAccounts(Array.isArray(snapshot.accounts) ? snapshot.accounts : ACCOUNTS);
-          setParties(Array.isArray(snapshot.parties) ? snapshot.parties : PARTIES);
-          setItems(Array.isArray(snapshot.items) ? snapshot.items : ITEMS);
-          setWarehouses(Array.isArray(snapshot.warehouses) ? snapshot.warehouses : [{ id: "WH-001", name: "المستودع الرئيسي", location: "", active: true }]);
-          if (snapshot.company) setCompany(snapshot.company);
-          setRates(snapshot.rates);
-          setDisplayCur(snapshot.displayCur);
-        }
+        const targetId = registry.activeCompanyId || "primary";
+        const snapshot = await readLocalSnapshot(targetId);
+        if (!active) return;
+        activeCompanyIdRef.current = targetId;
+        setActiveCompanyId(targetId);
+        const loadedCompany = hydrateSnapshot(snapshot);
+        const normalizedCompanies = registry.companies.map((c) =>
+          c.id === targetId ? { ...c, name: loadedCompany.name, baseCurrency: loadedCompany.baseCurrency } : c
+        );
+        setCompanies(normalizedCompanies);
         setStorageError(null);
         setStorageReady(true);
       })
@@ -149,16 +305,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setStorageReady(true);
       });
     return () => { active = false; };
-  }, []);
+  }, [hydrateSnapshot]);
 
-  // Persist changes locally. Cloud services are deliberately not involved.
+  // Persist changes locally for the active isolated company workspace.
   useEffect(() => {
-    if (!storageReady || storageError) return;
-    void writeLocalSnapshot({ schemaVersion: 6, entries, rates, displayCur, accounts, parties, items, warehouses, company })
-      .catch((error: unknown) => {
-        setStorageError(error instanceof Error ? error.message : "تعذر حفظ البيانات محلياً.");
-      });
-  }, [entries, rates, displayCur, accounts, parties, items, warehouses, company, storageReady, storageError]);
+    if (!storageReady || storageError || migrationLock.current) return;
+    if (skipNextAutoSave.current) { skipNextAutoSave.current = false; return; }
+    const cid = activeCompanyIdRef.current;
+    const snapshot = { schemaVersion: 9 as const, entries, rates, displayCur, accounts, parties, items, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders, localUsers, branches, company };
+    saveQueueRef.current = saveQueueRef.current.then(async () => {
+      const updatedAt = await writeLocalSnapshot(snapshot, snapshotRevisionRef.current, cid);
+      snapshotRevisionRef.current = updatedAt;
+      saveFailedRef.current = false;
+    }).catch((error: unknown) => {
+      saveFailedRef.current = true;
+      setStorageError(error instanceof Error ? error.message : "تعذر حفظ البيانات محلياً أو تعارضت نسخة جهاز آخر.");
+    });
+  }, [entries, rates, displayCur, accounts, parties, items, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders, localUsers, branches, company, storageReady, storageError]);
 
   const alerts = useMemo(() => buildAlerts(entries, items, warehouses), [entries, items, warehouses]);
 
@@ -169,163 +332,1091 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
   const dismissToast = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
 
-  const setRate = useCallback((c: CurCode, v: number) => setRates((r) => ({ ...r, [c]: v })), []);
+  const setRate = useCallback((c: CurCode, v: number) => { if (migrationLock.current || !Number.isFinite(v) || v <= 0) return; setRates((r) => ({ ...r, [c]: c === company.baseCurrency ? 1 : v })); }, [company.baseCurrency]);
 
   const money = useCallback(
     (base: number, dec?: number) => fmtMoney(base / rates[displayCur], displayCur, dec),
     [rates, displayCur],
   );
 
-  const submitEntry: Ctx["submitEntry"] = useCallback((inp, mode) => {
-    const result = buildEntry(entries, inp, mode, company.user);
-    if (!result.ok) return { ok: false, errors: result.errors };
-    setEntries((es) => [...es, result.entry]);
-    return { ok: true, errors: [], entry: result.entry };
-  }, [entries, company.user]);
+  const updateCompany: Ctx["updateCompany"] = useCallback((next) => {
+    if (migrationLock.current) return { ok: false, error: "هناك عملية ترحيل عملة جارية؛ انتظر حتى تنتهي." };
+    if (!next.name.trim()) return { ok: false, error: "اسم الشركة مطلوب." };
+    if (!next.activity.trim()) return { ok: false, error: "النشاط التجاري مطلوب." };
+    if (!["YER", "SAR", "USD"].includes(next.baseCurrency)) return { ok: false, error: "العملة الأساسية غير مدعومة." };
+    if (next.baseCurrency !== company.baseCurrency) return { ok: false, error: "تغيير العملة الأساسية غير متاح حالياً؛ محرك الأستاذ والتقارير ما زال يعتمد الريال اليمني. لن نغيّر تصنيف الأرصدة أو القيود القديمة قبل تنفيذ ترحيل محاسبي كامل للعملة." };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(next.fiscalYearStart) || !Number.isFinite(Date.parse(next.fiscalYearStart + "T00:00:00Z")) || new Date(next.fiscalYearStart + "T00:00:00Z").toISOString().slice(0,10) !== next.fiscalYearStart) return { ok: false, error: "تاريخ بداية السنة المالية غير صالح." };
+    const taxRate = next.defaultTaxRate === undefined ? undefined : Number(next.defaultTaxRate);
+    if (taxRate !== undefined && (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100)) return { ok: false, error: "نسبة الضريبة يجب أن تكون بين 0% و100%." };
+    const cleaned = { ...next, name: next.name.trim(), activity: next.activity.trim(), branch: next.branch.trim(), phone: next.phone.trim(), address: next.address.trim(), user: next.user.trim(), role: next.role.trim(), defaultTaxRate: taxRate, ...(next.taxNumber !== undefined ? { taxNumber: next.taxNumber.trim() || undefined } : {}) };
+    setCompany(cleaned);
+    setCompanies((cur) => {
+      const updated = cur.map((c) => c.id === activeCompanyIdRef.current ? { ...c, name: cleaned.name, baseCurrency: cleaned.baseCurrency } : c);
+      void saveCompaniesRegistry({ activeCompanyId: activeCompanyIdRef.current, companies: updated }).catch(() => {});
+      return updated;
+    });
+    return { ok: true };
+  }, [company.baseCurrency]);
 
-  const postDraft = useCallback((id: string) => {
-    const e = entries.find((x) => x.id === id);
-    if (!e) return false;
-    const errs = validateEntry({ date: e.date, desc: e.desc, type: e.type, cur: e.cur, rate: e.rate, lines: e.lines, auto: e.auto }, "post");
-    if (errs.length) { toast("error", "تعذّر ترحيل القيد", errs[0]); return false; }
-    setEntries((es) => es.map((x) => (x.id === id ? { ...x, status: "posted" } : x)));
-    toast("success", "تم ترحيل القيد", `القيد ${e.no} أصبح مرحّلاً ولا يمكن تعديله.`);
-    return true;
-  }, [entries, toast]);
+  const updateClosedThrough: Ctx["updateClosedThrough"] = useCallback((date) => {
+    if (migrationLock.current) return { ok: false, error: "هناك عملية ترحيل عملة جارية؛ انتظر حتى تنتهي." };
+    if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date + "T00:00:00Z")) || new Date(date + "T00:00:00Z").toISOString().slice(0, 10) !== date)) {
+      return { ok: false, error: "تاريخ إقفال الفترة غير صالح." };
+    }
+    setCompany((current) => ({ ...current, closedThrough: date || undefined }));
+    return { ok: true };
+  }, []);
 
-  const reverseEntry = useCallback((id: string, reason?: string) => {
-    const e = entries.find((x) => x.id === id);
-    if (!e || e.status !== "posted" || e.reversedBy) return false;
-    const today = new Date().toISOString().slice(0, 10);
-    const built = buildReversalEntry(e, entries, today, company.user, reason ?? "عكس القيد");
-    if (!built.ok) { toast("error", "تعذر عكس القيد", built.error); return false; }
-    const rev = built.entry;
-    setEntries((es) => [...es.map((x) => (x.id === id ? { ...x, reversedBy: rev.id } : x)), rev]);
-    toast("success", "تم إنشاء القيد العكسي", `${rev.no} يعكس ${e.no}. القيد الأصلي محفوظ دون تعديل.`);
-    return true;
-  }, [entries, toast, company.user]);
-
-  const addAccount: Ctx["addAccount"] = useCallback((input) => {
-    const code = input.code.trim(), name = input.name.trim();
-    if (!code || !name) return { ok: false, error: "رمز الحساب واسمه مطلوبان." };
-    if (accounts.some((account) => account.code === code)) return { ok: false, error: "رمز الحساب مستخدم مسبقاً." };
-    const parent = accounts.find((account) => account.code === input.parent);
+  const addAccount: Ctx["addAccount"] = useCallback((account) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!/^\d{1,12}$/.test(account.code)) return { ok: false, error: "رمز الحساب يجب أن يتكون من أرقام فقط (حتى 12 رقماً)." };
+    if (!account.name.trim()) return { ok: false, error: "اسم الحساب مطلوب." };
+    if (accounts.some((a) => a.code === account.code)) return { ok: false, error: "رمز الحساب مستخدم بالفعل." };
+    const parent = accounts.find((a) => a.code === account.parent);
     if (!parent || parent.leaf) return { ok: false, error: "اختر حساباً رئيسياً صالحاً." };
-    if (parent.type !== input.type) return { ok: false, error: "تصنيف الحساب الفرعي يجب أن يطابق الحساب الرئيسي." };
-    setAccounts((current) => [...current, { ...input, code, name, leaf: input.leaf ?? true }]);
+    if (parent.type !== account.type) return { ok: false, error: "يجب أن تتطابق طبيعة الحساب الفرعي مع حسابه الرئيسي." };
+    const next = [...accounts.map((a) => a.code === parent.code ? { ...a, leaf: false } : a), { ...account, name: account.name.trim(), leaf: true }];
+    setAccounts(next); registerAccounts(next);
     return { ok: true };
   }, [accounts]);
 
-  const updateAccount: Ctx["updateAccount"] = useCallback((code, patch) => {
-    if (!accounts.some((account) => account.code === code)) return { ok: false, error: "الحساب غير موجود." };
-    if (entries.some((entry) => entry.lines.some((line) => line.acc === code)) && patch.type) {
-      const current = accounts.find((account) => account.code === code);
-      if (current && patch.type !== current.type) return { ok: false, error: "لا يمكن تغيير تصنيف حساب له حركات مسجلة." };
-    }
-    setAccounts((current) => current.map((account) => account.code === code ? { ...account, ...patch, code } : account));
-    return { ok: true };
-  }, [accounts, entries]);
+  const addItem: Ctx["addItem"] = useCallback((item, openingEntry) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const code = item.code.trim().toUpperCase();
+    const barcode = item.barcode.trim();
+    if (!code || !item.name.trim() || !item.unit.trim()) return { ok: false, error: "رمز الصنف والاسم ووحدة القياس مطلوبة." };
+    if (items.some((current) => current.code === code)) return { ok: false, error: "رمز الصنف مستخدم مسبقاً." };
+    if (barcode && items.some((current) => current.barcode === barcode)) return { ok: false, error: "الباركود مستخدم لصنف آخر." };
+    if (![item.cost, item.price, item.stock, item.reorder].every((value) => Number.isFinite(value) && value >= 0)) return { ok: false, error: "التكلفة والسعر والرصيد وحد إعادة الطلب يجب أن تكون أرقاماً غير سالبة." };
 
-  const addParty: Ctx["addParty"] = useCallback((input) => {
-    const name = input.name.trim();
-    if (!name) return { ok: false, error: "اسم الطرف مطلوب." };
-    if (parties.some((party) => party.name.trim().toLowerCase() === name.toLowerCase() && party.kind === input.kind)) return { ok: false, error: "يوجد طرف من النوع نفسه بهذا الاسم." };
-    const prefix = input.kind === "customer" ? "C" : "S";
-    const max = parties.filter((party) => party.id.startsWith(prefix)).reduce((n, party) => Math.max(n, Number(party.id.slice(1)) || 0), 0);
-    setParties((current) => [...current, { ...input, id: `${prefix}${String(max + 1).padStart(2, "0")}`, name, active: true }]);
+    let openingJournal: JEntry | undefined;
+    if (openingEntry) {
+      const documentLine = openingEntry.document?.lines[0];
+      const expectedValue = documentLine ? Math.round(documentLine.quantity * item.cost * 100) / 100 : 0;
+      const debit = openingEntry.lines.find((line) => line.acc === "1131");
+      const credit = openingEntry.lines.find((line) => line.acc === "3101");
+      if (openingEntry.type !== "opening" || openingEntry.document?.kind !== "stockIn" ||
+          openingEntry.document.lines.length !== 1 || documentLine?.itemCode !== code ||
+          !openingEntry.document.warehouseId || !Number.isFinite(documentLine?.quantity) || (documentLine?.quantity ?? 0) <= 0 ||
+          !debit || !credit || openingEntry.lines.length !== 2 ||
+          Math.abs(debit.dr - expectedValue) >= 0.005 || debit.cr !== 0 ||
+          Math.abs(credit.cr - expectedValue) >= 0.005 || credit.dr !== 0) {
+        return { ok: false, error: "بيانات الرصيد الافتتاحي لا تطابق الصنف أو قيمة المخزون المتوقعة." };
+      }
+      const errors = validateEntry(openingEntry, "post");
+      const openingKey = openingEntry.openingKey ?? `opening:${openingEntry.date}:${openingEntry.cur}`;
+      if (entriesRef.current.some((entry) => entry.type === "opening" && entry.openingKey === openingKey)) errors.push("يوجد قيد افتتاحي مسجل بالفعل لهذا الصنف.");
+      if (errors.length) return { ok: false, error: errors[0] };
+      openingJournal = {
+        id: nextId(entriesRef.current), no: nextNo(entriesRef.current, TYPE_PREFIX.opening), date: openingEntry.date,
+        desc: openingEntry.desc.trim(), type: "opening", cur: openingEntry.cur, rate: openingEntry.rate,
+        lines: openingEntry.lines.filter((line) => line.acc), status: "posted", auto: openingEntry.auto,
+        user: company.user || COMPANY.user, openingKey, document: openingEntry.document,
+      };
+    }
+
+    setItems((current) => [...current, { ...item, code, barcode, name: item.name.trim(), unit: item.unit.trim(), sold: 0, prevSold: 0, active: true }]);
+    if (openingJournal) commitEntries([...entriesRef.current, openingJournal]);
+    return { ok: true };
+  }, [items, company.user, commitEntries]);
+
+  const updateItem: Ctx["updateItem"] = useCallback((code, item) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!items.some((current) => current.code === code)) return { ok: false, error: "الصنف غير موجود." };
+    if (!item.name.trim() || !item.unit.trim()) return { ok: false, error: "اسم الصنف ووحدة القياس مطلوبان." };
+    if (item.code.trim().toUpperCase() !== code) return { ok: false, error: "لا يمكن تغيير رمز الصنف بعد استخدامه في الحركات." };
+    if (item.barcode && items.some((current) => current.code !== code && current.barcode === item.barcode.trim())) return { ok: false, error: "الباركود مستخدم لصنف آخر." };
+    if (![item.cost, item.price, item.stock, item.reorder].every((value) => Number.isFinite(value) && value >= 0)) return { ok: false, error: "قيم الصنف غير صالحة." };
+    setItems((current) => current.map((existing) => existing.code === code ? { ...existing, ...item, code, barcode: item.barcode.trim(), name: item.name.trim(), unit: item.unit.trim() } : existing));
+    return { ok: true };
+  }, [items]);
+
+  const addWarehouse: Ctx["addWarehouse"] = useCallback((warehouse) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const name = warehouse.name.trim();
+    if (!name) return { ok: false, error: "اسم المستودع مطلوب." };
+    if (warehouses.some((current) => current.name.toLocaleLowerCase() === name.toLocaleLowerCase())) return { ok: false, error: "يوجد مستودع بهذا الاسم." };
+    setWarehouses((current) => [...current, { ...warehouse, id: "WH-" + Date.now().toString(36).toUpperCase(), name, location: warehouse.location.trim(), active: true }]);
+    return { ok: true };
+  }, [warehouses]);
+
+  const addCostCenter: Ctx["addCostCenter"] = useCallback((cc) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const code = cc.code.trim().toUpperCase();
+    const name = cc.name.trim();
+    if (!code || !name) return { ok: false, error: "رمز مركز التكلفة والاسم مطلوبان." };
+    if (costCenters.some((c) => c.code.toUpperCase() === code)) return { ok: false, error: "رمز مركز التكلفة مستخدم بالفعل." };
+    if (cc.budget !== undefined && (!Number.isFinite(cc.budget) || cc.budget < 0)) return { ok: false, error: "الموازنة التقديرية يجب أن تكون صفراً أو أكبر." };
+    const id = "CC-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).slice(2, 5).toUpperCase();
+    setCostCenters((current) => [...current, { ...cc, id, code, name, active: true }]);
+    return { ok: true };
+  }, [costCenters]);
+
+  const updateCostCenter: Ctx["updateCostCenter"] = useCallback((id, patch) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!costCenters.some((c) => c.id === id)) return { ok: false, error: "مركز التكلفة غير موجود." };
+    if (!patch.name.trim()) return { ok: false, error: "اسم مركز التكلفة مطلوب." };
+    if (patch.budget !== undefined && (!Number.isFinite(patch.budget) || patch.budget < 0)) return { ok: false, error: "الموازنة التقديرية غير صالحة." };
+    setCostCenters((current) => current.map((c) => c.id === id ? { ...c, name: patch.name.trim(), budget: patch.budget, parent: patch.parent || undefined } : c));
+    return { ok: true };
+  }, [costCenters]);
+
+  const setCostCenterActive: Ctx["setCostCenterActive"] = useCallback((id, active) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!costCenters.some((c) => c.id === id)) return { ok: false, error: "مركز التكلفة غير موجود." };
+    setCostCenters((current) => current.map((c) => c.id === id ? { ...c, active } : c));
+    return { ok: true };
+  }, [costCenters]);
+
+  const addFixedAsset: Ctx["addFixedAsset"] = useCallback((asset) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const code = asset.code.trim().toUpperCase();
+    const name = asset.name.trim();
+    if (!code || !name) return { ok: false, error: "رمز الأصل واسمه مطلوبان." };
+    if (fixedAssets.some((a) => a.code.toUpperCase() === code)) return { ok: false, error: "رمز الأصل الثابت مستخدم بالفعل." };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(asset.purchaseDate)) return { ok: false, error: "تاريخ الشراء غير صالح." };
+    if (!accounts.some((a) => a.code === asset.assetAccount && a.leaf && a.type === "asset")) return { ok: false, error: "اختر حساب أصل ثابت فرعي صالحاً." };
+    if (![asset.cost, asset.salvageValue, asset.accumulatedOpening].every((v) => Number.isFinite(v) && v >= 0) || asset.cost <= 0) {
+      return { ok: false, error: "التكلفة يجب أن تكون أكبر من صفر والخردة ومجمع الإهلاك غير سالبين." };
+    }
+    if (asset.salvageValue > asset.cost) return { ok: false, error: "قيمة الخردة لا يمكن أن تتجاوز تكلفة الأصل." };
+    if (asset.accumulatedOpening > asset.cost - asset.salvageValue) return { ok: false, error: "مجمع الإهلاك الافتتاحي يتجاوز القيمة القابلة للإهلاك." };
+    if (!Number.isFinite(asset.usefulLifeMonths) || asset.usefulLifeMonths < 1) return { ok: false, error: "العمر الإنتاجي بالشهور يجب أن يكون شهراً واحداً على الأقل." };
+    const id = "FA-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).slice(2, 5).toUpperCase();
+    setFixedAssets((current) => [...current, { ...asset, id, code, name, category: asset.category.trim() || "عام", location: asset.location?.trim() || "", status: "active", depreciationHistory: [] }]);
+    return { ok: true };
+  }, [fixedAssets, accounts]);
+
+  const addEmployee: Ctx["addEmployee"] = useCallback((emp) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const code = emp.code.trim().toUpperCase();
+    const name = emp.name.trim();
+    if (!code || !name) return { ok: false, error: "الرقم الوظيفي واسم الموظف مطلوبان." };
+    if (employees.some((e) => e.code.toUpperCase() === code)) return { ok: false, error: "الرقم الوظيفي مستخدم بالفعل." };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(emp.hireDate)) return { ok: false, error: "تاريخ التعيين غير صالح." };
+    if (![emp.baseSalary, emp.allowances, emp.deductions].every((v) => Number.isFinite(v) && v >= 0)) return { ok: false, error: "الراتب والبدلات والاستقطاعات يجب أن تكون غير سالبة." };
+    if (emp.baseSalary + emp.allowances - emp.deductions < 0) return { ok: false, error: "الاستقطاعات تتجاوز إجمالي الراتب والبدلات." };
+    const id = "EMP-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).slice(2, 5).toUpperCase();
+    setEmployees((current) => [...current, { ...emp, id, code, name, role: emp.role.trim(), department: emp.department.trim(), phone: emp.phone.trim(), active: true }]);
+    return { ok: true };
+  }, [employees]);
+
+  const updateEmployee: Ctx["updateEmployee"] = useCallback((id, patch) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!employees.some((e) => e.id === id)) return { ok: false, error: "الموظف غير موجود." };
+    if (!patch.name.trim()) return { ok: false, error: "اسم الموظف مطلوب." };
+    if (![patch.baseSalary, patch.allowances, patch.deductions].every((v) => Number.isFinite(v) && v >= 0)) return { ok: false, error: "القيم المالية غير صالحة." };
+    if (patch.baseSalary + patch.allowances - patch.deductions < 0) return { ok: false, error: "الاستقطاعات تتجاوز إجمالي الراتب والبدلات." };
+    setEmployees((current) => current.map((e) => e.id === id ? { ...e, ...patch, name: patch.name.trim(), role: patch.role.trim(), department: patch.department.trim(), phone: patch.phone.trim() } : e));
+    return { ok: true };
+  }, [employees]);
+
+  const setEmployeeActive: Ctx["setEmployeeActive"] = useCallback((id, active) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!employees.some((e) => e.id === id)) return { ok: false, error: "الموظف غير موجود." };
+    setEmployees((current) => current.map((e) => e.id === id ? { ...e, active } : e));
+    return { ok: true };
+  }, [employees]);
+
+  const addParty: Ctx["addParty"] = useCallback((party) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const name = party.name.trim();
+    if (!name) return { ok: false, error: "اسم العميل أو المورد مطلوب." };
+    if (!party.city.trim()) return { ok: false, error: "المدينة مطلوبة." };
+    if (party.limit !== undefined && (!Number.isFinite(party.limit) || party.limit < 0)) return { ok: false, error: "حد الائتمان يجب أن يكون صفراً أو مبلغاً موجباً." };
+    const id = `P${Date.now().toString(36).toUpperCase()}`;
+    const next = [...parties, { ...party, id, name, city: party.city.trim(), phone: party.phone.trim(), active: true }];
+    setParties(next); registerParties(next);
     return { ok: true };
   }, [parties]);
 
   const updateParty: Ctx["updateParty"] = useCallback((id, patch) => {
-    if (!parties.some((party) => party.id === id)) return { ok: false, error: "الطرف غير موجود." };
-    if (patch.name !== undefined && !patch.name.trim()) return { ok: false, error: "اسم الطرف مطلوب." };
-    setParties((current) => current.map((party) => party.id === id ? { ...party, ...patch, name: patch.name?.trim() ?? party.name } : party));
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const current = parties.find((p) => p.id === id);
+    if (!current) return { ok: false, error: "العميل أو المورد غير موجود." };
+    if (!patch.name.trim() || !patch.city.trim()) return { ok: false, error: "الاسم والمدينة مطلوبان." };
+    if (patch.limit !== undefined && (!Number.isFinite(patch.limit) || patch.limit < 0)) return { ok: false, error: "حد الائتمان غير صالح." };
+    const next = parties.map((p) => p.id === id ? { ...p, ...patch, name: patch.name.trim(), city: patch.city.trim(), phone: patch.phone.trim() } : p);
+    setParties(next); registerParties(next);
     return { ok: true };
   }, [parties]);
 
   const setPartyActive: Ctx["setPartyActive"] = useCallback((id, active) => {
-    if (!parties.some((party) => party.id === id)) return { ok: false, error: "الطرف غير موجود." };
-    setParties((current) => current.map((party) => party.id === id ? { ...party, active } : party));
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!parties.some((p) => p.id === id)) return { ok: false, error: "الطرف غير موجود." };
+    const next = parties.map((p) => p.id === id ? { ...p, active } : p);
+    setParties(next); registerParties(next);
     return { ok: true };
   }, [parties]);
 
-  const addItem: Ctx["addItem"] = useCallback((input, openingEntry) => {
-    const code = input.code.trim().toUpperCase(), name = input.name.trim();
-    if (!code || !name) return { ok: false, error: "رمز الصنف واسمه مطلوبان." };
-    if (items.some((item) => item.code === code)) return { ok: false, error: "رمز الصنف موجود مسبقاً." };
-    if (![input.cost, input.price, input.reorder ?? 0].every((value) => Number.isFinite(value) && value >= 0)) return { ok: false, error: "التكلفة والسعر وحد الطلب يجب أن تكون قيماً غير سالبة." };
-    let opening: JEntry | undefined;
-    if (openingEntry) {
-      const built = buildEntry(entries, openingEntry, "post", company.user);
-      if (!built.ok) return { ok: false, error: built.errors[0] ?? "قيد الرصيد الافتتاحي غير صالح." };
-      opening = built.entry;
+  const updateAccount: Ctx["updateAccount"] = useCallback((code, patch) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const current = accounts.find((a) => a.code === code);
+    if (!current) return { ok: false, error: "الحساب غير موجود." };
+    if (entries.some((e) => e.lines.some((line) => line.acc === code)) && patch.type !== current.type) return { ok: false, error: "لا يمكن تغيير طبيعة حساب مرتبط بحركات محاسبية." };
+    if (!patch.name.trim()) return { ok: false, error: "اسم الحساب مطلوب." };
+    const next = accounts.map((a) => a.code === code ? { ...a, name: patch.name.trim(), type: patch.type } : a);
+    setAccounts(next); registerAccounts(next);
+    return { ok: true };
+  }, [accounts, entries]);
+
+  const submitEntry: Ctx["submitEntry"] = useCallback((inp, mode) => {
+    if (migrationLock.current) return { ok: false, errors: ["عمليات الكتابة موقوفة أثناء ترحيل العملة."] };
+    if (mode === "post" && company.closedThrough && inp.date <= company.closedThrough) {
+      return { ok: false, errors: [`الفترة المالية مغلقة حتى ${company.closedThrough}؛ لا يمكن ترحيل قيد بهذا التاريخ.`] };
     }
-    setItems((current) => [...current, { ...input, code, name, stock: input.stock ?? 0, reorder: input.reorder ?? 0, sold: input.sold ?? 0, prevSold: input.prevSold ?? 0, active: true }]);
-    if (opening) setEntries((current) => [...current, opening!]);
-    return { ok: true };
-  }, [items, entries, company.user]);
+    // Reserve IDs and numbers synchronously; consecutive calls must see the previous append.
+    const current = entriesRef.current;
+    const built = buildEntry(current, inp, mode, company.user || COMPANY.user);
+    if (!built.ok) return { ok: false, errors: built.errors };
+    commitEntries([...current, built.entry]);
+    return { ok: true, errors: [], entry: built.entry };
+  }, [company.user, company.closedThrough, commitEntries]);
 
-  const addWarehouse: Ctx["addWarehouse"] = useCallback((input) => {
-    const name = input.name.trim();
-    if (!name) return { ok: false, error: "اسم المستودع مطلوب." };
-    if (warehouses.some((warehouse) => warehouse.name.trim().toLowerCase() === name.toLowerCase())) return { ok: false, error: "اسم المستودع مستخدم مسبقاً." };
-    setWarehouses((current) => [...current, { id: `WH-${String(current.length + 1).padStart(3, "0")}`, name, location: input.location.trim(), active: true }]);
-    return { ok: true };
-  }, [warehouses]);
+  const updateDraft: Ctx["updateDraft"] = useCallback((id, inp, mode) => {
+    if (migrationLock.current) return { ok: false, errors: ["عمليات الكتابة موقوفة أثناء ترحيل العملة."] };
+    const current = entriesRef.current;
+    const existing = current.find((x) => x.id === id);
+    if (!existing) return { ok: false, errors: ["المسودة غير موجودة."] };
+    if (existing.status !== "draft") return { ok: false, errors: ["لا يمكن تعديل قيد مرحّل؛ استخدم القيد العكسي للتصحيح."] };
+    if (mode === "post" && company.closedThrough && inp.date <= company.closedThrough) {
+      return { ok: false, errors: [`الفترة المالية مغلقة حتى ${company.closedThrough}؛ لا يمكن ترحيل قيد بهذا التاريخ.`] };
+    }
+    const errs = validateEntry(inp, mode);
+    if (errs.length) return { ok: false, errors: errs };
+    const updated: JEntry = {
+      ...existing,
+      date: inp.date,
+      desc: inp.desc.trim(),
+      cur: inp.cur,
+      rate: inp.rate,
+      lines: inp.lines.filter((line) => line.acc),
+      status: mode === "post" ? "posted" : "draft",
+      refNo: inp.refNo?.trim() || undefined,
+      attachment: inp.attachment || undefined,
+    };
+    commitEntries(current.map((x) => (x.id === id ? updated : x)));
+    return { ok: true, errors: [], entry: updated };
+  }, [company.closedThrough, commitEntries]);
 
-  const updateCompany: Ctx["updateCompany"] = useCallback((next) => {
-    if (!next.name.trim() || !next.activity.trim()) return { ok: false, error: "اسم الشركة والنشاط التجاري مطلوبان." };
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(next.fiscalYearStart) || !Number.isFinite(Date.parse(next.fiscalYearStart + "T00:00:00Z"))) return { ok: false, error: "تاريخ بداية السنة المالية غير صالح." };
-    if (next.baseCurrency !== company.baseCurrency) return { ok: false, error: "لا يمكن تغيير العملة الأساسية إلا من إجراء الترحيل المعتمد." };
-    setCompany({ ...next, name: next.name.trim(), activity: next.activity.trim() });
+  const deleteDraft: Ctx["deleteDraft"] = useCallback((id) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const current = entriesRef.current;
+    const existing = current.find((x) => x.id === id);
+    if (!existing) return { ok: false, error: "المسودة غير موجودة." };
+    if (existing.status !== "draft") return { ok: false, error: "لا يمكن حذف قيد مرحّل؛ يُسمح بحذف المسودات فقط." };
+    commitEntries(current.filter((x) => x.id !== id));
     return { ok: true };
-  }, [company.baseCurrency]);
+  }, [commitEntries]);
 
-  const migrationFingerprint = (value: unknown) => {
-    const raw = JSON.stringify(value);
-    let hash = 2166136261;
-    for (let i = 0; i < raw.length; i++) hash = Math.imul(hash ^ raw.charCodeAt(i), 16777619);
-    return (hash >>> 0).toString(16);
-  };
+  const postDraft = useCallback((id: string) => {
+    if (migrationLock.current) return false;
+    const current = entriesRef.current;
+    const e = current.find((x) => x.id === id);
+    if (!e) return false;
+    if (company.closedThrough && e.date <= company.closedThrough) {
+      toast("error", "الفترة المالية مغلقة", `لا يمكن ترحيل قيد بتاريخ ${e.date} لأن الفترة مغلقة حتى ${company.closedThrough}.`);
+      return false;
+    }
+    const errs = validateEntry({ date: e.date, desc: e.desc, type: e.type, cur: e.cur, rate: e.rate, lines: e.lines, auto: e.auto }, "post");
+    if (errs.length) { toast("error", "تعذّر ترحيل القيد", errs[0]); return false; }
+    commitEntries(current.map((x) => (x.id === id ? { ...x, status: "posted" } : x)));
+    toast("success", "تم ترحيل القيد", `القيد ${e.no} أصبح مرحّلاً ولا يمكن تعديله.`);
+    return true;
+  }, [company.closedThrough, toast, commitEntries]);
+
+  const postDraftsBatch: Ctx["postDraftsBatch"] = useCallback((ids) => {
+    if (migrationLock.current || ids.length === 0) return { posted: 0, failed: 0 };
+    const idSet = new Set(ids);
+    let posted = 0;
+    let failed = 0;
+    const next = entriesRef.current.map((e) => {
+      if (!idSet.has(e.id) || e.status !== "draft") return e;
+      if (company.closedThrough && e.date <= company.closedThrough) {
+        failed++;
+        return e;
+      }
+      const errs = validateEntry({ date: e.date, desc: e.desc, type: e.type, cur: e.cur, rate: e.rate, lines: e.lines, auto: e.auto }, "post");
+      if (errs.length) {
+        failed++;
+        return e;
+      }
+      posted++;
+      return { ...e, status: "posted" as const };
+    });
+    if (posted > 0) commitEntries(next);
+    return { posted, failed };
+  }, [company.closedThrough, commitEntries]);
+
+  const reverseEntry = useCallback((id: string, reason?: string) => {
+    if (migrationLock.current) return false;
+    const current = entriesRef.current;
+    const original = current.find((entry) => entry.id === id);
+    if (!original) {
+      toast("warn", "لا يمكن عكس هذا القيد", "القيد غير موجود.");
+      return false;
+    }
+    if (reversalLocks.current.has(id)) {
+      toast("warn", "لا يمكن عكس هذا القيد", "بدأ عكس هذا القيد بالفعل.");
+      return false;
+    }
+    reversalLocks.current.add(id);
+    const result = buildReversalEntry(
+      original, current, localISODate(), company.user || COMPANY.user, reason,
+    );
+    if (!result.ok) {
+      reversalLocks.current.delete(id);
+      toast("warn", "لا يمكن عكس هذا القيد", result.error);
+      return false;
+    }
+    const reversal = result.entry;
+    commitEntries([
+      ...current.map((entry) => entry.id === id ? { ...entry, reversedBy: reversal.id } : entry),
+      reversal,
+    ]);
+    toast("success", "تم إنشاء القيد العكسي", `${reversal.no} يعكس ${original.no}. القيد الأصلي محفوظ دون تعديل.`);
+    return true;
+  }, [toast, company.user, commitEntries]);
+
+  const postMonthlyDepreciation: Ctx["postMonthlyDepreciation"] = useCallback((period, date) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!/^\d{4}-\d{2}$/.test(period)) return { ok: false, error: "صيغة الشهر غير صالحة (YYYY-MM)." };
+    const plan = buildDepreciationPlan(fixedAssets, entriesRef.current, period);
+    if (!plan.items.length || plan.total <= 0) {
+      return { ok: false, error: "لا توجد أصول مستحقة للإهلاك في هذه الفترة (أو تم إهلاكها مسبقاً)." };
+    }
+    const r = submitEntry({
+      date,
+      desc: `قيد إهلاك الأصول الثابتة – شهر ${period} (${plan.items.length} أصل)`,
+      type: "depreciation",
+      cur: company.baseCurrency,
+      rate: 1,
+      lines: plan.lines,
+      auto: true,
+    }, "post");
+    if (!r.ok || !r.entry) return { ok: false, error: r.errors[0] ?? "تعذر ترحيل قيد الإهلاك." };
+    const entryId = r.entry.id;
+    const planById = new Map(plan.items.map((it) => [it.assetId, it.amount]));
+    setFixedAssets((current) => current.map((fa) => {
+      const amount = planById.get(fa.id);
+      if (!amount) return fa;
+      return {
+        ...fa,
+        depreciationHistory: [...(fa.depreciationHistory ?? []), { period, date, amount, entryId }],
+      };
+    }));
+    return { ok: true, entryNo: r.entry.no, total: plan.total };
+  }, [fixedAssets, submitEntry, company.baseCurrency]);
+
+  const disposeFixedAsset: Ctx["disposeFixedAsset"] = useCallback((id, date, proceeds, cashAccount) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const asset = fixedAssets.find((a) => a.id === id);
+    if (!asset) return { ok: false, error: "الأصل غير موجود." };
+    if (asset.status === "disposed") return { ok: false, error: "هذا الأصل مستبعد بالفعل." };
+    if (!Number.isFinite(proceeds) || proceeds < 0) return { ok: false, error: "قيمة البيع يجب أن تكون صفراً أو أكبر." };
+    if (proceeds > 0 && (!cashAccount || !accounts.some((a) => a.code === cashAccount && a.leaf && (a.role === "cash" || a.role === "bank")))) {
+      return { ok: false, error: "اختر صندوقاً أو بنكاً صالحاً لاستلام قيمة البيع." };
+    }
+    const plan = buildDisposalPlan(asset, entriesRef.current, proceeds, cashAccount);
+    const r = submitEntry({
+      date,
+      desc: `استبعاد أصل ثابت – ${asset.code} ${asset.name}`,
+      type: "adjustment",
+      cur: company.baseCurrency,
+      rate: 1,
+      lines: plan.lines,
+      auto: true,
+    }, "post");
+    if (!r.ok || !r.entry) return { ok: false, error: r.errors[0] ?? "تعذر ترحيل قيد الاستبعاد." };
+    setFixedAssets((current) => current.map((fa) => fa.id === id ? {
+      ...fa,
+      status: "disposed",
+      disposedAt: date,
+      disposalProceeds: proceeds,
+      disposalEntryId: r.entry!.id,
+    } : fa));
+    return { ok: true, entryNo: r.entry.no, gainLoss: plan.gainLoss };
+  }, [fixedAssets, accounts, submitEntry, company.baseCurrency]);
+
+  const postPayrollAccrual: Ctx["postPayrollAccrual"] = useCallback((period, date) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!/^\d{4}-\d{2}$/.test(period)) return { ok: false, error: "صيغة الشهر غير صالحة (YYYY-MM)." };
+    if (payrollRuns.some((r) => r.period === period)) return { ok: false, error: `تم إنشاء مسيّر رواتب لشهر ${period} مسبقاً.` };
+    const activeEmps = employees.filter((e) => e.active);
+    const lines = activeEmps.map(computePayrollLine);
+    const errs = validatePayrollLines(lines);
+    if (errs.length) return { ok: false, error: errs[0] };
+    const totalGross = round2(lines.reduce((s, l) => s + l.gross, 0));
+    const totalDeductions = round2(lines.reduce((s, l) => s + l.deductions, 0));
+    const totalNet = round2(lines.reduce((s, l) => s + l.net, 0));
+    const entryLines = buildPayrollAccrualLines(lines, period);
+    const r = submitEntry({
+      date,
+      desc: `استحقاق رواتب الموظفين – شهر ${period} (${lines.length} موظف)`,
+      type: "expense",
+      cur: company.baseCurrency,
+      rate: 1,
+      lines: entryLines,
+      auto: true,
+    }, "post");
+    if (!r.ok || !r.entry) return { ok: false, error: r.errors[0] ?? "تعذر ترحيل قيد استحقاق الرواتب." };
+    const run: PayrollRun = {
+      id: "PR-" + Date.now().toString(36).toUpperCase(),
+      period,
+      date,
+      status: "posted",
+      lines,
+      totalGross,
+      totalDeductions,
+      totalNet,
+      accrualEntryId: r.entry.id,
+    };
+    setPayrollRuns((current) => [run, ...current]);
+    return { ok: true, run, entryNo: r.entry.no };
+  }, [payrollRuns, employees, submitEntry, company.baseCurrency]);
+
+  const payPayrollRun: Ctx["payPayrollRun"] = useCallback((runId, date, cashAccount) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const run = payrollRuns.find((r) => r.id === runId);
+    if (!run) return { ok: false, error: "مسيّر الرواتب غير موجود." };
+    if (run.status === "paid") return { ok: false, error: "تم صرف هذا المسيّر مسبقاً." };
+    const acc = accounts.find((a) => a.code === cashAccount && a.leaf && (a.role === "cash" || a.role === "bank"));
+    if (!acc) return { ok: false, error: "اختر صندوقاً أو بنكاً صالحاً للصرف." };
+    if ((acc.cur ?? company.baseCurrency) !== company.baseCurrency) {
+      return { ok: false, error: `صرف الرواتب يجب أن يتم من حساب بعملة الشركة الأساسية (${company.baseCurrency}).` };
+    }
+    const available = accountOriginalBalance(entriesRef.current, cashAccount, company.baseCurrency);
+    if (run.totalNet > available + 0.005) {
+      return { ok: false, error: `رصيد «${acc.name}» غير كافٍ لصرف صافي الرواتب (${available.toLocaleString("en-US")}).` };
+    }
+    const r = submitEntry({
+      date,
+      desc: `صرف رواتب الموظفين – شهر ${run.period}`,
+      type: "payment",
+      cur: company.baseCurrency,
+      rate: 1,
+      lines: buildPayrollPaymentLines(run.totalNet, cashAccount, run.period),
+      auto: true,
+    }, "post");
+    if (!r.ok || !r.entry) return { ok: false, error: r.errors[0] ?? "تعذر ترحيل قيد الصرف." };
+    setPayrollRuns((current) => current.map((pr) => pr.id === runId ? {
+      ...pr,
+      status: "paid",
+      paymentEntryId: r.entry!.id,
+      paidFromAccount: cashAccount,
+      paidAt: date,
+    } : pr));
+    return { ok: true, entryNo: r.entry.no };
+  }, [payrollRuns, accounts, submitEntry, company.baseCurrency]);
+
+  const openPosShift: Ctx["openPosShift"] = useCallback((warehouseId, cashAccount, openingCash) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (posShifts.some((s) => s.status === "open")) return { ok: false, error: "توجد وردية مفتوحة بالفعل؛ أغلقها قبل فتح وردية جديدة." };
+    if (!warehouses.some((w) => w.id === warehouseId && w.active)) return { ok: false, error: "اختر مستودعاً نشطاً." };
+    if (!accounts.some((a) => a.code === cashAccount && a.leaf && (a.role === "cash" || a.role === "bank") && (a.cur ?? company.baseCurrency) === company.baseCurrency)) {
+      return { ok: false, error: "اختر صندوقاً أو بنكاً صالحاً بالعملة الأساسية." };
+    }
+    if (!Number.isFinite(openingCash) || openingCash < 0) return { ok: false, error: "الرصيد الافتتاحي للوردية يجب أن يكون صفراً أو أكبر." };
+    const shift: PosShift = {
+      id: "SH-" + Date.now().toString(36).toUpperCase(),
+      openedAt: new Date().toISOString(),
+      openedBy: company.user || COMPANY.user,
+      warehouseId,
+      cashAccount,
+      openingCash: round2(openingCash),
+      cashSales: 0,
+      creditSales: 0,
+      taxCollected: 0,
+      salesCount: 0,
+      entryIds: [],
+      status: "open",
+    };
+    setPosShifts((current) => [shift, ...current]);
+    return { ok: true, shift };
+  }, [posShifts, warehouses, accounts, company.baseCurrency, company.user]);
+
+  const checkoutPos: Ctx["checkoutPos"] = useCallback((input) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const activeShift = posShifts.find((s) => s.status === "open");
+    if (!activeShift) return { ok: false, error: "افتح وردية نقطة بيع أولاً قبل تسجيل المبيعات." };
+    const planned = buildPosCheckoutPlan({
+      cart: input.cart,
+      items,
+      entries: entriesRef.current,
+      warehouses,
+      warehouseId: activeShift.warehouseId,
+      discount: input.discount,
+      taxRate: input.taxRate,
+      paymentMode: input.paymentMode,
+      settlementAccount: input.paymentMode === "credit" ? undefined : (input.settlementAccount || activeShift.cashAccount),
+      partyId: input.partyId,
+      split: input.split,
+    });
+    if (!planned.ok) return planned;
+    const party = input.partyId ? parties.find((p) => p.id === input.partyId) : undefined;
+    const paidAmt = input.paymentMode === "cash" ? planned.plan.total : input.paymentMode === "split" ? round2((input.split?.cash ?? 0) + (input.split?.bank ?? 0)) : 0;
+    const dueAmt = input.paymentMode === "credit" ? planned.plan.total : input.paymentMode === "split" ? round2(input.split?.credit ?? 0) : 0;
+    const res = submitEntry({
+      date: input.date,
+      desc: `فاتورة نقطة بيع${party ? ` – ${party.name}` : " – عميل نقدي"}${input.paymentMode === "split" ? " (دفع مختلط)" : ""}`,
+      type: "sales",
+      cur: company.baseCurrency,
+      rate: 1,
+      auto: true,
+      lines: planned.plan.entryLines,
+      document: {
+        kind: "sale",
+        partyId: party?.id ?? "",
+        partyName: party?.name ?? "عميل نقدي (POS)",
+        paidAmount: paidAmt,
+        dueAmount: dueAmt,
+        settlementAccount: input.paymentMode === "credit" ? undefined : (input.settlementAccount || activeShift.cashAccount),
+        warehouseId: activeShift.warehouseId,
+        lines: planned.plan.documentLines,
+      },
+    }, "post");
+    if (!res.ok || !res.entry) return { ok: false, error: res.errors[0] ?? "تعذر ترحيل فاتورة نقطة البيع." };
+    const cashAdded = input.paymentMode === "cash" && (input.settlementAccount || activeShift.cashAccount) === activeShift.cashAccount
+      ? planned.plan.total
+      : input.paymentMode === "split" && (input.settlementAccount || activeShift.cashAccount) === activeShift.cashAccount
+        ? round2(input.split?.cash ?? 0)
+        : 0;
+    const creditAdded = input.paymentMode === "credit" ? planned.plan.total : input.paymentMode === "split" ? round2(input.split?.credit ?? 0) : 0;
+    setPosShifts((current) => current.map((s) => s.id === activeShift.id ? {
+      ...s,
+      cashSales: round2(s.cashSales + cashAdded),
+      creditSales: round2(s.creditSales + creditAdded),
+      taxCollected: round2(s.taxCollected + planned.plan.taxAmount),
+      salesCount: s.salesCount + 1,
+      entryIds: [...s.entryIds, res.entry!.id],
+    } : s));
+    return {
+      ok: true,
+      entry: res.entry,
+      total: planned.plan.total,
+      taxAmount: planned.plan.taxAmount,
+      subtotal: planned.plan.subtotal,
+      discount: planned.plan.discount,
+    };
+  }, [posShifts, items, warehouses, parties, submitEntry, company.baseCurrency]);
+
+  const closePosShift: Ctx["closePosShift"] = useCallback((shiftId, countedCash, date) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const shift = posShifts.find((s) => s.id === shiftId);
+    if (!shift || shift.status === "closed") return { ok: false, error: "الوردية غير موجودة أو مغلقة بالفعل." };
+    if (!Number.isFinite(countedCash) || countedCash < 0) return { ok: false, error: "النقدية المعدودة يجب أن تكون صفراً أو أكبر." };
+    const summary = buildShiftCloseSummary(shift, countedCash);
+    let adjustmentEntryId: string | undefined;
+    let adjustmentEntryNo: string | undefined;
+    if (summary.adjustmentLines.length) {
+      const r = submitEntry({
+        date,
+        desc: `تسوية ${summary.variance > 0 ? "زيادة" : "عجز"} نقدية – إغلاق وردية ${shift.id}`,
+        type: "adjustment",
+        cur: company.baseCurrency,
+        rate: 1,
+        auto: true,
+        lines: summary.adjustmentLines,
+      }, "post");
+      if (!r.ok || !r.entry) return { ok: false, error: r.errors[0] ?? "تعذر ترحيل قيد تسوية الوردية." };
+      adjustmentEntryId = r.entry.id;
+      adjustmentEntryNo = r.entry.no;
+    }
+    setPosShifts((current) => current.map((s) => s.id === shiftId ? {
+      ...s,
+      status: "closed",
+      closedAt: new Date().toISOString(),
+      countedCash: summary.counted,
+      expectedCash: summary.expected,
+      variance: summary.variance,
+      ...(adjustmentEntryId ? { adjustmentEntryId } : {}),
+    } : s));
+    return { ok: true, variance: summary.variance, adjustmentEntryNo };
+  }, [posShifts, submitEntry, company.baseCurrency]);
+
+  const addBom: Ctx["addBom"] = useCallback((bom) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const code = bom.code.trim().toUpperCase();
+    const name = bom.name.trim();
+    if (!code || !name) return { ok: false, error: "رمز قائمة المواد والاسم مطلوبان." };
+    if (boms.some((b) => b.code.toUpperCase() === code)) return { ok: false, error: "رمز قائمة المواد مستخدم بالفعل." };
+    if (!items.some((i) => i.code === bom.finishedItemCode)) return { ok: false, error: "اختر صنفاً نهائياً صالحاً." };
+    if (!Number.isFinite(bom.outputQty) || bom.outputQty <= 0) return { ok: false, error: "الكمية الناتجة يجب أن تكون أكبر من صفر." };
+    if (!Number.isFinite(bom.overheadCost) || bom.overheadCost < 0) return { ok: false, error: "تكلفة التصنيع غير المباشرة غير صالحة." };
+    if (!bom.components.length || bom.components.some((c) => !items.some((i) => i.code === c.itemCode) || c.itemCode === bom.finishedItemCode || !Number.isFinite(c.quantity) || c.quantity <= 0)) {
+      return { ok: false, error: "تحقق من المكونات الخام (لا يمكن استخدام المنتج النهائي كمادة خام ويجب أن تكون الكميات موجبة)." };
+    }
+    const id = "BOM-" + Date.now().toString(36).toUpperCase();
+    setBoms((current) => [...current, { ...bom, id, code, name, active: true }]);
+    return { ok: true };
+  }, [boms, items]);
+
+  const setBomActive: Ctx["setBomActive"] = useCallback((id, active) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    setBoms((current) => current.map((b) => b.id === id ? { ...b, active } : b));
+    return { ok: true };
+  }, []);
+
+  const executeProductionOrder: Ctx["executeProductionOrder"] = useCallback((bomId, batches, warehouseId, date) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const bom = boms.find((b) => b.id === bomId && b.active);
+    if (!bom) return { ok: false, error: "قائمة المواد غير موجودة أو موقوفة." };
+    const planned = buildProductionPlan({ bom, batches, items, entries: entriesRef.current, warehouses, warehouseId });
+    if (!planned.ok) return planned;
+
+    const issue = submitEntry({
+      date,
+      desc: `أمر تصنيع (صرف مواد خام) – ${bom.name} (${batches} دفعة)`,
+      type: "adjustment",
+      cur: company.baseCurrency,
+      rate: 1,
+      auto: true,
+      lines: planned.plan.issueEntryLines,
+      document: {
+        kind: "stockOut", partyId: "", partyName: "قسم التصنيع", paidAmount: 0, dueAmount: 0,
+        warehouseId, lines: planned.plan.issueDocumentLines,
+      },
+    }, "post");
+    if (!issue.ok || !issue.entry) return { ok: false, error: issue.errors[0] ?? "تعذر صرف المواد الخام." };
+
+    const receipt = submitEntry({
+      date,
+      desc: `أمر تصنيع (إضافة منتج تام) – ${bom.name} (${round2(bom.outputQty * batches)} وحدة)`,
+      type: "adjustment",
+      cur: company.baseCurrency,
+      rate: 1,
+      auto: true,
+      lines: planned.plan.receiptEntryLines,
+      document: {
+        kind: "stockIn", partyId: "", partyName: "قسم التصنيع", paidAmount: 0, dueAmount: 0,
+        warehouseId, lines: planned.plan.receiptDocumentLines,
+      },
+    }, "post");
+    if (!receipt.ok || !receipt.entry) return { ok: false, error: receipt.errors[0] ?? "تعذر إضافة المنتج التام." };
+
+    const order: ProductionOrder = {
+      id: "PRD-" + Date.now().toString(36).toUpperCase(),
+      no: `PRD-${String(productionOrders.length + 1).padStart(4, "0")}`,
+      date,
+      bomId: bom.id,
+      bomName: bom.name,
+      finishedItemCode: bom.finishedItemCode,
+      outputQty: round2(bom.outputQty * batches),
+      warehouseId,
+      batches,
+      rawCost: planned.plan.rawCost,
+      overheadCost: planned.plan.overheadCost,
+      totalCost: planned.plan.totalFinishedCost,
+      issueEntryId: issue.entry.id,
+      receiptEntryId: receipt.entry.id,
+    };
+    setProductionOrders((current) => [order, ...current]);
+    return { ok: true, order };
+  }, [boms, items, warehouses, productionOrders.length, submitEntry, company.baseCurrency]);
+
+  const addLocalUser: Ctx["addLocalUser"] = useCallback((user) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const username = user.username.trim().toLowerCase();
+    const displayName = user.displayName.trim();
+    if (!username || !displayName) return { ok: false, error: "اسم الدخول والاسم الكامل مطلوبان." };
+    if (localUsers.some((u) => u.username.toLowerCase() === username)) return { ok: false, error: "اسم الدخول مستخدم بالفعل." };
+    const created: LocalUser = {
+      id: "USR-" + Date.now().toString(36).toUpperCase(),
+      username,
+      displayName,
+      role: user.role,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    setLocalUsers((current) => [...current, created]);
+    return { ok: true };
+  }, [localUsers]);
+
+  const setLocalUserActive: Ctx["setLocalUserActive"] = useCallback((id, active) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    setLocalUsers((current) => current.map((u) => u.id === id ? { ...u, active } : u));
+    return { ok: true };
+  }, []);
+
+  const switchActiveUser: Ctx["switchActiveUser"] = useCallback((id) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    const target = localUsers.find((u) => u.id === id && u.active);
+    if (!target) return { ok: false, error: "المستخدم غير موجود أو موقوف." };
+    setCompany((current) => ({ ...current, user: target.displayName, role: ROLE_LABEL[target.role] }));
+    return { ok: true };
+  }, [localUsers]);
+
+  const importAccountsBatch: Ctx["importAccountsBatch"] = useCallback((rows) => {
+    if (migrationLock.current) return { ok: false, imported: 0, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!rows.length) return { ok: false, imported: 0, error: "لا توجد صفوف صالحة للاستيراد." };
+    const nextMap = new Map(accounts.map((a) => [a.code, { ...a }]));
+    let imported = 0;
+    for (const acc of rows) {
+      if (nextMap.has(acc.code)) continue;
+      if (acc.parent && nextMap.has(acc.parent)) {
+        nextMap.get(acc.parent)!.leaf = false;
+      }
+      nextMap.set(acc.code, { ...acc, leaf: true });
+      imported++;
+    }
+    const next = [...nextMap.values()];
+    setAccounts(next);
+    registerAccounts(next);
+    return { ok: true, imported };
+  }, [accounts]);
+
+  const importPartiesBatch: Ctx["importPartiesBatch"] = useCallback((rows) => {
+    if (migrationLock.current) return { ok: false, imported: 0, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!rows.length) return { ok: false, imported: 0, error: "لا توجد صفوف صالحة للاستيراد." };
+    const stamp = Date.now().toString(36).toUpperCase();
+    const added = rows.map((p, idx) => ({ ...p, id: `P${stamp}${idx}`, active: true }));
+    const next = [...parties, ...added];
+    setParties(next);
+    registerParties(next);
+    return { ok: true, imported: added.length };
+  }, [parties]);
+
+  const importItemsBatch: Ctx["importItemsBatch"] = useCallback((rows) => {
+    if (migrationLock.current) return { ok: false, imported: 0, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
+    if (!rows.length) return { ok: false, imported: 0, error: "لا توجد صفوف صالحة للاستيراد." };
+    const added: Item[] = rows.map((it) => ({ ...it, stock: 0, sold: 0, prevSold: 0, active: true }));
+    setItems((current) => [...current, ...added]);
+    return { ok: true, imported: added.length };
+  }, []);
+
+  const getLedgerBaseCurrency = useCallback((): CurCode => {
+    const historicalBasis = entriesRef.current.find((entry) => entry.baseRateCurrency)?.baseRateCurrency;
+    if (historicalBasis) return historicalBasis;
+    if (entriesRef.current.length === 0) {
+      if (Math.abs(rates[company.baseCurrency] - 1) <= 1e-9) return company.baseCurrency;
+      throw new Error("أساس الدفاتر غير قابل للتحقق من نسخة بلا قيود؛ أوقفنا الترحيل لحماية الأرصدة.");
+    }
+    return "YER";
+  }, [company.baseCurrency, rates]);
 
   const previewCurrencyMigration: Ctx["previewCurrencyMigration"] = useCallback((target) => {
     try {
       const preview = buildCurrencyMigration({
-        company, ledgerBaseCurrency: company.baseCurrency, rates, entries, items, parties,
-        target, approvedBy: company.user, auditId: "preview", at: new Date().toISOString(),
+        company, ledgerBaseCurrency: getLedgerBaseCurrency(), rates,
+        entries: entriesRef.current, items, parties, costCenters, fixedAssets, employees, payrollRuns,
+        posShifts, boms, productionOrders, target,
+        approvedBy: company.user || "مدير الجهاز", auditId: "PREVIEW",
+        at: new Date().toISOString(),
       });
-      return { ok: true, preview, fingerprint: migrationFingerprint({ company, rates, entries, items, parties, target }) };
+      const fingerprint = JSON.stringify({ company, rates, entries: entriesRef.current, items, parties, accounts, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders });
+      return { ok: true, preview, fingerprint };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "تعذرت معاينة ترحيل العملة." };
     }
-  }, [company, rates, entries, items, parties]);
+  }, [company, getLedgerBaseCurrency, rates, items, parties, accounts, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders]);
 
-  const migrateBaseCurrency: Ctx["migrateBaseCurrency"] = useCallback(async (target, password, fingerprint) => {
+  const migrateBaseCurrency: Ctx["migrateBaseCurrency"] = useCallback(async (target, password, expectedFingerprint) => {
+    if (migrationLock.current) return { ok: false, error: "توجد عملية كتابة أو ترحيل جارية بالفعل." };
+    migrationLock.current = true;
     try {
-      if (!await verifyManagerPassword(password)) return { ok: false, error: "كلمة مرور المدير غير صحيحة." };
-      if (fingerprint !== migrationFingerprint({ company, rates, entries, items, parties, target })) return { ok: false, error: "تغيرت البيانات بعد المعاينة؛ أنشئ معاينة جديدة قبل الاعتماد." };
-      const currentSnapshot = await readLocalSnapshot();
-      if (!currentSnapshot?.updatedAt) return { ok: false, error: "لا توجد نسخة محلية حالية يمكن اعتماد ترحيل العملة عليها." };
-      const migrated = buildCurrencyMigration({
-        company, ledgerBaseCurrency: company.baseCurrency, rates, entries, items, parties,
-        target, approvedBy: company.user, auditId: `CUR-${Date.now()}`, at: new Date().toISOString(),
+      await saveQueueRef.current;
+      if (saveFailedRef.current) throw new Error("فشل حفظ تعديل سابق أو تعارض مع نافذة أخرى؛ أعد تحميل البيانات قبل الترحيل.");
+      const currentFingerprint = JSON.stringify({ company, rates, entries: entriesRef.current, items, parties, accounts, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders });
+      if (currentFingerprint !== expectedFingerprint) throw new Error("تغيرت البيانات بعد المعاينة. أنشئ معاينة جديدة قبل الاعتماد.");
+      if (!storageReady || storageError) throw new Error("التخزين المحلي غير جاهز أو يحتوي على خطأ.");
+      if (!(await verifyManagerPassword(password))) throw new Error("كلمة مرور المدير غير صحيحة.");
+      const snapshot = await readLocalSnapshot(activeCompanyIdRef.current);
+      if (!snapshot) throw new Error("لا توجد نسخة محلية محفوظة يمكن ترحيلها بأمان.");
+      const currentEntries = entriesRef.current;
+      if (!snapshot.updatedAt || snapshot.updatedAt !== snapshotRevisionRef.current ||
+          snapshot.company?.baseCurrency !== company.baseCurrency) {
+        throw new Error("تغير إصدار البيانات المحلية منذ المعاينة. أعد تحميل البيانات ثم أعد المعاينة.");
+      }
+      const ledgerBaseCurrency = getLedgerBaseCurrency();
+      const result = buildCurrencyMigration({
+        company, ledgerBaseCurrency, rates, entries: currentEntries, items, parties,
+        costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders,
+        target, approvedBy: company.user.trim() || "مدير الجهاز",
+        auditId: crypto.randomUUID(), at: new Date().toISOString(),
       });
-      const nextSnapshot = {
-        schemaVersion: 6, entries: migrated.entries, rates: migrated.rates, displayCur,
-        accounts, parties: migrated.parties, items: migrated.items, warehouses, company: migrated.company,
-      };
-      await writeCurrencyMigrationAtomically({
-        expectedSnapshotUpdatedAt: currentSnapshot.updatedAt,
-        audit: migrated.audit,
-        snapshot: nextSnapshot,
+      const migratedRevision = await writeCurrencyMigrationAtomically({
+        expectedSnapshotUpdatedAt: snapshot.updatedAt,
+        audit: result.audit,
+        snapshot: {
+          schemaVersion: 9, company: result.company, branches, accounts,
+          parties: result.parties, items: result.items, warehouses,
+          costCenters: result.costCenters ?? costCenters,
+          fixedAssets: result.fixedAssets ?? fixedAssets,
+          employees: result.employees ?? employees,
+          payrollRuns: result.payrollRuns ?? payrollRuns,
+          posShifts: result.posShifts ?? posShifts,
+          boms: result.boms ?? boms,
+          productionOrders: result.productionOrders ?? productionOrders,
+          localUsers,
+          entries: result.entries, rates: result.rates, displayCur,
+        },
+      }, activeCompanyIdRef.current);
+      snapshotRevisionRef.current = migratedRevision;
+      skipNextAutoSave.current = true;
+      setCompany(result.company);
+      setCompanies((cur) => {
+        const updated = cur.map((c) => c.id === activeCompanyIdRef.current ? { ...c, name: result.company.name, baseCurrency: result.company.baseCurrency } : c);
+        void saveCompaniesRegistry({ activeCompanyId: activeCompanyIdRef.current, companies: updated }).catch(() => {});
+        return updated;
       });
-      setEntries(migrated.entries); setRates(migrated.rates); setParties(migrated.parties);
-      setItems(migrated.items); setCompany(migrated.company);
+      setRates(result.rates);
+      setItems(result.items);
+      setParties(result.parties);
+      if (result.costCenters) setCostCenters(result.costCenters);
+      if (result.fixedAssets) setFixedAssets(result.fixedAssets);
+      if (result.employees) setEmployees(result.employees);
+      if (result.payrollRuns) setPayrollRuns(result.payrollRuns);
+      if (result.posShifts) setPosShifts(result.posShifts);
+      if (result.boms) setBoms(result.boms);
+      if (result.productionOrders) setProductionOrders(result.productionOrders);
+      registerParties(result.parties);
+      commitEntries(result.entries);
       return { ok: true };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : "تعذر ترحيل العملة الأساسية." };
+      return { ok: false, error: error instanceof Error ? error.message : "فشل ترحيل العملة؛ بقيت البيانات السابقة دون تغيير." };
+    } finally {
+      migrationLock.current = false;
     }
-  }, [company, rates, entries, items, parties, accounts, warehouses, displayCur]);
+  }, [storageReady, storageError, company, branches, rates, items, parties, accounts, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders, localUsers, displayCur, getLedgerBaseCurrency, commitEntries]);
+
+  const getCurrentSnapshot: Ctx["getCurrentSnapshot"] = useCallback(() => ({
+    schemaVersion: 9,
+    company,
+    branches,
+    accounts,
+    parties,
+    items,
+    warehouses,
+    costCenters,
+    fixedAssets,
+    employees,
+    payrollRuns,
+    posShifts,
+    boms,
+    productionOrders,
+    localUsers,
+    entries: entriesRef.current,
+    rates,
+    displayCur,
+  }), [company, branches, accounts, parties, items, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders, localUsers, rates, displayCur]);
+
+  const addBranch: Ctx["addBranch"] = useCallback((input) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء الترحيل." };
+    const code = input.code.trim().toUpperCase();
+    const name = input.name.trim();
+    if (!code || !name) return { ok: false, error: "رمز الفرع واسم الفرع مطلوبان." };
+    if (branches.some((b) => b.code.toUpperCase() === code)) return { ok: false, error: "رمز الفرع مستخدم بالفعل." };
+    const next: Branch = {
+      id: `BR-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      code,
+      name,
+      city: input.city.trim(),
+      phone: input.phone.trim(),
+      active: true,
+    };
+    setBranches((cur) => [...cur, next]);
+    return { ok: true };
+  }, [branches]);
+
+  const setBranchActive: Ctx["setBranchActive"] = useCallback((id, active) => {
+    if (!active && branches.filter((b) => b.active).length <= 1) return { ok: false, error: "يجب إبقاء فرع نشط واحد على الأقل." };
+    setBranches((cur) => cur.map((b) => b.id === id ? { ...b, active } : b));
+    return { ok: true };
+  }, [branches]);
+
+  const switchBranch: Ctx["switchBranch"] = useCallback((id) => {
+    const found = branches.find((b) => b.id === id);
+    if (!found) return { ok: false, error: "الفرع غير موجود." };
+    if (!found.active) return { ok: false, error: "لا يمكن التبديل إلى فرع موقوف." };
+    setCompany((cur) => ({ ...cur, branch: found.name }));
+    return { ok: true };
+  }, [branches]);
+
+  const createCompanyWorkspace: Ctx["createCompanyWorkspace"] = useCallback(async (input) => {
+    if (migrationLock.current) return { ok: false, error: "توجد عملية كتابة جارية." };
+    const name = input.name.trim();
+    const activity = input.activity.trim() || "تجارة عامة";
+    const branch = input.branch.trim() || "الفرع الرئيسي";
+    if (!name) return { ok: false, error: "اسم الشركة الجديدة مطلوب." };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.fiscalYearStart)) return { ok: false, error: "تاريخ بداية السنة المالية غير صالح." };
+    migrationLock.current = true;
+    try {
+      await saveQueueRef.current;
+      const id = `co-${crypto.randomUUID().slice(0, 8)}`;
+      const baseCur = input.baseCurrency;
+      const newRates: Record<CurCode, number> = baseCur === "YER"
+        ? { YER: 1, SAR: 425, USD: 1600 }
+        : baseCur === "SAR"
+          ? { YER: 0.00235, SAR: 1, USD: 3.75 }
+          : { YER: 0.000625, SAR: 0.2667, USD: 1 };
+      const newCompanyProfile: CompanyProfile = {
+        name,
+        activity,
+        phone: "",
+        address: "",
+        baseCurrency: baseCur,
+        fiscalYearStart: input.fiscalYearStart,
+        branch,
+        user: company.user || COMPANY.user,
+        role: company.role || COMPANY.role,
+      };
+      const initialSnap: Omit<LocalSnapshot, "updatedAt"> = {
+        schemaVersion: 9,
+        company: newCompanyProfile,
+        branches: [{ id: "BR-01", code: "MAIN", name: branch, city: "", phone: "", active: true }],
+        accounts: ACCOUNTS,
+        parties: [],
+        items: [],
+        warehouses: DEFAULT_WAREHOUSES,
+        costCenters: [],
+        fixedAssets: [],
+        employees: [],
+        payrollRuns: [],
+        posShifts: [],
+        boms: [],
+        productionOrders: [],
+        localUsers: [],
+        entries: [],
+        rates: newRates,
+        displayCur: baseCur,
+      };
+      const meta: CompanyWorkspaceMeta = { id, name, baseCurrency: baseCur, createdAt: new Date().toISOString() };
+      const { registry } = await createIsolatedCompany(meta, initialSnap, {
+        id: "primary",
+        name: company.name,
+        baseCurrency: company.baseCurrency,
+        createdAt: new Date().toISOString(),
+      });
+      setCompanies(registry.companies);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "تعذر إنشاء الشركة الجديدة." };
+    } finally {
+      migrationLock.current = false;
+    }
+  }, [company]);
+
+  const switchCompanyWorkspace: Ctx["switchCompanyWorkspace"] = useCallback(async (companyId) => {
+    if (companyId === activeCompanyIdRef.current) return { ok: true };
+    if (migrationLock.current) return { ok: false, error: "توجد عملية كتابة جارية؛ انتظر لحظة." };
+    migrationLock.current = true;
+    try {
+      await saveQueueRef.current;
+      const targetMeta = companies.find((c) => c.id === companyId);
+      if (!targetMeta) return { ok: false, error: "الشركة غير موجودة في السجل المحلي." };
+      const snapshot = await readLocalSnapshot(companyId);
+      skipNextAutoSave.current = true;
+      activeCompanyIdRef.current = companyId;
+      setActiveCompanyId(companyId);
+      hydrateSnapshot(snapshot, {
+        ...COMPANY,
+        name: targetMeta.name,
+        activity: "تجارة عامة",
+        phone: "",
+        address: "",
+        baseCurrency: targetMeta.baseCurrency,
+        fiscalYearStart: "2026-01-01",
+      });
+      await saveCompaniesRegistry({ activeCompanyId: companyId, companies });
+      setStorageError(null);
+      saveFailedRef.current = false;
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "تعذر التبديل بين الشركات." };
+    } finally {
+      migrationLock.current = false;
+    }
+  }, [companies, hydrateSnapshot]);
+
+  const deleteCompanyWorkspace: Ctx["deleteCompanyWorkspace"] = useCallback(async (companyId) => {
+    if (migrationLock.current) return { ok: false, error: "توجد عملية كتابة جارية." };
+    migrationLock.current = true;
+    try {
+      const nextRegistry = await deleteIsolatedCompany(companyId);
+      setCompanies(nextRegistry.companies);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "تعذر حذف الشركة." };
+    } finally {
+      migrationLock.current = false;
+    }
+  }, []);
+
+  const restoreBackup: Ctx["restoreBackup"] = useCallback(async (snapshot) => {
+    if (migrationLock.current) return { ok: false, error: "توجد عملية ترحيل أو استعادة جارية بالفعل." };
+    migrationLock.current = true;
+    try {
+      await saveQueueRef.current;
+      const nextAccounts = snapshot.accounts ? [...snapshot.accounts, ...ACCOUNTS.filter((account) => (account.code === "4202" || account.code === "5210" || account.code === "2103") && !snapshot.accounts?.some((saved) => saved.code === account.code))] : ACCOUNTS;
+      const nextParties = snapshot.parties ?? [];
+      const nextItems = snapshot.items ?? [];
+      const nextWarehouses = snapshot.warehouses ?? DEFAULT_WAREHOUSES;
+      const nextCostCenters = Array.isArray(snapshot.costCenters) ? snapshot.costCenters : [];
+      const nextFixedAssets = Array.isArray(snapshot.fixedAssets) ? snapshot.fixedAssets : [];
+      const nextEmployees = Array.isArray(snapshot.employees) ? snapshot.employees : [];
+      const nextPayrollRuns = Array.isArray(snapshot.payrollRuns) ? snapshot.payrollRuns : [];
+      const nextPosShifts = Array.isArray(snapshot.posShifts) ? snapshot.posShifts : [];
+      const nextBoms = Array.isArray(snapshot.boms) ? snapshot.boms : [];
+      const nextProductionOrders = Array.isArray(snapshot.productionOrders) ? snapshot.productionOrders : [];
+      const nextLocalUsers = Array.isArray(snapshot.localUsers) ? snapshot.localUsers : [];
+      const nextCompany = snapshot.company ?? company;
+      const nextBranches = Array.isArray(snapshot.branches) ? snapshot.branches : [{ id: "BR-01", code: "MAIN", name: nextCompany.branch || "الفرع الرئيسي", city: "", phone: nextCompany.phone || "", active: true }];
+      const normalized: Omit<LocalSnapshot, "updatedAt"> = {
+        schemaVersion: 9,
+        company: nextCompany,
+        branches: nextBranches,
+        accounts: nextAccounts,
+        parties: nextParties,
+        items: nextItems,
+        warehouses: nextWarehouses,
+        costCenters: nextCostCenters,
+        fixedAssets: nextFixedAssets,
+        employees: nextEmployees,
+        payrollRuns: nextPayrollRuns,
+        posShifts: nextPosShifts,
+        boms: nextBoms,
+        productionOrders: nextProductionOrders,
+        localUsers: nextLocalUsers,
+        entries: snapshot.entries,
+        rates: snapshot.rates,
+        displayCur: snapshot.displayCur,
+      };
+      const newRevision = await restoreSnapshotAtomically(normalized, "pre-restore", activeCompanyIdRef.current);
+      snapshotRevisionRef.current = newRevision;
+      skipNextAutoSave.current = true;
+      registerAccounts(nextAccounts);
+      registerParties(nextParties);
+      setAccounts(nextAccounts);
+      setParties(nextParties);
+      setItems(nextItems);
+      setWarehouses(nextWarehouses);
+      setCostCenters(nextCostCenters);
+      setFixedAssets(nextFixedAssets);
+      setEmployees(nextEmployees);
+      setPayrollRuns(nextPayrollRuns);
+      setPosShifts(nextPosShifts);
+      setBoms(nextBoms);
+      setProductionOrders(nextProductionOrders);
+      setLocalUsers(nextLocalUsers);
+      setBranches(nextBranches);
+      setCompany(nextCompany);
+      setRates(snapshot.rates);
+      setDisplayCur(snapshot.displayCur);
+      commitEntries(snapshot.entries);
+      setCompanies((cur) => {
+        const updated = cur.map((c) => c.id === activeCompanyIdRef.current ? { ...c, name: nextCompany.name, baseCurrency: nextCompany.baseCurrency } : c);
+        void saveCompaniesRegistry({ activeCompanyId: activeCompanyIdRef.current, companies: updated }).catch(() => {});
+        return updated;
+      });
+      setStorageError(null);
+      saveFailedRef.current = false;
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "فشلت استعادة النسخة الاحتياطية." };
+    } finally {
+      migrationLock.current = false;
+    }
+  }, [company, commitEntries]);
 
   const openModal = useCallback((m: ModalState) => { setQuickSheet(false); setPalette(false); setModals((s) => [...s, m]); }, []);
   const closeModal = useCallback(() => setModals((s) => s.slice(0, -1)), []);
@@ -364,15 +1455,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [palette, modals.length, assistant, mobileNav, openModal, closeModal]);
 
   const value: Ctx = {
-    entries, accounts, parties, items, warehouses, company,
-    addAccount, updateAccount, addParty, updateParty, setPartyActive, addItem, addWarehouse,
-    updateCompany, previewCurrencyMigration, migrateBaseCurrency,
-    rates, setRate, displayCur, setDisplayCur, money, alerts, readAlerts, markAlertsRead,
-    submitEntry, postDraft, reverseEntry, toast, toasts, dismissToast,
+    entries, accounts, parties, items, warehouses, costCenters, fixedAssets, employees, payrollRuns,
+    posShifts, boms, productionOrders, localUsers, branches, activeCompanyId, companies,
+    addBranch, setBranchActive, switchBranch,
+    createCompanyWorkspace, switchCompanyWorkspace, deleteCompanyWorkspace,
+    addItem, updateItem, addWarehouse,
+    addCostCenter, updateCostCenter, setCostCenterActive,
+    addFixedAsset, postMonthlyDepreciation, disposeFixedAsset,
+    addEmployee, updateEmployee, setEmployeeActive,
+    postPayrollAccrual, payPayrollRun,
+    openPosShift, checkoutPos, closePosShift,
+    addBom, setBomActive, executeProductionOrder,
+    addLocalUser, setLocalUserActive, switchActiveUser,
+    importAccountsBatch, importPartiesBatch, importItemsBatch,
+    addParty, updateParty, setPartyActive, addAccount, updateAccount, company, updateCompany, rates, setRate, displayCur, setDisplayCur, money, alerts, readAlerts, markAlertsRead,
+    submitEntry, updateDraft, deleteDraft, postDraft, postDraftsBatch, reverseEntry, toast, toasts, dismissToast,
     modals, openModal, closeModal, closeAllModals,
     sidebarCollapsed: collapsed, toggleSidebar: () => setCollapsed((v) => !v),
     mobileNav, setMobileNav, palette, setPalette, assistant, setAssistant, quickSheet, setQuickSheet,
-    storageReady, storageError,
+    storageReady, storageError, previewCurrencyMigration, migrateBaseCurrency,
+    getCurrentSnapshot, restoreBackup, updateClosedThrough,
   };
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }
