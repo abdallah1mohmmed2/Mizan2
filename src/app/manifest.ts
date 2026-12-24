@@ -1,5 +1,7 @@
 import type { MetadataRoute } from "next";
 
+export const revalidate = 86400;
+
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
