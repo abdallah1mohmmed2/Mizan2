@@ -18,7 +18,7 @@ export function StockVouchersSection({ itemMeta }: { itemMeta: Record<string, It
   const { items, warehouses, entries, accounts, company, submitEntry, reverseEntry, openModal, toast } = useApp();
   const activeWh = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
   const activeItems = useMemo(() => items.filter((i) => i.active !== false), [items]);
-  const leafAccounts = useMemo(() => accounts.filter((a) => a.leaf), [accounts]);
+  const leafAccounts = useMemo(() => accounts.filter((account) => account.leaf && (stockAction === "stockIn" ? ["revenue", "equity", "liability"].includes(account.type) : account.type === "expense")), [accounts, stockAction]);
 
   // Voucher state
   const [stockAction, setStockAction] = useState<"stockIn" | "stockOut">("stockIn");
