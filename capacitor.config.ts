@@ -4,7 +4,6 @@ const config: CapacitorConfig = {
   appId: "com.mizan.smart",
   appName: "ميزان الذكي",
   webDir: "out",
-  bundledWebRuntime: false,
   server: {
     androidScheme: "https",
   },
