@@ -33,14 +33,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Verify preinstalled Android SDK
+      - name: Locate Android SDK command-line tools
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          test -n "$ANDROID_HOME"
-          sdkmanager --version
-          yes | sdkmanager --licenses >/dev/null
+          test -d "$ANDROID_HOME"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "$SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
       - name: Install JavaScript dependencies
         run: npm install --no-audit --no-fund
       - name: Build fully local web assets
