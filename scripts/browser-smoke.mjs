@@ -107,6 +107,28 @@ try {
   await page.getByRole("spinbutton", { name: "الرصيد الافتتاحي" }).fill("840");
   await page.getByRole("button", { name: "حفظ الصنف" }).click();
   await page.getByText(/تمت إضافة الصنف/).waitFor();
+  // Ensure the item and its opening-stock journal are durable before the full page navigation.
+  await page.waitForFunction((code) => new Promise((resolve) => {
+    const request = indexedDB.open("mizan-smart-erp", 2);
+    request.onerror = () => resolve(false);
+    request.onsuccess = () => {
+      const db = request.result;
+      const read = db.transaction("app-state", "readonly").objectStore("app-state").get("primary");
+      read.onsuccess = () => {
+        const snapshot = read.result;
+        const savedItem = snapshot?.items?.some((item) => item.code === code) ?? false;
+        const savedOpening = snapshot?.entries?.some((entry) =>
+          entry.status === "posted" &&
+          entry.type === "opening" &&
+          entry.document?.kind === "stockIn" &&
+          entry.document.lines?.some((line) => line.itemCode === code && line.quantity === 840)
+        ) ?? false;
+        db.close();
+        resolve(savedItem && savedOpening);
+      };
+      read.onerror = () => { db.close(); resolve(false); };
+    };
+  }), itemCode, { timeout: 10000 });
 
   // Exercise a real sales invoice and verify that it reduces the stock ledger.
   await page.goto(`${baseUrl}/sales`, { waitUntil: "domcontentloaded" });
@@ -153,7 +175,7 @@ try {
   assert.ok(supplierValue, "The newly created supplier should appear in the purchase selector.");
   await supplierSelect.selectOption(supplierValue);
   await page.getByLabel("المستودع").selectOption(warehouseValue);
-  await page.locator("tbody select").first().selectOption("P001");
+  await page.locator("tbody select").first().selectOption(itemCode);
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
   await page.getByText("تم ترحيل الفاتورة", { exact: true }).waitFor();
