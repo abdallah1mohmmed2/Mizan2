@@ -56,9 +56,12 @@ try {
   await page.getByRole("button", { name: /قيد مركب/ }).click();
   await page.getByRole("heading", { name: "قيد يومية جديد" }).waitFor();
   await page.locator('input[placeholder*="مثال: تسوية"]').fill(description);
-  const accountSelects = page.locator('select[aria-label="الحساب"]');
-  await accountSelects.nth(0).selectOption("1101");
-  await accountSelects.nth(1).selectOption("4101");
+  const accountInputs = page.locator('input[aria-label="الحساب"]');
+  for (const [index, code] of [[0, "1101"], [1, "4101"]]) {
+    const accountInput = accountInputs.nth(index);
+    await accountInput.fill(code);
+    await page.getByRole("button").filter({ hasText: code }).last().click();
+  }
   await page.locator('input[aria-label="مدين"]').nth(0).fill("5000");
   await page.locator('input[aria-label="دائن"]').nth(1).fill("5000");
   const postButton = page.getByRole("button", { name: "ترحيل القيد", exact: true });
