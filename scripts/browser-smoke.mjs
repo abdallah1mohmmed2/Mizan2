@@ -94,6 +94,20 @@ try {
   await page.getByRole("button", { name: "حفظ", exact: true }).click();
   await page.getByText(/تم إضافة مورد جديد/).waitFor();
 
+  // Create an item with an opening balance so this test does not depend on demo inventory.
+  const itemCode = `E2E-${Date.now()}`;
+  const itemName = `صنف اختبار آلي ${Date.now()}`;
+  await page.goto(`${baseUrl}/items`, { waitUntil: "domcontentloaded" });
+  await page.getByLabel("اسم الصنف *").fill(itemName);
+  await page.getByLabel(/التكلفة/).fill("10");
+  await page.getByLabel(/سعر البيع/).fill("15");
+  await page.getByRole("button", { name: /الرمز والقسم والصورة/ }).click();
+  await page.getByLabel("رمز الصنف (تلقائي إذا ترك فارغاً)").fill(itemCode);
+  await page.getByRole("button", { name: /رصيد افتتاحي وحد الطلب/ }).click();
+  await page.getByLabel("الرصيد الافتتاحي").fill("840");
+  await page.getByRole("button", { name: "حفظ الصنف" }).click();
+  await page.getByText(/تمت إضافة الصنف/).waitFor();
+
   // Exercise a real sales invoice and verify that it reduces the stock ledger.
   await page.goto(`${baseUrl}/sales`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "فواتير المبيعات" }).waitFor();
@@ -109,7 +123,7 @@ try {
   );
   assert.ok(warehouseValue, "A default active warehouse should be available.");
   await warehouseSelect.selectOption(warehouseValue);
-  await page.locator("tbody select").first().selectOption("P001");
+  await page.locator("tbody select").first().selectOption(itemCode);
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
   await page.getByText(/تم ترحيل الفاتورة .* بنجاح/).waitFor();
@@ -117,9 +131,9 @@ try {
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
-  const stockRowAfterSale = page.getByRole("row").filter({ hasText: "P001" });
+  const stockRowAfterSale = page.getByRole("row").filter({ hasText: itemCode });
   await stockRowAfterSale.waitFor();
-  assert.match(await stockRowAfterSale.innerText(), /839/, "Sales invoice should decrease P001 stock from 840 to 839.");
+  assert.match(await stockRowAfterSale.innerText(), /839/, "Sales invoice should decrease the item stock from 840 to 839.");
 
   // Exercise a purchase invoice and verify that it restores one unit.
   await page.goto(`${baseUrl}/purchases`, { waitUntil: "domcontentloaded" });
@@ -148,7 +162,7 @@ try {
         const saved = snapshot?.entries?.some((entry) =>
           entry.status === "posted" &&
           entry.document?.kind === "purchase" &&
-          entry.document.lines?.some((line) => line.itemCode === "P001" && line.quantity === 1)
+          entry.document.lines?.some((line) => line.itemCode === itemCode && line.quantity === 1)
         ) ?? false;
         db.close();
         resolve(saved);
@@ -159,10 +173,10 @@ try {
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
-  const stockRowAfterPurchase = page.getByRole("row").filter({ hasText: "P001" });
+  const stockRowAfterPurchase = page.getByRole("row").filter({ hasText: itemCode });
   await stockRowAfterPurchase.waitFor();
   console.log("Inventory row after purchase:", await stockRowAfterPurchase.innerText());
-  assert.match(await stockRowAfterPurchase.innerText(), /840/, "Purchase invoice should restore P001 stock to 840.");
+  assert.match(await stockRowAfterPurchase.innerText(), /840/, "Purchase invoice should restore item stock to 840.");
 
   // Exercise a protected currency migration in this isolated browser profile.
   await page.goto(`${baseUrl}/company`, { waitUntil: "domcontentloaded" });
