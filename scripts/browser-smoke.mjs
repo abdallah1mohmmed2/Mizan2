@@ -86,28 +86,6 @@ try {
   await page.getByRole("button", { name: "حفظ", exact: true }).click();
   await page.getByText(/تم إضافة عميل جديد/).waitFor();
 
-  // Seed a supplier too so purchase smoke coverage is independent of demo records.
-  const supplierName = `مورد اختبار آلي ${Date.now()}`;
-  await page.getByRole("button", { name: "الموردون", exact: true }).click();
-  await page.getByRole("button", { name: "إضافة مورد جديد" }).click();
-  await page.getByLabel("اسم الحساب *").fill(supplierName);
-  await page.getByRole("button", { name: "حفظ", exact: true }).click();
-  await page.getByText(/تم إضافة مورد جديد/).waitFor();
-  await page.waitForFunction((name) => new Promise((resolve) => {
-    const request = indexedDB.open("mizan-smart-erp", 2);
-    request.onerror = () => resolve(false);
-    request.onsuccess = () => {
-      const db = request.result;
-      const read = db.transaction("app-state", "readonly").objectStore("app-state").get("primary");
-      read.onsuccess = () => {
-        const saved = read.result?.parties?.some((party) => party.name === name && party.kind === "supplier") ?? false;
-        db.close();
-        resolve(saved);
-      };
-      read.onerror = () => { db.close(); resolve(false); };
-    };
-  }), supplierName, { timeout: 10000 });
-
   // Create an item with an opening balance so this test does not depend on demo inventory.
   let itemCode = `E2E-${Date.now()}`;
   const itemName = `صنف اختبار آلي ${Date.now()}`;
@@ -182,6 +160,13 @@ try {
   // Exercise a purchase invoice and verify that it restores one unit.
   await page.goto(`${baseUrl}/purchases`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "فواتير المشتريات" }).waitFor();
+  // Create the supplier from the purchase screen to avoid relying on pre-seeded parties.
+  const supplierName = `مورد اختبار آلي ${Date.now()}`;
+  await page.getByRole("button", { name: "مورد سريع" }).click();
+  await page.getByLabel("اسم الحساب *").fill(supplierName);
+  await page.getByRole("button", { name: "حفظ", exact: true }).click();
+  await page.getByText(/تم إضافة مورد جديد/).waitFor();
+
   const supplierSelect = page.getByLabel("المورد");
   const supplierValue = await supplierSelect.locator("option").evaluateAll((options, name) =>
     options.find((option) => option.textContent?.includes(name))?.value ?? "", supplierName
