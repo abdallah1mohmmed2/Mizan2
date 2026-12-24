@@ -95,7 +95,7 @@ try {
   await page.getByText(/تم إضافة مورد جديد/).waitFor();
 
   // Create an item with an opening balance so this test does not depend on demo inventory.
-  const itemCode = `E2E-${Date.now()}`;
+  let itemCode = `E2E-${Date.now()}`;
   const itemName = `صنف اختبار آلي ${Date.now()}`;
   await page.goto(`${baseUrl}/items`, { waitUntil: "domcontentloaded" });
   await page.getByLabel("اسم الصنف *").fill(itemName);
@@ -123,7 +123,15 @@ try {
   );
   assert.ok(warehouseValue, "A default active warehouse should be available.");
   await warehouseSelect.selectOption(warehouseValue);
-  await page.locator("tbody select").first().selectOption(itemCode);
+  const salesItemSelect = page.locator("tbody select").first();
+  const salesItemOptions = await salesItemSelect.locator("option").evaluateAll((options) =>
+    options.map((option) => ({ value: option.value, text: option.textContent ?? "" }))
+  );
+  console.log("Sales item options:", salesItemOptions);
+  const matchingSalesItem = salesItemOptions.find((option) => option.text.includes(itemName));
+  assert.ok(matchingSalesItem?.value, `Created item not present in sales selector: ${JSON.stringify(salesItemOptions)}`);
+  itemCode = matchingSalesItem.value;
+  await salesItemSelect.selectOption(itemCode);
   await page.locator('tbody input[type="number"]').first().fill("1");
   await page.getByRole("button").filter({ hasText: /ترحيل/ }).last().click();
   await page.getByText("تم ترحيل الفاتورة", { exact: true }).waitFor();
