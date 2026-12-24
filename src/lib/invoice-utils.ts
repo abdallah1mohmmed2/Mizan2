@@ -1,7 +1,7 @@
 import type { Item, JEntry, JLine, SourceDocumentLine } from "./demo-data";
 import { round2, type CurCode } from "./format";
 import { entryTotalBase } from "./accounting";
-import { getInvoiceAllocatedAmount } from "./voucher-utils";
+import { getInvoicePaymentAllocatedAmount, getInvoiceReturnAmount } from "./voucher-utils";
 
 export type InvoiceKind = "sale" | "purchase";
 export type InvoiceMode = "items" | "free";
@@ -200,6 +200,7 @@ export function getInvoiceEffectiveAmounts(
   total: number;
   initialPaid: number;
   settledAfter: number;
+  returnedAmount: number;
   paidAmount: number;
   dueAmount: number;
   payStatus: InvoicePayStatus;
@@ -207,17 +208,18 @@ export function getInvoiceEffectiveAmounts(
   const doc = entry.document;
   const total = getInvoiceDocTotal(entry);
   if (!doc) {
-    return { total: 0, initialPaid: 0, settledAfter: 0, paidAmount: 0, dueAmount: 0, payStatus: "paid" };
+    return { total: 0, initialPaid: 0, settledAfter: 0, returnedAmount: 0, paidAmount: 0, dueAmount: 0, payStatus: "paid" };
   }
   const initialPaid = round2(doc.paidAmount);
-  const settledAfter =
-    entry.status === "posted" && !entry.reversedBy
-      ? getInvoiceAllocatedAmount(allEntries, entry.id)
-      : 0;
+  const activePosted = entry.status === "posted" && !entry.reversedBy;
+  const settledAfter = activePosted ? getInvoicePaymentAllocatedAmount(allEntries, entry.id) : 0;
+  const returnedAmount = activePosted ? getInvoiceReturnAmount(allEntries, entry.id) : 0;
+  // Keep cash collected distinct from returned goods. Returns reduce the receivable,
+  // while only receipts/payments increase the collected/paid amount.
   const paidAmount = round2(Math.min(total, initialPaid + settledAfter));
-  const dueAmount = round2(Math.max(0, doc.dueAmount - settledAfter));
+  const dueAmount = round2(Math.max(0, doc.dueAmount - settledAfter - returnedAmount));
   const payStatus = classifyInvoicePayStatus(paidAmount, dueAmount);
-  return { total, initialPaid, settledAfter, paidAmount, dueAmount, payStatus };
+  return { total, initialPaid, settledAfter, returnedAmount, paidAmount, dueAmount, payStatus };
 }
 
 export function isInvoiceOverdue(
@@ -281,11 +283,13 @@ export function summarizeInvoiceRegister(
   totalBase: number;
   paidBase: number;
   dueBase: number;
+  returnedBase: number;
   draftCount: number;
 } {
   let totalBase = 0;
   let paidBase = 0;
   let dueBase = 0;
+  let returnedBase = 0;
   let draftCount = 0;
 
   for (const e of entries) {
@@ -301,6 +305,7 @@ export function summarizeInvoiceRegister(
     totalBase += entryTotalBase(e) > 0 ? round2((doc.paidAmount + doc.dueAmount) * rate) : 0;
     paidBase += round2(eff.paidAmount * rate);
     dueBase += round2(eff.dueAmount * rate);
+    returnedBase += round2(eff.returnedAmount * rate);
   }
 
   return {
@@ -308,6 +313,7 @@ export function summarizeInvoiceRegister(
     totalBase: round2(totalBase),
     paidBase: round2(paidBase),
     dueBase: round2(dueBase),
+    returnedBase: round2(returnedBase),
     draftCount,
   };
 }
@@ -330,6 +336,7 @@ export function exportInvoicesCsv(
     isSale ? "العميل" : "المورد",
     "العملة",
     "الإجمالي",
+    "المرتجع",
     isSale ? "المحصّل" : "المدفوع",
     "المتبقي",
     "الحالة",
@@ -356,6 +363,7 @@ export function exportInvoicesCsv(
       doc.partyName,
       e.cur,
       eff.total.toFixed(2),
+      eff.returnedAmount.toFixed(2),
       eff.paidAmount.toFixed(2),
       eff.dueAmount.toFixed(2),
       status,

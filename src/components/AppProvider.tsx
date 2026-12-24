@@ -520,6 +520,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (patch.name !== undefined && !patch.name.trim()) return { ok: false, error: "اسم الأصل مطلوب." };
     if (patch.usefulLifeMonths !== undefined && (!Number.isFinite(patch.usefulLifeMonths) || patch.usefulLifeMonths < 1)) return { ok: false, error: "العمر الإنتاجي يجب أن يكون شهراً على الأقل." };
     if (patch.salvageValue !== undefined && (!Number.isFinite(patch.salvageValue) || patch.salvageValue < 0 || patch.salvageValue > existing.cost)) return { ok: false, error: "قيمة الخردة غير صالحة." };
+    const depreciationAssumptionsChanged =
+      (patch.method !== undefined && patch.method !== existing.method) ||
+      (patch.usefulLifeMonths !== undefined && patch.usefulLifeMonths !== existing.usefulLifeMonths) ||
+      (patch.salvageValue !== undefined && patch.salvageValue !== existing.salvageValue);
+    if (depreciationAssumptionsChanged) {
+      const activeEntryIds = new Set(entriesRef.current
+        .filter((entry) => entry.status === "posted" && !entry.reversedBy)
+        .map((entry) => entry.id));
+      const hasPostedDepreciation = existing.accumulatedOpening > 0.005 ||
+        (existing.depreciationHistory ?? []).some((history) => activeEntryIds.has(history.entryId));
+      if (hasPostedDepreciation) {
+        return { ok: false, error: "لا يمكن تغيير طريقة الإهلاك أو العمر الإنتاجي أو قيمة الخردة بعد ترحيل إهلاك. استخدم إجراء تصحيح محاسبياً موثقاً بدلاً من تغيير أساس الأصول بأثر رجعي." };
+      }
+    }
     setFixedAssets((current) => current.map((a) => a.id === id ? {
       ...a,
       ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),

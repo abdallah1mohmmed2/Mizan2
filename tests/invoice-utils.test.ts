@@ -5,6 +5,7 @@ import {
   classifyInvoicePayStatus,
   computeInvoiceTotals,
   filterInvoiceRegister,
+  getInvoiceEffectiveAmounts,
   summarizeInvoiceRegister,
 } from "../src/lib/invoice-utils";
 import type { JEntry } from "../src/lib/demo-data";
@@ -128,4 +129,63 @@ test("filterInvoiceRegister and summarizeInvoiceRegister classify pay status, dr
   assert.equal(sum.draftCount, 1);
   assert.equal(sum.paidBase, 5000);
   assert.equal(sum.dueBase, 0);
+});
+
+
+test("invoice returns reduce outstanding debt but are not counted as cash collected", () => {
+  const invoice: JEntry = {
+    id: "INV-1", no: "SI-1", date: "2026-12-01", desc: "فاتورة بيع",
+    type: "sales", cur: "YER", rate: 1, status: "posted", auto: true, user: "test",
+    lines: [{ acc: "1121", dr: 80, cr: 0, party: "P1" }, { acc: "4101", dr: 0, cr: 100 }],
+    document: { kind: "sale", partyId: "P1", partyName: "عميل", paidAmount: 20, dueAmount: 80, lines: [] },
+  };
+  const receipt: JEntry = {
+    id: "RC-1", no: "RC-1", date: "2026-12-02", desc: "قبض",
+    type: "receipt", cur: "YER", rate: 1, status: "posted", auto: true, user: "test",
+    lines: [{ acc: "1101", dr: 30, cr: 0 }, { acc: "1121", dr: 0, cr: 30, party: "P1" }],
+    document: { kind: "receipt", partyId: "P1", partyName: "عميل", paidAmount: 30, dueAmount: 0, originalEntryId: "INV-1", allocatedAmount: 30, lines: [] },
+  };
+  const returned: JEntry = {
+    id: "RET-1", no: "RET-1", date: "2026-12-03", desc: "مرتجع",
+    type: "return", cur: "YER", rate: 1, status: "posted", auto: true, user: "test",
+    lines: [{ acc: "4102", dr: 10, cr: 0 }, { acc: "1121", dr: 0, cr: 10, party: "P1" }],
+    document: {
+      kind: "salesReturn", partyId: "P1", partyName: "عميل", paidAmount: 0, dueAmount: 0,
+      originalEntryId: "INV-1",
+      lines: [{ itemCode: "I1", itemName: "صنف", unit: "حبة", quantity: 1, unitPrice: 10, lineTotal: 10 }],
+    },
+  };
+
+  const effective = getInvoiceEffectiveAmounts([invoice, receipt, returned], invoice);
+  assert.equal(effective.total, 100);
+  assert.equal(effective.initialPaid, 20);
+  assert.equal(effective.settledAfter, 30);
+  assert.equal(effective.returnedAmount, 10);
+  assert.equal(effective.paidAmount, 50);
+  assert.equal(effective.dueAmount, 40);
+  assert.equal(effective.payStatus, "partial");
+});
+
+test("a return against a fully paid invoice does not erase its cash collection", () => {
+  const invoice: JEntry = {
+    id: "INV-2", no: "SI-2", date: "2026-12-01", desc: "فاتورة مدفوعة",
+    type: "sales", cur: "YER", rate: 1, status: "posted", auto: true, user: "test",
+    lines: [{ acc: "1101", dr: 100, cr: 0 }, { acc: "4101", dr: 0, cr: 100 }],
+    document: { kind: "sale", partyId: "P1", partyName: "عميل", paidAmount: 100, dueAmount: 0, lines: [] },
+  };
+  const returned: JEntry = {
+    id: "RET-2", no: "RET-2", date: "2026-12-03", desc: "مرتجع بعد السداد",
+    type: "return", cur: "YER", rate: 1, status: "posted", auto: true, user: "test",
+    lines: [{ acc: "4102", dr: 30, cr: 0 }, { acc: "1121", dr: 0, cr: 30, party: "P1" }],
+    document: {
+      kind: "salesReturn", partyId: "P1", partyName: "عميل", paidAmount: 0, dueAmount: 0,
+      originalEntryId: "INV-2",
+      lines: [{ itemCode: "I1", itemName: "صنف", unit: "حبة", quantity: 3, unitPrice: 10, lineTotal: 30 }],
+    },
+  };
+  const effective = getInvoiceEffectiveAmounts([invoice, returned], invoice);
+  assert.equal(effective.returnedAmount, 30);
+  assert.equal(effective.paidAmount, 100);
+  assert.equal(effective.dueAmount, 0);
+  assert.equal(effective.payStatus, "paid");
 });

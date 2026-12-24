@@ -62,28 +62,42 @@ export interface VoucherSummary {
   netBase: number;
 }
 
-/** Calculates total settled amount allocated to a specific invoice (receipts/payments + returns). */
-export function getInvoiceAllocatedAmount(entries: JEntry[], invoiceId: string): number {
+/** Cash/bank settlements allocated to an invoice; excludes returns. */
+export function getInvoicePaymentAllocatedAmount(entries: JEntry[], invoiceId: string): number {
   let total = 0;
   for (const entry of entries) {
     if (entry.status !== "posted" || entry.reversedBy || !entry.document) continue;
     const doc = entry.document;
-    if (doc.kind === "receipt" || doc.kind === "payment") {
-      if (doc.allocations && doc.allocations.length > 0) {
-        for (const a of doc.allocations) {
-          if (a.entryId === invoiceId) total += a.amount;
-        }
-      } else if (doc.originalEntryId === invoiceId) {
-        total += doc.allocatedAmount ?? doc.paidAmount ?? 0;
+    if (doc.kind !== "receipt" && doc.kind !== "payment") continue;
+    if (doc.allocations && doc.allocations.length > 0) {
+      for (const allocation of doc.allocations) {
+        if (allocation.entryId === invoiceId) total += allocation.amount;
       }
-    } else if (
-      (doc.kind === "salesReturn" || doc.kind === "purchaseReturn") &&
-      doc.originalEntryId === invoiceId
-    ) {
-      total += doc.lines.reduce((s, l) => s + l.lineTotal, 0);
+    } else if (doc.originalEntryId === invoiceId) {
+      total += doc.allocatedAmount ?? doc.paidAmount ?? 0;
     }
   }
   return round2(total);
+}
+
+/** Posted returns reduce the invoice's outstanding amount, but are not cash collections. */
+export function getInvoiceReturnAmount(entries: JEntry[], invoiceId: string): number {
+  let total = 0;
+  for (const entry of entries) {
+    if (entry.status !== "posted" || entry.reversedBy || !entry.document) continue;
+    const doc = entry.document;
+    if ((doc.kind === "salesReturn" || doc.kind === "purchaseReturn") && doc.originalEntryId === invoiceId) {
+      total += doc.lines.reduce((sum, line) => sum + line.lineTotal, 0);
+    }
+  }
+  return round2(total);
+}
+
+/** Total invoice allocations used by FIFO outstanding-balance calculations. */
+export function getInvoiceAllocatedAmount(entries: JEntry[], invoiceId: string): number {
+  return round2(
+    getInvoicePaymentAllocatedAmount(entries, invoiceId) + getInvoiceReturnAmount(entries, invoiceId),
+  );
 }
 
 /** Returns ONLY posted, non-reversed sales/purchase invoices that still have an open due balance. */

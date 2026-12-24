@@ -1191,7 +1191,7 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
       </section>
 
       {/* Register KPI Strip */}
-      <div className="no-print grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+      <div className="no-print grid grid-cols-2 gap-2.5 sm:grid-cols-5">
         <div className="rounded-xl border border-line bg-white px-3.5 py-2.5">
           <div className="text-[11px] font-semibold text-muted">عدد الفواتير</div>
           <div className="num mt-0.5 text-base font-extrabold text-navy-900">{summary.count}</div>
@@ -1199,6 +1199,10 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
         <div className="rounded-xl border border-line bg-white px-3.5 py-2.5">
           <div className="text-[11px] font-semibold text-muted">إجمالي المرحّلة</div>
           <div className="num mt-0.5 text-base font-extrabold text-navy-900">{money(summary.totalBase)}</div>
+        </div>
+        <div className="rounded-xl border border-line bg-white px-3.5 py-2.5">
+          <div className="text-[11px] font-semibold text-muted">المرتجعات</div>
+          <div className="num mt-0.5 text-base font-extrabold text-warn">{money(summary.returnedBase)}</div>
         </div>
         <div className="rounded-xl border border-line bg-white px-3.5 py-2.5">
           <div className="text-[11px] font-semibold text-muted">{isSale ? "المحصّل" : "المدفوع"}</div>
@@ -1272,7 +1276,8 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
                 <th className="px-3 py-2.5">رقم الفاتورة</th>
                 <th className="px-3 py-2.5">الطرف</th>
                 <th className="px-3 py-2.5">الإجمالي</th>
-                <th className="px-3 py-2.5">المدفوع</th>
+                <th className="px-3 py-2.5">المرتجع</th>
+                <th className="px-3 py-2.5">{isSale ? "المحصّل" : "المدفوع"}</th>
                 <th className="px-3 py-2.5">المتبقي</th>
                 <th className="px-3 py-2.5 text-center">الحالة</th>
                 <th className="no-print px-3 py-2.5 text-center">إجراءات</th>
@@ -1311,7 +1316,8 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
                       )}
                     </td>
                     <td className="num whitespace-nowrap px-3 py-2.5 font-bold">{fmtMoney(eff.total, entry.cur)}</td>
-                    <td className="num whitespace-nowrap px-3 py-2.5 text-ok" title={eff.settledAfter > 0 ? `منها ${fmtMoney(eff.settledAfter, entry.cur)} تسويات/مرتجعات لاحقة` : undefined}>
+                    <td className="num whitespace-nowrap px-3 py-2.5 text-warn">{fmtMoney(eff.returnedAmount, entry.cur)}</td>
+                    <td className="num whitespace-nowrap px-3 py-2.5 text-ok" title={eff.settledAfter > 0 ? `منها ${fmtMoney(eff.settledAfter, entry.cur)} ${isSale ? "تحصيلات" : "سداد"} لاحقة` : undefined}>
                       {fmtMoney(eff.paidAmount, entry.cur)}
                     </td>
                     <td className="num whitespace-nowrap px-3 py-2.5 text-bad">{fmtMoney(eff.dueAmount, entry.cur)}</td>

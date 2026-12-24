@@ -163,24 +163,34 @@ export function hasActiveDepreciationForPeriod(asset: FixedAsset, entries: JEntr
   return (asset.depreciationHistory ?? []).some((h) => h.period === period && activeIds.has(h.entryId));
 }
 
+function monthIndex(period: string): number {
+  const [year, month] = period.split("-").map(Number);
+  return year * 12 + month - 1;
+}
+
+function depreciationAmountForPeriod(asset: FixedAsset, accumulated: number, period: string): number {
+  const depreciable = round2(asset.cost - asset.salvageValue);
+  const remaining = round2(depreciable - accumulated);
+  if (remaining <= 0.005 || asset.usefulLifeMonths <= 0) return 0;
+
+  if (asset.method === "decliningBalance") {
+    const elapsedMonths = Math.max(1, monthIndex(period) - monthIndex(asset.purchaseDate.slice(0, 7)) + 1);
+    const remainingLife = Math.max(1, asset.usefulLifeMonths - elapsedMonths + 1);
+    const declining = round2((asset.cost - accumulated) * Math.min(1, 2 / asset.usefulLifeMonths));
+    const straightLineRemaining = round2(remaining / remainingLife);
+    return round2(Math.min(Math.max(0.01, declining, straightLineRemaining), remaining));
+  }
+
+  const monthly = round2(depreciable / asset.usefulLifeMonths);
+  return round2(Math.min(monthly, remaining));
+}
+
 export function calculateMonthlyDepreciation(asset: FixedAsset, entries: JEntry[], period: string): number {
   if (asset.status !== "active") return 0;
   if (!/^\d{4}-\d{2}$/.test(period)) return 0;
   if (period < asset.purchaseDate.slice(0, 7)) return 0;
   if (hasActiveDepreciationForPeriod(asset, entries, period)) return 0;
-  const depreciable = round2(asset.cost - asset.salvageValue);
-  if (depreciable <= 0 || asset.usefulLifeMonths <= 0) return 0;
-  const accumulated = assetAccumulatedDepreciation(asset, entries);
-  const remaining = round2(depreciable - accumulated);
-  if (remaining <= 0.005) return 0;
-  if (asset.method === "decliningBalance") {
-    const currentNbv = round2(asset.cost - accumulated);
-    const monthlyRate = Math.min(1, 2 / asset.usefulLifeMonths);
-    const amount = round2(currentNbv * monthlyRate);
-    return round2(Math.min(Math.max(0.01, amount), remaining));
-  }
-  const monthly = round2(depreciable / asset.usefulLifeMonths);
-  return round2(Math.min(monthly, remaining));
+  return depreciationAmountForPeriod(asset, assetAccumulatedDepreciation(asset, entries), period);
 }
 
 export interface AssetScheduleRow {
@@ -195,33 +205,42 @@ export function buildAssetDepreciationSchedule(asset: FixedAsset, entries: JEntr
   const rows: AssetScheduleRow[] = [];
   const depreciable = round2(asset.cost - asset.salvageValue);
   if (depreciable <= 0 || asset.usefulLifeMonths <= 0) return rows;
+
   let accum = assetAccumulatedDepreciation(asset, entries);
-  const [startY, startM] = asset.purchaseDate.slice(0, 7).split("-").map(Number);
-  const limit = Math.min(maxMonths, Math.max(asset.usefulLifeMonths, 12));
+  const activeIds = new Set(posted(entries).filter((entry) => !entry.reversedBy).map((entry) => entry.id));
+  const lastPostedPeriod = (asset.depreciationHistory ?? [])
+    .filter((history) => activeIds.has(history.entryId))
+    .map((history) => history.period)
+    .sort()
+    .at(-1);
+  const startPeriod = lastPostedPeriod
+    ? (() => {
+        const next = monthIndex(lastPostedPeriod) + 1;
+        return `${Math.floor(next / 12).toString().padStart(4, "0")}-${String((next % 12) + 1).padStart(2, "0")}`;
+      })()
+    : asset.purchaseDate.slice(0, 7);
+  const [startY, startM] = startPeriod.split("-").map(Number);
+  const limit = Math.max(0, Math.min(maxMonths, Math.max(asset.usefulLifeMonths, 12)));
   let curY = startY || new Date().getFullYear();
   let curM = startM || 1;
-  let idx = 0;
-  while (idx < limit && accum < depreciable - 0.005) {
+
+  for (let idx = 0; idx < limit && accum < depreciable - 0.005; idx += 1) {
     const period = `${String(curY).padStart(4, "0")}-${String(curM).padStart(2, "0")}`;
-    const already = hasActiveDepreciationForPeriod(asset, entries, period);
-    if (!already) {
-      const remaining = round2(depreciable - accum);
-      const raw = asset.method === "decliningBalance"
-        ? round2((asset.cost - accum) * Math.min(1, 2 / asset.usefulLifeMonths))
-        : round2(depreciable / asset.usefulLifeMonths);
-      const amt = round2(Math.min(Math.max(0.01, raw), remaining));
-      accum = round2(accum + amt);
-      rows.push({
-        monthIndex: rows.length + 1,
-        period,
-        amount: amt,
-        accumulated: accum,
-        nbv: round2(Math.max(asset.salvageValue, asset.cost - accum)),
-      });
+    if (!hasActiveDepreciationForPeriod(asset, entries, period)) {
+      const amount = depreciationAmountForPeriod(asset, accum, period);
+      if (amount > 0) {
+        accum = round2(accum + amount);
+        rows.push({
+          monthIndex: rows.length + 1,
+          period,
+          amount,
+          accumulated: accum,
+          nbv: round2(Math.max(asset.salvageValue, asset.cost - accum)),
+        });
+      }
     }
     curM += 1;
     if (curM > 12) { curM = 1; curY += 1; }
-    idx += 1;
   }
   return rows;
 }
