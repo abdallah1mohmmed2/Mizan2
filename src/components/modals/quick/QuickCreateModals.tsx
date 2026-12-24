@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { Capacitor } from "@capacitor/core";
+import { Contacts } from "@capacitor-community/contacts";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronUp, Contact, Edit3, PackagePlus, Plus, Trash2, UserPlus } from "lucide-react";
 import { useApp } from "../../AppProvider";
@@ -42,22 +44,23 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
   const [errors, setErrors] = useState<string[]>([]);
 
   const importContact = async () => {
-    const nav = typeof navigator !== "undefined" ? (navigator as unknown as {
-      contacts?: { select: (props: string[], opts?: { multiple?: boolean }) => Promise<Array<{ name?: string[]; tel?: string[] }>> };
-    }) : undefined;
-    if (!nav?.contacts?.select) {
-      toast("info", "استيراد جهات الاتصال يعمل في نسخة الأندرويد / Chrome للهاتف", "يمكنك كتابة الاسم والرقم مباشرة هنا.");
+    if (!Capacitor.isNativePlatform()) {
+      toast("info", "استيراد جهات الاتصال متاح في تطبيق الهاتف المثبت", "يمكنك كتابة الاسم والرقم مباشرة في نسخة الويب.");
       return;
     }
     try {
-      const picked = await nav.contacts.select(["name", "tel"], { multiple: false });
-      if (picked[0]) {
-        if (picked[0].name?.[0]) setName(picked[0].name[0]);
-        if (picked[0].tel?.[0]) setPhone(picked[0].tel[0]);
-        toast("success", "تم استيراد جهة الاتصال");
-      }
+      const { contact } = await Contacts.pickContact({
+        projection: { name: true, phones: true },
+      });
+      const displayName = contact.name?.display?.trim()
+        || [contact.name?.given, contact.name?.middle, contact.name?.family].filter(Boolean).join(" ").trim();
+      const phoneNumber = contact.phones?.find((entry) => entry.number?.trim())?.number?.trim();
+      if (displayName) setName(displayName);
+      if (phoneNumber) setPhone(phoneNumber);
+      if (displayName || phoneNumber) toast("success", "تم استيراد جهة الاتصال");
+      else toast("info", "جهة الاتصال لا تحتوي على اسم أو رقم هاتف.");
     } catch {
-      toast("warn", "تم إلغاء اختيار جهة الاتصال");
+      toast("warn", "تم إلغاء اختيار جهة الاتصال أو تعذر الوصول إليها");
     }
   };
 
