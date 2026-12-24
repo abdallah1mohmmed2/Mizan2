@@ -48,15 +48,22 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
       // Use the native Android/iOS picker in the installed Capacitor app.
       // The browser Contact Picker remains a progressive enhancement for supported browsers.
       if (Capacitor.isNativePlatform()) {
-        const picked = await Contacts.pickContact();
+        const picked = await Contacts.pickContact({
+          multiple: false,
+          fields: ["displayName", "givenName", "middleName", "familyName", "phoneNumbers"],
+        });
+        const contact = picked.contacts?.[0];
+        if (!contact) {
+          toast("info", "لم يتم اختيار جهة اتصال.");
+          return;
+        }
         const contactName =
-          picked.displayName?.trim() ||
-          picked.name?.formatted?.trim() ||
-          [picked.name?.givenName, picked.name?.middleName, picked.name?.familyName]
-            .filter(Boolean)
+          contact.displayName?.trim() ||
+          [contact.givenName, contact.middleName, contact.familyName]
+            .filter((part): part is string => Boolean(part?.trim()))
             .join(" ")
             .trim();
-        const contactPhone = picked.phoneNumbers?.find((item) => item.value?.trim())?.value?.trim();
+        const contactPhone = contact.phoneNumbers?.find((item) => item.value?.trim())?.value?.trim();
         if (contactName) setName(contactName);
         if (contactPhone) setPhone(contactPhone);
         if (!contactName && !contactPhone) {
