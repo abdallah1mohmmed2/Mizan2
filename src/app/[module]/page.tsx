@@ -6,7 +6,10 @@ import { ALL_ITEMS } from "@/lib/nav";
 export const dynamicParams = false;
 
 export function generateStaticParams() {
-  return ALL_ITEMS.filter((i) => i.slug && !i.ready).map((i) => ({ module: i.slug }));
+  const planned = ALL_ITEMS.filter((i) => i.slug && !i.ready).map((i) => ({ module: i.slug }));
+  // Static export requires at least one generated parameter for this dynamic route.
+  // When every module is implemented, emit one deterministic not-found route.
+  return planned.length > 0 ? planned : [{ module: "__unavailable__" }];
 }
 
 export default async function ModulePage({ params }: { params: Promise<{ module: string }> }) {
