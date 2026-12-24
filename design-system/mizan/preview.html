@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>معاينة نظام تصميم ميزان</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{font-family:Cairo,system-ui,sans-serif;color:#1b2437;background:#f3f5f9;font-synthesis:none}
+*{box-sizing:border-box}body{margin:0;padding:24px}.wrap{max-width:1180px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:end;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+h1{font-size:25px;margin:0;color:#081c40}p{margin:4px 0;color:#66728a;font-size:13px}
+button{font:inherit;border:0;border-radius:12px;padding:10px 16px;background:#0b2554;color:white;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.card{background:white;border:1px solid #dde3ee;border-radius:18px;padding:17px;box-shadow:0 4px 18px #0f2f660d;min-width:0}
+.kpi{min-height:126px;display:flex;flex-direction:column;justify-content:space-between;border-inline-start:4px solid #2a65b5}
+.kpi small{font-weight:700;color:#66728a}.value{font-size:23px;font-weight:800;color:#081c40;direction:ltr;text-align:right;font-variant-numeric:tabular-nums}
+.delta{font-size:11px;color:#14803c;background:#e6f5ec;border-radius:8px;padding:4px 7px;width:max-content}
+.section{margin:22px 0 10px;color:#081c40;font-size:15px;font-weight:800}
+.actions{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.action{background:#fff;border:1px solid #dde3ee;color:#0b2554;min-height:58px;box-shadow:0 3px 14px #0f2f660d}
+.rows{display:grid;grid-template-columns:1.5fr 1fr;gap:14px}.line{height:11px;background:#eef2f9;border-radius:8px;margin:14px 0}.line:nth-child(2){width:82%}.line:nth-child(3){width:65%}
+.pill{display:inline-block;border-radius:8px;background:#e8f0fb;color:#2a65b5;padding:4px 8px;font-size:11px;font-weight:700}
+@media(max-width:760px){body{padding:14px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.rows{grid-template-columns:1fr}.value{font-size:19px}.card{padding:13px}.actions{gap:7px}.action{font-size:12px;padding:8px 4px}}
+</style></head>
+<body><main class="wrap">
+<header><div><h1>لوحة التحكم المالية</h1><p>شركة المثال • الفرع الرئيسي • اليوم 24 ديسمبر 2026</p></div><button>طباعة التقرير</button></header>
+<div class="grid">
+<div class="card kpi"><small>إجمالي المبيعات</small><div class="value">8,450,000</div><span class="delta">↑ 12.4% عن الفترة السابقة</span></div>
+<div class="card kpi"><small>إجمالي المشتريات</small><div class="value">3,210,000</div><span class="delta">↑ 4.2% عن الفترة السابقة</span></div>
+<div class="card kpi"><small>صافي الربح</small><div class="value">1,275,000</div><span class="pill">هذا الشهر</span></div>
+<div class="card kpi"><small>النقدية والبنوك</small><div class="value">5,820,000</div><span class="pill">3 حسابات نشطة</span></div>
+</div>
+<div class="section">العمليات السريعة</div><div class="actions">
+<button class="action">قيد يومية جديد</button><button class="action">فاتورة مبيعات</button><button class="action">فاتورة مشتريات</button>
+</div>
+<div class="section">نظرة عامة</div><div class="rows">
+<div class="card"><strong>اتجاه الأداء المالي</strong><div class="line"></div><div class="line"></div><div class="line"></div><div class="line"></div></div>
+<div class="card"><strong>التنبيهات المالية</strong><p style="margin-top:14px">لا توجد تنبيهات حرجة في المعاينة</p><span class="pill">الحالة مستقرة</span></div>
+</div></main></body></html>
