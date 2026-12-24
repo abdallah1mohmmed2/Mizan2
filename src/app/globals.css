@@ -83,7 +83,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   main { padding: 0 !important; overflow: visible !important; }
   .print-card { break-inside: avoid; box-shadow: none !important; }
   .print-flat { overflow: visible !important; max-height: none !important; }
-  body.print-modal #app-root { display: none !important; }
+  /* Keep the selected modal printable even though it is rendered inside #app-root. */
+  body.print-modal #app-root { display: block !important; }
+  body.print-modal #app-root * { visibility: hidden !important; }
+  body.print-modal #app-root .modal-root,
+  body.print-modal #app-root .modal-root * { visibility: visible !important; }
   body.print-modal .modal-root { position: static !important; display: block !important; background: #fff !important; padding: 0 !important; }
   body.print-modal .modal-panel { box-shadow: none !important; border: 0 !important; max-height: none !important; width: 100% !important; max-width: none !important; border-radius: 0 !important; }
   body.print-modal .modal-body { overflow: visible !important; max-height: none !important; }
