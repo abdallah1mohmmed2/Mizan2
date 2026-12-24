@@ -22,6 +22,7 @@
     "react-dom": "19.2.6",
     "@capacitor/core": "^7.4.3",
     "@capacitor/android": "^7.4.3",
+    "@skektec/capacitor-contacts": "8.0.11",
     "@zxing/browser": "^0.1.5",
     "capacitor-webview-print": "^7.0.0"
   },
