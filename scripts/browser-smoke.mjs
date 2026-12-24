@@ -86,6 +86,14 @@ try {
   await page.getByRole("button", { name: "حفظ", exact: true }).click();
   await page.getByText(/تم إضافة عميل جديد/).waitFor();
 
+  // Seed a supplier too so purchase smoke coverage is independent of demo records.
+  const supplierName = `مورد اختبار آلي ${Date.now()}`;
+  await page.getByRole("button", { name: "الموردون", exact: true }).click();
+  await page.getByRole("button", { name: "إضافة مورد جديد" }).click();
+  await page.getByLabel("اسم الحساب *").fill(supplierName);
+  await page.getByRole("button", { name: "حفظ", exact: true }).click();
+  await page.getByText(/تم إضافة مورد جديد/).waitFor();
+
   // Exercise a real sales invoice and verify that it reduces the stock ledger.
   await page.goto(`${baseUrl}/sales`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "فواتير المبيعات" }).waitFor();
@@ -116,7 +124,12 @@ try {
   // Exercise a purchase invoice and verify that it restores one unit.
   await page.goto(`${baseUrl}/purchases`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "فواتير المشتريات" }).waitFor();
-  await page.getByLabel("المورد").selectOption({ index: 1 });
+  const supplierSelect = page.getByLabel("المورد");
+  const supplierValue = await supplierSelect.locator("option").evaluateAll((options, name) =>
+    options.find((option) => option.textContent?.includes(name))?.value ?? "", supplierName
+  );
+  assert.ok(supplierValue, "The newly created supplier should appear in the purchase selector.");
+  await supplierSelect.selectOption(supplierValue);
   await page.getByLabel("المستودع").selectOption(warehouseValue);
   await page.locator("tbody select").first().selectOption("P001");
   await page.locator('tbody input[type="number"]').first().fill("1");
