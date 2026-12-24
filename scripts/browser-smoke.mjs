@@ -77,15 +77,6 @@ try {
   await page.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
   await page.locator("span:visible").filter({ hasText: description }).first().waitFor();
 
-  // Create a customer in the isolated browser profile; a fresh local-first database may start without parties.
-  const customerName = `عميل اختبار آلي ${Date.now()}`;
-  await page.goto(`${baseUrl}/parties`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("heading", { name: "العملاء" }).waitFor();
-  await page.getByRole("button", { name: "إضافة عميل جديد" }).click();
-  await page.getByLabel("اسم الحساب *").fill(customerName);
-  await page.getByRole("button", { name: "حفظ", exact: true }).click();
-  await page.getByText(/تم إضافة عميل جديد/).waitFor();
-
   // Create an item with an opening balance so this test does not depend on demo inventory.
   let itemCode = `E2E-${Date.now()}`;
   const itemName = `صنف اختبار آلي ${Date.now()}`;
@@ -125,6 +116,13 @@ try {
   // Exercise a real sales invoice and verify that it reduces the stock ledger.
   await page.goto(`${baseUrl}/sales`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "فواتير المبيعات" }).waitFor();
+  // Create the customer directly in the sales form; this avoids depending on demo records.
+  const customerName = `عميل اختبار آلي ${Date.now()}`;
+  await page.getByRole("button", { name: "عميل سريع" }).click();
+  await page.getByLabel("اسم الحساب *").fill(customerName);
+  await page.getByRole("button", { name: "حفظ", exact: true }).click();
+  await page.getByText(/تم إضافة عميل جديد/).waitFor();
+
   const customerSelect = page.getByLabel("العميل");
   const customerValue = await customerSelect.locator("option").evaluateAll((options, name) =>
     options.find((option) => option.textContent?.includes(name))?.value ?? "", customerName
