@@ -60,7 +60,7 @@ jobs:
           manifest = path.read_text()
           permission = '<uses-permission android:name="android.permission.CAMERA" />'
           if permission not in manifest:
-              manifest = manifest.replace('<application', permission + '\\n    <application', 1)
+              manifest = manifest.replace('<application', permission + '\n    <application', 1)
               path.write_text(manifest)
           PY
       - name: Copy web assets into Android project
