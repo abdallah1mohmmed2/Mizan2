@@ -93,6 +93,20 @@ try {
   await page.getByLabel("اسم الحساب *").fill(supplierName);
   await page.getByRole("button", { name: "حفظ", exact: true }).click();
   await page.getByText(/تم إضافة مورد جديد/).waitFor();
+  await page.waitForFunction((name) => new Promise((resolve) => {
+    const request = indexedDB.open("mizan-smart-erp", 2);
+    request.onerror = () => resolve(false);
+    request.onsuccess = () => {
+      const db = request.result;
+      const read = db.transaction("app-state", "readonly").objectStore("app-state").get("primary");
+      read.onsuccess = () => {
+        const saved = read.result?.parties?.some((party) => party.name === name && party.kind === "supplier") ?? false;
+        db.close();
+        resolve(saved);
+      };
+      read.onerror = () => { db.close(); resolve(false); };
+    };
+  }), supplierName, { timeout: 10000 });
 
   // Create an item with an opening balance so this test does not depend on demo inventory.
   let itemCode = `E2E-${Date.now()}`;
