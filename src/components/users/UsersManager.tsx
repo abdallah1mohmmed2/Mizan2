@@ -8,7 +8,7 @@ import { Badge, Btn, ErrorList, Field, Modal, Panel, inputCls } from "@/componen
 import { ROLE_LABEL, ROLE_PERMISSIONS } from "@/lib/batch3-erp";
 import { downloadCsv } from "@/lib/reports";
 import { fmtDate, localISODate } from "@/lib/format";
-import { hashLocalPin } from "@/lib/manager-auth";
+import { hashLocalPin, verifyLocalPin } from "@/lib/manager-auth";
 import type { LocalUser, UserRole } from "@/lib/demo-data";
 
 const ROLES: UserRole[] = ["admin", "accountant", "sales", "warehouse", "viewer"];
@@ -145,10 +145,16 @@ export function UsersManager() {
     if (!pinTarget || !pinTarget.pinHash) return;
     setVerifyingPin(true);
     try {
-      const hashed = await hashLocalPin(pinInput.trim());
-      if (hashed !== pinTarget.pinHash) {
+      const enteredPin = pinInput.trim();
+      const validPin = await verifyLocalPin(enteredPin, pinTarget.pinHash);
+      if (!validPin) {
         setPinError("رمز PIN غير صحيح.");
         return;
+      }
+      // Upgrade older unsalted hashes only after a successful verification.
+      if (!pinTarget.pinHash.startsWith("PBKDF2-SHA256$")) {
+        const migratedHash = await hashLocalPin(enteredPin);
+        updateLocalUser(pinTarget.id, { pinHash: migratedHash });
       }
       const res = switchActiveUser(pinTarget.id);
       if (!res.ok) {

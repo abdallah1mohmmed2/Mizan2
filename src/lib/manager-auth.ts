@@ -58,9 +58,36 @@ export async function rotateManagerPassword(currentPassword: string, newPassword
   await saveManagerCredential(credential);
 }
 
+function constantTimeEqual(actual: Uint8Array, expected: Uint8Array): boolean {
+  if (actual.length !== expected.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < actual.length; i++) mismatch |= actual[i] ^ expected[i];
+  return mismatch === 0;
+}
+
 export async function hashLocalPin(pin: string): Promise<string> {
-  const bytes = encoder.encode(`mizan-pin:${pin}`);
-  const buf = await crypto.subtle.digest("SHA-256", bytes);
-  return toBase64(new Uint8Array(buf));
+  if (!/^\d{4,8}$/.test(pin)) throw new Error("رمز PIN يجب أن يتكون من 4 إلى 8 أرقام.");
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hash = await derive(pin, salt, ITERATIONS);
+  return `PBKDF2-SHA256${ITERATIONS}${toBase64(salt)}${toBase64(hash)}`;
+}
+
+/** Verifies current PBKDF2 PIN hashes and safely migrates compatibility with legacy SHA-256 hashes. */
+export async function verifyLocalPin(pin: string, storedHash: string): Promise<boolean> {
+  if (!/^\d{4,8}$/.test(pin) || !storedHash) return false;
+  try {
+    if (storedHash.startsWith("PBKDF2-SHA256$")) {
+      const [algorithm, iterationText, saltText, hashText] = storedHash.split("$");
+      const iterations = Number(iterationText);
+      if (algorithm !== "PBKDF2-SHA256" || !Number.isInteger(iterations) || iterations < 100_000 || iterations > 1_000_000 || !saltText || !hashText) return false;
+      const actual = await derive(pin, fromBase64(saltText), iterations);
+      return constantTimeEqual(actual, fromBase64(hashText));
+    }
+    // Legacy hashes used a fixed prefix and remain verifiable for a one-time migration.
+    const digest = await crypto.subtle.digest("SHA-256", encoder.encode(`mizan-pin:${pin}`));
+    return constantTimeEqual(new Uint8Array(digest), fromBase64(storedHash));
+  } catch {
+    return false;
+  }
 }
 
