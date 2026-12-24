@@ -3,6 +3,7 @@
 import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { X, CheckCircle2, AlertTriangle, XCircle, Info } from "lucide-react";
 import { useApp } from "../AppProvider";
+import { WebviewPrint } from "capacitor-webview-print";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "success" | "outline";
 
@@ -143,7 +144,7 @@ export function Num({ children, className = "" }: { children: ReactNode; classNa
   return <span className={`num ${className}`}>{children}</span>;
 }
 
-export function printModal(thermal = false) {
+export async function printModal(thermal = false) {
   const b = document.body;
   b.classList.add("print-modal");
   let style: HTMLStyleElement | null = null;
@@ -159,5 +160,11 @@ export function printModal(thermal = false) {
     window.removeEventListener("afterprint", done);
   };
   window.addEventListener("afterprint", done);
-  window.print();
+  try {
+    // Android WebView does not expose window.print() reliably; use the native Capacitor print bridge.
+    await WebviewPrint.print({ name: thermal ? "Mizan Receipt" : "Mizan Document" });
+  } catch {
+    // Keep browser/PWA printing available when the native bridge is not installed.
+    window.print();
+  }
 }
