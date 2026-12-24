@@ -41,14 +41,69 @@ body {
 /* الأرقام: لاتينية، موحّدة العرض، ومعزولة اتجاهياً */
 .num { font-variant-numeric: tabular-nums; unicode-bidi: isolate; }
 
-/* الوضع الداكن الاختياري */
-html.mizan-dark body { background: #0f172a; color: #e2e8f0; }
-html.mizan-dark .bg-white { background-color: #1e293b !important; }
-html.mizan-dark .bg-paper { background-color: #0f172a !important; }
-html.mizan-dark .bg-slate-50, html.mizan-dark .bg-navy-50 { background-color: #273449 !important; }
-html.mizan-dark .border-line { border-color: #334155 !important; }
-html.mizan-dark .text-navy-900, html.mizan-dark .text-navy-800, html.mizan-dark .text-ink { color: #f1f5f9 !important; }
-html.mizan-dark .text-muted { color: #94a3b8 !important; }
+/* الوضع الداكن — لوحة مالية عالية التباين */
+@media screen {
+  html.mizan-dark {
+    color-scheme: dark;
+    --color-navy-50: #18263b;
+    --color-navy-100: #223650;
+    --color-navy-200: #354d6b;
+    --color-navy-600: #477fc5;
+    --color-navy-700: #285b98;
+    --color-navy-800: #183a66;
+    --color-navy-900: #0b1423;
+    --color-navy-950: #070d18;
+    --color-blue-mid: #82b4ff;
+    --color-blue-soft: #172f4c;
+    --color-paper: #0b1220;
+    --color-line: #2a394f;
+    --color-ink: #e6edf7;
+    --color-muted: #9aaac0;
+    --color-ok: #55d6a0;
+    --color-ok-soft: #12372e;
+    --color-bad: #ff8585;
+    --color-bad-soft: #3b2029;
+    --color-warn: #f2bd68;
+    --color-warn-soft: #3b3020;
+    background: #0b1220;
+  }
+  html.mizan-dark body, html.mizan-dark #app-root { background: #0b1220; color: #e6edf7; }
+  html.mizan-dark .bg-white { background-color: #151f30 !important; }
+  html.mizan-dark .bg-white\/95 { background-color: rgb(15 25 41 / 94%) !important; }
+  html.mizan-dark .bg-paper { background-color: #0b1220 !important; }
+  html.mizan-dark .bg-slate-50 { background-color: #1a2739 !important; }
+  html.mizan-dark .bg-slate-100 { background-color: #26364b !important; }
+  html.mizan-dark .bg-navy-50 { background-color: #1a2b43 !important; }
+  html.mizan-dark .bg-navy-100 { background-color: #223956 !important; }
+  html.mizan-dark .bg-blue-soft { background-color: #172f4c !important; }
+  html.mizan-dark .bg-ok-soft, html.mizan-dark .bg-emerald-50 { background-color: #12372e !important; }
+  html.mizan-dark .bg-bad-soft, html.mizan-dark .bg-red-50 { background-color: #3b2029 !important; }
+  html.mizan-dark .bg-warn-soft, html.mizan-dark .bg-amber-50 { background-color: #3b3020 !important; }
+  html.mizan-dark .text-navy-900, html.mizan-dark .text-navy-800, html.mizan-dark .text-navy-700,
+  html.mizan-dark .text-ink, html.mizan-dark .text-slate-700 { color: #e6edf7 !important; }
+  html.mizan-dark .text-muted, html.mizan-dark .text-slate-500, html.mizan-dark .text-slate-400 { color: #9aaac0 !important; }
+  html.mizan-dark .text-blue-mid { color: #91bdff !important; }
+  html.mizan-dark .text-ok, html.mizan-dark .text-emerald-800 { color: #65dcae !important; }
+  html.mizan-dark .text-bad, html.mizan-dark .text-red-700, html.mizan-dark .text-red-800 { color: #ff9999 !important; }
+  html.mizan-dark .text-warn, html.mizan-dark .text-amber-800 { color: #f2c477 !important; }
+  html.mizan-dark .border-line { border-color: #2a394f !important; }
+  html.mizan-dark .border-navy-200 { border-color: #354d6b !important; }
+  html.mizan-dark .border-blue-200 { border-color: #31577e !important; }
+  html.mizan-dark .border-emerald-200 { border-color: #245c4a !important; }
+  html.mizan-dark .border-red-200 { border-color: #663440 !important; }
+  html.mizan-dark .border-amber-200 { border-color: #67502e !important; }
+  html.mizan-dark input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+  html.mizan-dark select, html.mizan-dark textarea {
+    background-color: #101b2b; color: #e6edf7; border-color: #35465e;
+  }
+  html.mizan-dark input::placeholder, html.mizan-dark textarea::placeholder { color: #8292a8; }
+  html.mizan-dark option { background: #151f30; color: #e6edf7; }
+  html.mizan-dark table thead, html.mizan-dark table tfoot { color: #e6edf7; }
+  html.mizan-dark tbody tr { border-color: #2a394f; }
+  html.mizan-dark .scroll-thin::-webkit-scrollbar-thumb { background: #40516a; }
+  html.mizan-dark input:focus-visible, html.mizan-dark select:focus-visible, html.mizan-dark textarea:focus-visible,
+  html.mizan-dark button:focus-visible, html.mizan-dark a:focus-visible { outline-color: #82b4ff; }
+}
 
 .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
 .scroll-thin::-webkit-scrollbar-thumb { background: #c4cde0; border-radius: 8px; }
