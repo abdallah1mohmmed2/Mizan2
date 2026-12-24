@@ -235,7 +235,7 @@ try {
   await mobile.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await mobile.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
   await mobile.getByRole("button", { name: "عملية جديدة" }).click();
-  await mobile.getByRole("heading", { name: "عملية جديدة" }).waitFor();
+  await mobile.getByRole("heading", { name: "الإدخال السريع" }).waitFor();
   await mobile.getByRole("button", { name: /قيد مركب/ }).last().click();
   await mobile.getByRole("heading", { name: "قيد يومية جديد" }).waitFor();
 
