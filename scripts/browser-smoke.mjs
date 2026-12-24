@@ -89,7 +89,12 @@ try {
   // Exercise a real sales invoice and verify that it reduces the stock ledger.
   await page.goto(`${baseUrl}/sales`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "فواتير المبيعات" }).waitFor();
-  await page.getByLabel("العميل").selectOption({ label: customerName });
+  const customerSelect = page.getByLabel("العميل");
+  const customerValue = await customerSelect.locator("option").evaluateAll((options, name) =>
+    options.find((option) => option.textContent?.includes(name))?.value ?? "", customerName
+  );
+  assert.ok(customerValue, "The newly created customer should appear in the invoice selector.");
+  await customerSelect.selectOption(customerValue);
   const warehouseSelect = page.getByLabel("المستودع");
   const warehouseValue = await warehouseSelect.locator("option").evaluateAll((options) =>
     options.find((option) => option.value && !option.disabled)?.value ?? ""
