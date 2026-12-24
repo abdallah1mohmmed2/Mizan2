@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
+import { BrowserMultiFormatReader } from "@zxing/browser";
 import { Camera, Printer, ScanBarcode } from "lucide-react";
 import { Btn, Field, Modal, inputCls } from "../ui/ui";
 import type { Item } from "@/lib/demo-data";
@@ -47,69 +48,60 @@ export function BarcodeSvg({ value }: { value: string }) {
   );
 }
 
-interface BarcodeDetectorLike {
-  detect: (src: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
-}
-
-/** Camera barcode scanner using native BarcodeDetector API (Chrome/Android) with manual fallback. */
+/** Camera scanner backed by ZXing, so scanning also works where BarcodeDetector is missing (including Android WebView). */
 export function BarcodeScannerModal({ onDetected, onClose }: {
   onDetected: (code: string) => void;
   onClose: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const detectedRef = useRef(onDetected);
   const [status, setStatus] = useState("جارٍ تشغيل الكاميرا…");
   const [manual, setManual] = useState("");
 
+  useEffect(() => { detectedRef.current = onDetected; }, [onDetected]);
+
   useEffect(() => {
     let active = true;
-    let stream: MediaStream | null = null;
-    let timer: number | undefined;
-
+    let controls: { stop: () => void } | undefined;
     const start = async () => {
-      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-        setStatus("الكاميرا غير متاحة في هذا المتصفح — استخدم قارئ الباركود أو الإدخال اليدوي أدناه.");
+      if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
+        setStatus("الكاميرا تحتاج إلى اتصال آمن HTTPS أو تشغيل التطبيق المثبت. يمكنك إدخال الباركود يدوياً.");
         return;
       }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-        if (!active) { stream.getTracks().forEach((t) => t.stop()); return; }
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
-        const Detector = (window as unknown as { BarcodeDetector?: new (opts?: { formats?: string[] }) => BarcodeDetectorLike }).BarcodeDetector;
-        if (!Detector) {
-          setStatus("المسح التلقائي بالكاميرا يعمل على Chrome/Android. يمكنك إدخال الباركود يدوياً أدناه.");
-          return;
-        }
-        setStatus("وجّه الكاميرا نحو الباركود…");
-        const detector = new Detector({ formats: ["ean_13", "ean_8", "code_128", "code_39", "qr_code", "upc_a"] });
-        const scan = async () => {
-          if (!active || !videoRef.current) return;
-          try {
-            const hits = await detector.detect(videoRef.current);
-            const raw = hits[0]?.rawValue?.trim();
-            if (raw) {
-              onDetected(raw);
-              return;
-            }
-          } catch {
-            // Keep scanning.
-          }
-          timer = window.setTimeout(() => void scan(), 280);
-        };
-        void scan();
-      } catch {
-        setStatus("تعذر فتح الكاميرا — تأكد من منح إذن الكاميرا أو أدخل الباركود يدوياً.");
+        const reader = new BrowserMultiFormatReader();
+        const video = videoRef.current;
+        if (!video) return;
+        setStatus("يرجى السماح باستخدام الكاميرا…");
+        controls = await reader.decodeFromConstraints(
+          { video: { facingMode: { ideal: "environment" } }, audio: false },
+          video,
+          (result) => {
+            if (!active || !result) return;
+            const value = result.getText().trim();
+            if (!value) return;
+            active = false;
+            controls?.stop();
+            detectedRef.current(value);
+          },
+        );
+        if (active) setStatus("وجّه الكاميرا نحو الباركود أو رمز QR…");
+        else controls.stop();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        setStatus(/NotAllowed|Permission|denied/i.test(message)
+          ? "لم يُسمح بالوصول إلى الكاميرا. فعّل إذن الكاميرا للتطبيق من إعدادات الهاتف."
+          : "تعذر تشغيل الكاميرا. تحقق من عدم استخدامها بواسطة تطبيق آخر، أو أدخل الرمز يدوياً.");
       }
     };
     void start();
     return () => {
       active = false;
-      if (timer) window.clearTimeout(timer);
-      if (stream) stream.getTracks().forEach((t) => t.stop());
+      controls?.stop();
+      const stream = videoRef.current?.srcObject;
+      if (stream instanceof MediaStream) stream.getTracks().forEach((track) => track.stop());
     };
-  }, [onDetected]);
+  }, []);
 
   return (
     <Modal title="مسح الباركود بالكاميرا" size="sm" onClose={onClose}
