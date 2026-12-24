@@ -5,7 +5,6 @@ on:
   push:
     paths:
       - "mizan.zip"
-      - ".github/workflows/extract-project.yml"
 
 permissions:
   contents: write
@@ -56,7 +55,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mizan-protected"
           cp package.json "$RUNNER_TEMP/mizan-protected/package.json"
           # Keep the latest Android export, health endpoint, browser smoke test and workflows.
-          rsync -a "$SOURCE/" ./ \
+          rsync -a \
             --exclude='.aistudio/' \
             --exclude='.git/' \
             --exclude='mizan.zip' \
@@ -70,7 +69,9 @@ jobs:
             --exclude='.github/workflows/extract-project.yml' \
             --exclude='scripts/browser-smoke.mjs' \
             --exclude='src/app/api/health/route.ts' \
-            --exclude='src/app/parties/[id]/page.tsx'
+            --exclude='src/app/parties/[id]/page.tsx' \
+            --exclude='src/app/parties/statement/page.tsx' \
+            "$SOURCE/" ./
           node <<'NODE'
           const fs = require('node:fs');
           const base = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/mizan-protected/package.json', 'utf8'));
@@ -84,9 +85,14 @@ jobs:
           rm -rf 'src/app/parties/[id]'
           mkdir -p src/app/parties/statement
           cat > src/app/parties/statement/page.tsx <<'PAGE'
+          import { Suspense } from "react";
           import { PartyStatement } from "@/components/parties/PartyStatement";
           export default function PartyStatementPage() {
-            return <PartyStatement />;
+            return (
+              <Suspense fallback={<div className="p-6 text-sm text-muted">جارٍ تحميل كشف الحساب…</div>}>
+                <PartyStatement />
+              </Suspense>
+            );
           }
           PAGE
           node <<'NODE'
