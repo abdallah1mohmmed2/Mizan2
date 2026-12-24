@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Capacitor } from "@capacitor/core";
+import { Contacts } from "@capacitor/contacts";
 import { ChevronDown, ChevronUp, Contact, Edit3, PackagePlus, Plus, Trash2, UserPlus } from "lucide-react";
 import { useApp } from "../../AppProvider";
 import { Badge, Btn, ErrorList, Field, Modal, inputCls } from "../../ui/ui";
@@ -42,22 +44,51 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
   const [errors, setErrors] = useState<string[]>([]);
 
   const importContact = async () => {
-    const nav = typeof navigator !== "undefined" ? (navigator as unknown as {
-      contacts?: { select: (props: string[], opts?: { multiple?: boolean }) => Promise<Array<{ name?: string[]; tel?: string[] }>> };
-    }) : undefined;
-    if (!nav?.contacts?.select) {
-      toast("info", "استيراد جهات الاتصال يعمل في نسخة الأندرويد / Chrome للهاتف", "يمكنك كتابة الاسم والرقم مباشرة هنا.");
-      return;
-    }
     try {
+      // Use the native Android/iOS picker in the installed Capacitor app.
+      // The browser Contact Picker remains a progressive enhancement for supported browsers.
+      if (Capacitor.isNativePlatform()) {
+        const picked = await Contacts.pickContact();
+        const contactName =
+          picked.displayName?.trim() ||
+          picked.name?.formatted?.trim() ||
+          [picked.name?.givenName, picked.name?.middleName, picked.name?.familyName]
+            .filter(Boolean)
+            .join(" ")
+            .trim();
+        const contactPhone = picked.phoneNumbers?.find((item) => item.value?.trim())?.value?.trim();
+        if (contactName) setName(contactName);
+        if (contactPhone) setPhone(contactPhone);
+        if (!contactName && !contactPhone) {
+          toast("warn", "جهة الاتصال المحددة لا تحتوي على اسم أو رقم هاتف.");
+          return;
+        }
+        toast("success", "تم استيراد جهة الاتصال", contactName || contactPhone);
+        return;
+      }
+
+      const nav = typeof navigator !== "undefined" ? (navigator as unknown as {
+        contacts?: { select: (props: string[], opts?: { multiple?: boolean }) => Promise<Array<{ name?: string[]; tel?: string[] }>> };
+      }) : undefined;
+      if (!nav?.contacts?.select) {
+        toast("info", "اختيار جهات الاتصال غير مدعوم في هذا المتصفح. افتح التطبيق على Android أو أدخل البيانات يدوياً.");
+        return;
+      }
       const picked = await nav.contacts.select(["name", "tel"], { multiple: false });
       if (picked[0]) {
         if (picked[0].name?.[0]) setName(picked[0].name[0]);
         if (picked[0].tel?.[0]) setPhone(picked[0].tel[0]);
         toast("success", "تم استيراد جهة الاتصال");
       }
-    } catch {
-      toast("warn", "تم إلغاء اختيار جهة الاتصال");
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === "OS-PLUG-CONT-0006") {
+        toast("info", "تم إغلاق قائمة جهات الاتصال دون اختيار.");
+      } else if (code === "OS-PLUG-CONT-0020") {
+        toast("warn", "لم يتم منح إذن الوصول إلى جهات الاتصال. اسمح بالإذن ثم أعد المحاولة.");
+      } else {
+        toast("error", "تعذر فتح جهات الاتصال", error instanceof Error ? error.message : "تحقق من إذن جهات الاتصال ثم حاول مجدداً.");
+      }
     }
   };
 
