@@ -1,12 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Plus, Scale, Trash2, CheckCircle2, AlertTriangle, LockKeyhole } from "lucide-react";
+import { Plus, Package, Scale, Trash2, CheckCircle2, AlertTriangle, LockKeyhole } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import type { Account } from "@/lib/demo-data";
 import { entryTotals } from "@/lib/accounting";
 import { CURRENCIES, CUR_CODES, fmtNum, type CurCode } from "@/lib/format";
 import { Btn, Field, Panel } from "@/components/ui/ui";
+import { ItemsOpeningBalances } from "./ItemsOpeningBalances";
 
 interface OpeningLine {
   acc: string;
@@ -38,6 +39,7 @@ export function OpeningBalances() {
   const [lines, setLines] = useState<OpeningLine[]>([blankLine(), blankLine()]);
   const [errors, setErrors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState<"accounts" | "items">("accounts");
 
   const availableAccounts = useMemo(
     () => accounts.filter((a) => a.leaf && (!a.cur || a.cur === cur)),
@@ -95,6 +97,51 @@ export function OpeningBalances() {
       {storageError && <div className="rounded-lg border border-bad/30 bg-bad-soft p-3 text-sm text-bad">{storageError}</div>}
       {!storageReady && <div className="rounded-lg border border-line bg-white p-4 text-sm text-muted">جارٍ تحميل بيانات هذا الجهاز والتحقق منها…</div>}
 
+      <div
+        role="tablist"
+        aria-label="أقسام الأرصدة الافتتاحية"
+        className="no-print grid grid-cols-2 gap-1.5 rounded-xl border border-line bg-surface p-1.5 sm:inline-grid sm:w-auto sm:min-w-[360px]"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "accounts"}
+          aria-controls="opening-panel-accounts"
+          id="opening-tab-accounts"
+          onClick={() => setTab("accounts")}
+          className={`inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-xs font-bold transition-colors sm:text-[13px] ${
+            tab === "accounts"
+              ? "bg-accent text-accent-ink shadow-sm"
+              : "text-muted hover:bg-surface-2 hover:text-ink"
+          }`}
+        >
+          <Scale size={16} />
+          <span>أرصدة الحسابات</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "items"}
+          aria-controls="opening-panel-items"
+          id="opening-tab-items"
+          onClick={() => setTab("items")}
+          className={`inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-xs font-bold transition-colors sm:text-[13px] ${
+            tab === "items"
+              ? "bg-accent text-accent-ink shadow-sm"
+              : "text-muted hover:bg-surface-2 hover:text-ink"
+          }`}
+        >
+          <Package size={16} />
+          <span>أرصدة الأصناف</span>
+        </button>
+      </div>
+
+      {tab === "items" ? (
+        <div role="tabpanel" id="opening-panel-items" aria-labelledby="opening-tab-items">
+          <ItemsOpeningBalances />
+        </div>
+      ) : (
+        <div role="tabpanel" id="opening-panel-accounts" aria-labelledby="opening-tab-accounts" className="space-y-5">
       <Panel>
         <div className="mb-4 flex items-center gap-2 border-b border-line pb-3">
           <span className="grid h-10 w-10 place-items-center rounded-lg bg-navy-50 text-navy-800"><Scale size={20} /></span>
@@ -176,6 +223,8 @@ export function OpeningBalances() {
       <div className="rounded-lg border border-accent/30 bg-blue-soft p-3 text-xs leading-relaxed text-blue-mid">
         <b>تنبيه محاسبي:</b> لن ينشئ النظام حساباً مقابلاً أو يضيف فرقاً تلقائياً. أدخل جميع الأرصدة الفعلية، بما فيها رأس المال أو حقوق الملكية عند انطباقها، حتى يتساوى المدين والدائن. لإدخال عملة أخرى، أنشئ قيداً مستقلاً بنفس التاريخ وبالعملة المطلوبة. يحوّل المحرك حالياً التقارير إلى {CURRENCIES[company.baseCurrency].name} كأساس محاسبي. تُستخدم قائمة العملاء والموردين المسجلة حالياً في النظام.
       </div>
+        </div>
+      )}
     </div>
   );
 }

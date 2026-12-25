@@ -468,7 +468,7 @@ export function PartiesManager() {
             >
               {/* جسم البطاقة (النقر ينقل إلى كشف الحساب) */}
               <Link
-                href={`/parties/${encodeURIComponent(party.id)}`}
+                href={`/parties/statement?id=${encodeURIComponent(party.id)}`}
                 className="block flex-1 p-4 focus:outline-none"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -688,7 +688,7 @@ export function PartiesManager() {
                           <Pencil size={13} /> تعديل بيانات الحساب
                         </button>
                         <Link
-                          href={`/parties/${encodeURIComponent(party.id)}`}
+                          href={`/parties/statement?id=${encodeURIComponent(party.id)}`}
                           onClick={() => setMoreMenuId(null)}
                           className="flex w-full items-center gap-2 rounded-lg px-3 py-2 font-bold text-blue-mid hover:bg-blue-soft"
                         >

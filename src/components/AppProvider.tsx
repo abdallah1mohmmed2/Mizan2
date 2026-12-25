@@ -15,8 +15,11 @@ import {
   buildDepreciationPlan, buildDisposalPlan, buildPayrollAccrualLines, buildPayrollPaymentLines, computePayrollLine, validatePayrollLines,
 } from "@/lib/operations-erp";
 import {
-  buildPosCheckoutPlan, buildProductionPlan, buildShiftCloseSummary, ROLE_LABEL, type PosCartItem, type PosSplitPayment,
+  buildPosCheckoutPlan, buildProductionPlan, buildShiftCloseSummary, ROLE_LABEL, type PosCartItem,
 } from "@/lib/batch3-erp";
+import { buildBatchStockOpeningEntry } from "@/lib/inventory";
+import { loadCategoryCatalog, saveItemsMetaBatch } from "@/lib/items-pos-store";
+import { buildSampleItemsBatch } from "@/lib/sample-items";
 
 import type { InvoicePreset } from "@/lib/quick-forms-store";
 import type { VoucherPreset } from "@/lib/voucher-utils";
@@ -89,7 +92,7 @@ interface Ctx {
   payPayrollRun: (runId: string, date: string, cashAccount: string, employeeIds?: string[]) => { ok: boolean; error?: string; entryNo?: string };
   reversePayrollRun: (runId: string, reason?: string) => { ok: boolean; error?: string };
   openPosShift: (warehouseId: string, cashAccount: string, openingCash: number) => { ok: boolean; error?: string; shift?: PosShift };
-  checkoutPos: (input: { shiftId?: string; cart: PosCartItem[]; discount: number; taxRate: number; paymentMode: "cash" | "credit" | "split"; settlementAccount?: string; partyId?: string; date: string; split?: PosSplitPayment }) => { ok: boolean; error?: string; entry?: JEntry; total?: number; taxAmount?: number; subtotal?: number; discount?: number };
+  checkoutPos: (input: { shiftId?: string; cart: PosCartItem[]; discount: number; taxRate: number; paymentMode: "cash" | "credit"; settlementAccount?: string; paidAmount?: number; cashAllocations?: { acc: string; dr: number; memo?: string }[]; partyId?: string; date: string }) => { ok: boolean; error?: string; entry?: JEntry; total?: number; taxAmount?: number; subtotal?: number; discount?: number; paidAmount?: number; dueAmount?: number };
   recordShiftCashMovement: (shiftId: string, kind: "in" | "out", amount: number, reason: string, counterAcc: string, date: string) => { ok: boolean; error?: string; entryNo?: string };
   closePosShift: (shiftId: string, countedCash: number, date: string, note?: string) => { ok: boolean; error?: string; variance?: number; adjustmentEntryNo?: string };
   addBom: (bom: Omit<BillOfMaterial, "id" | "active">) => { ok: boolean; error?: string };
@@ -109,6 +112,7 @@ interface Ctx {
   company: CompanyProfile;
   updateCompany: (company: CompanyProfile) => { ok: boolean; error?: string };
   addAccount: (account: Account) => { ok: boolean; error?: string };
+  addAccountsBatch: (newAccounts: Account[]) => { ok: boolean; error?: string; added: Account[] };
   updateAccount: (code: string, patch: Pick<Account, "name" | "type"> & Partial<Pick<Account, "cur" | "role" | "nature" | "active">>) => { ok: boolean; error?: string };
   deleteAccount: (code: string) => { ok: boolean; error?: string };
   rates: Record<CurCode, number>;
@@ -314,6 +318,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => { active = false; };
   }, [hydrateSnapshot]);
 
+  // Seed 1,000 preview items evenly across all categories exactly once per workspace.
+  const demoSeededRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!storageReady || storageError || migrationLock.current) return;
+    const cid = activeCompanyId;
+    if (demoSeededRef.current.has(cid)) return;
+    const flagKey = `mizan-demo-1000-seeded:${cid}`;
+    try {
+      if (typeof window === "undefined" || window.localStorage.getItem(flagKey) === "1") {
+        demoSeededRef.current.add(cid);
+        return;
+      }
+      window.localStorage.setItem(flagKey, "1");
+    } catch {
+      return;
+    }
+    demoSeededRef.current.add(cid);
+    const t = window.setTimeout(() => {
+      const targetWh = warehouses.find((w) => w.active) ?? warehouses[0];
+      const categories = loadCategoryCatalog(cid);
+      const batch = buildSampleItemsBatch({ count: 1000, categories, existingItems: items });
+      const newItems: Item[] = batch.items.map((it) => ({ ...it, sold: 0, prevSold: 0, active: true }));
+      saveItemsMetaBatch(cid, batch.metaPatch);
+      setItems((current) => {
+        const existing = new Set(current.map((c) => c.code.toUpperCase()));
+        return [...current, ...newItems.filter((it) => !existing.has(it.code.toUpperCase()))];
+      });
+      if (targetWh && batch.stockRows.length > 0) {
+        const opening = buildBatchStockOpeningEntry({
+          date: localISODate(),
+          warehouseId: targetWh.id,
+          currency: company.baseCurrency,
+          counterAccount: "3101",
+          description: `رصيد افتتاحي للأصناف التجريبية (${batch.stockRows.length} صنفاً)`,
+          rows: batch.stockRows,
+        });
+        if (opening.ok) {
+          const entryInput = { ...opening.entry, openingKey: `demo-1000-opening:${cid}` };
+          const built = buildEntry(entryInput, entriesRef.current, "posted", company.user);
+          commitEntries([built, ...entriesRef.current]);
+        }
+      }
+      setToasts((prev) => [
+        ...prev,
+        {
+          id: Math.random().toString(36).slice(2, 9),
+          tone: "success" as const,
+          title: `تم إدخال ${newItems.length} صنف تجريبي لجميع الفئات`,
+          body: `موزعة بالتساوي على ${batch.categoriesUsed.length} فئات مع أرصدة افتتاحية متوازنة.`,
+        },
+      ]);
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [activeCompanyId, commitEntries, company.baseCurrency, company.user, items, storageError, storageReady, warehouses]);
+
   // Persist changes locally for the active isolated company workspace.
   useEffect(() => {
     if (!storageReady || storageError || migrationLock.current) return;
@@ -404,6 +463,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ];
     setAccounts(next); registerAccounts(next);
     return { ok: true };
+  }, [accounts]);
+
+  const addAccountsBatch: Ctx["addAccountsBatch"] = useCallback((newAccounts) => {
+    if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة.", added: [] };
+    if (!newAccounts.length) return { ok: true, added: [] };
+    const parentUpdates = new Set<string>();
+    const existingCodes = new Set(accounts.map((a) => a.code));
+    const added: Account[] = [];
+    for (const acc of newAccounts) {
+      if (!/^\d{1,12}$/.test(acc.code) || !acc.name.trim() || existingCodes.has(acc.code)) continue;
+      const isLeaf = acc.leaf !== false;
+      if (isLeaf && acc.parent) {
+        const parent = accounts.find((a) => a.code === acc.parent);
+        if (!parent || parent.type !== acc.type) continue;
+        parentUpdates.add(parent.code);
+      }
+      existingCodes.add(acc.code);
+      added.push({ ...acc, name: acc.name.trim(), leaf: isLeaf, active: acc.active !== false });
+    }
+    if (!added.length) return { ok: true, added: [] };
+    const next = [
+      ...accounts.map((a) => parentUpdates.has(a.code) ? { ...a, leaf: false } : a),
+      ...added,
+    ];
+    setAccounts(next);
+    registerAccounts(next);
+    return { ok: true, added };
   }, [accounts]);
 
   const addItem: Ctx["addItem"] = useCallback((item, openingEntry) => {
@@ -1020,17 +1106,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       discount: input.discount,
       taxRate: input.taxRate,
       paymentMode: input.paymentMode,
-      settlementAccount: input.paymentMode === "credit" ? undefined : (input.settlementAccount || activeShift.cashAccount),
+      settlementAccount: input.settlementAccount || activeShift.cashAccount,
+      paidAmount: input.paymentMode === "credit" ? input.paidAmount : undefined,
+      cashAllocations: input.cashAllocations,
       partyId: input.partyId,
-      split: input.split,
     });
     if (!planned.ok) return planned;
     const party = input.partyId ? parties.find((p) => p.id === input.partyId) : undefined;
-    const paidAmt = input.paymentMode === "cash" ? planned.plan.total : input.paymentMode === "split" ? round2((input.split?.cash ?? 0) + (input.split?.bank ?? 0)) : 0;
-    const dueAmt = input.paymentMode === "credit" ? planned.plan.total : input.paymentMode === "split" ? round2(input.split?.credit ?? 0) : 0;
+    const paidAmt = planned.plan.paidAmount;
+    const dueAmt = planned.plan.dueAmount;
     const res = submitEntry({
       date: input.date,
-      desc: `فاتورة نقطة بيع${party ? ` – ${party.name}` : " – عميل نقدي"}${input.paymentMode === "split" ? " (دفع مختلط)" : ""}`,
+      desc: `فاتورة نقطة بيع${party ? ` – ${party.name}` : " – عميل نقدي"}`,
       type: "sales",
       cur: company.baseCurrency,
       rate: 1,
@@ -1042,7 +1129,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         partyName: party?.name ?? "عميل نقدي (POS)",
         paidAmount: paidAmt,
         dueAmount: dueAmt,
-        settlementAccount: input.paymentMode === "credit" ? undefined : (input.settlementAccount || activeShift.cashAccount),
+        settlementAccount: paidAmt > 0 ? (input.settlementAccount || activeShift.cashAccount) : undefined,
         warehouseId: activeShift.warehouseId,
         subtotal: planned.plan.subtotal,
         discountTotal: planned.plan.discount,
@@ -1052,17 +1139,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       },
     }, "post");
     if (!res.ok || !res.entry) return { ok: false, error: res.errors[0] ?? "تعذر ترحيل فاتورة نقطة البيع." };
-    const cashAdded = input.paymentMode === "cash" && (input.settlementAccount || activeShift.cashAccount) === activeShift.cashAccount
-      ? planned.plan.total
-      : input.paymentMode === "split" && (input.settlementAccount || activeShift.cashAccount) === activeShift.cashAccount
-        ? round2(input.split?.cash ?? 0)
-        : 0;
-    const bankAdded = input.paymentMode === "split" ? round2(input.split?.bank ?? 0) : 0;
-    const creditAdded = input.paymentMode === "credit" ? planned.plan.total : input.paymentMode === "split" ? round2(input.split?.credit ?? 0) : 0;
+    const cashAdded = paidAmt;
+    const creditAdded = dueAmt;
     setPosShifts((current) => current.map((s) => s.id === activeShift.id ? {
       ...s,
       cashSales: round2(s.cashSales + cashAdded),
-      bankSales: round2((s.bankSales ?? 0) + bankAdded),
       creditSales: round2(s.creditSales + creditAdded),
       totalDiscount: round2((s.totalDiscount ?? 0) + planned.plan.discount),
       taxCollected: round2(s.taxCollected + planned.plan.taxAmount),
@@ -1076,6 +1157,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       taxAmount: planned.plan.taxAmount,
       subtotal: planned.plan.subtotal,
       discount: planned.plan.discount,
+      paidAmount: paidAmt,
+      dueAmount: dueAmt,
     };
   }, [posShifts, items, warehouses, parties, submitEntry, company.baseCurrency]);
 
@@ -1741,7 +1824,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     addBom, setBomActive, executeProductionOrder,
     addLocalUser, updateLocalUser, deleteLocalUser, setLocalUserActive, switchActiveUser,
     importAccountsBatch, importPartiesBatch, importItemsBatch,
-    addParty, updateParty, setPartyActive, addAccount, updateAccount, deleteAccount, company, updateCompany, rates, setRate, displayCur, setDisplayCur, money, alerts, readAlerts, markAlertsRead,
+    addParty, updateParty, setPartyActive, addAccount, addAccountsBatch, updateAccount, deleteAccount, company, updateCompany, rates, setRate, displayCur, setDisplayCur, money, alerts, readAlerts, markAlertsRead,
     submitEntry, updateDraft, deleteDraft, postDraft, postDraftsBatch, reverseEntry, toast, toasts, dismissToast,
     modals, openModal, closeModal, closeAllModals,
     sidebarCollapsed: collapsed, toggleSidebar: () => setCollapsed((v) => !v),

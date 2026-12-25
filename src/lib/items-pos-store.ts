@@ -102,6 +102,21 @@ function writeJson<T>(key: string, value: T): void {
   }
 }
 
+export const DEFAULT_ITEM_CATEGORIES: string[] = [
+  "عام",
+  "مواد غذائية",
+  "مشروبات",
+  "منظفات",
+  "إلكترونيات",
+  "ملابس",
+  "أخرى",
+];
+
+function emitLocalEvent(name: string, companyId: string): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(name, { detail: { companyId } }));
+}
+
 export const loadAllItemMeta = (companyId: string) =>
   readJson<Record<string, ItemExtendedMeta>>(`mizan-item-meta:${companyId}`, {});
 
@@ -109,7 +124,136 @@ export const saveItemMeta = (companyId: string, itemCode: string, meta: ItemExte
   const all = loadAllItemMeta(companyId);
   all[itemCode.trim().toUpperCase()] = meta;
   writeJson(`mizan-item-meta:${companyId}`, all);
+  emitLocalEvent("mizan-item-meta-updated", companyId);
   return all;
+};
+
+export const saveItemsMetaBatch = (
+  companyId: string,
+  patch: Record<string, ItemExtendedMeta>,
+): Record<string, ItemExtendedMeta> => {
+  const all = loadAllItemMeta(companyId);
+  for (const [code, meta] of Object.entries(patch)) {
+    all[code.trim().toUpperCase()] = meta;
+  }
+  writeJson(`mizan-item-meta:${companyId}`, all);
+  emitLocalEvent("mizan-item-meta-updated", companyId);
+  return all;
+};
+
+/** Deduplicates and trims a list of category names while preserving order. */
+export function normalizeCategoryList(list: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** Validates adding a new category to the restricted category catalog. */
+export function validateNewCategory(
+  name: string,
+  existing: string[],
+): { ok: true; clean: string } | { ok: false; error: string } {
+  const clean = name.trim();
+  if (!clean) return { ok: false, error: "اسم الفئة مطلوب." };
+  if (clean.length > 40) return { ok: false, error: "اسم الفئة يجب ألا يتجاوز 40 حرفاً." };
+  if (existing.some((c) => c.trim().toLowerCase() === clean.toLowerCase())) {
+    return { ok: false, error: `الفئة «${clean}» موجودة بالفعل.` };
+  }
+  return { ok: true, clean };
+}
+
+/** Validates removing a category (keeps at least one category available for items). */
+export function validateRemoveCategory(
+  name: string,
+  existing: string[],
+): { ok: true; next: string[] } | { ok: false; error: string } {
+  const target = name.trim().toLowerCase();
+  const next = existing.filter((c) => c.trim().toLowerCase() !== target);
+  if (next.length === 0) {
+    return { ok: false, error: "يجب الإبقاء على فئة واحدة على الأقل للأصناف." };
+  }
+  return { ok: true, next };
+}
+
+/** Returns restricted category options plus the current legacy value if editing an older item. */
+export function getAllowedCategoryOptions(catalog: string[], currentValue?: string): string[] {
+  const base = normalizeCategoryList(catalog);
+  const cur = currentValue?.trim();
+  if (cur && !base.some((c) => c.toLowerCase() === cur.toLowerCase())) {
+    return [...base, cur];
+  }
+  return base;
+}
+
+export const loadCategoryCatalog = (companyId: string): string[] => {
+  if (typeof window === "undefined") return [...DEFAULT_ITEM_CATEGORIES];
+  try {
+    const raw = window.localStorage.getItem(`mizan-item-categories:${companyId}`);
+    if (!raw) return [...DEFAULT_ITEM_CATEGORIES];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_ITEM_CATEGORIES];
+    const clean = normalizeCategoryList(parsed.filter((v): v is string => typeof v === "string"));
+    return clean.length > 0 ? clean : [...DEFAULT_ITEM_CATEGORIES];
+  } catch {
+    return [...DEFAULT_ITEM_CATEGORIES];
+  }
+};
+
+export const saveCategoryCatalog = (companyId: string, list: string[]): string[] => {
+  const clean = normalizeCategoryList(list);
+  const finalList = clean.length > 0 ? clean : [...DEFAULT_ITEM_CATEGORIES];
+  writeJson(`mizan-item-categories:${companyId}`, finalList);
+  emitLocalEvent("mizan-categories-updated", companyId);
+  return finalList;
+};
+
+export const addCategoryToCatalog = (
+  companyId: string,
+  name: string,
+): { ok: true; list: string[]; added: string } | { ok: false; error: string } => {
+  const current = loadCategoryCatalog(companyId);
+  const check = validateNewCategory(name, current);
+  if (!check.ok) return check;
+  const list = saveCategoryCatalog(companyId, [...current, check.clean]);
+  return { ok: true, list, added: check.clean };
+};
+
+export const removeCategoryFromCatalog = (
+  companyId: string,
+  name: string,
+): { ok: true; list: string[] } | { ok: false; error: string } => {
+  const current = loadCategoryCatalog(companyId);
+  const check = validateRemoveCategory(name, current);
+  if (!check.ok) return check;
+  const list = saveCategoryCatalog(companyId, check.next);
+  return { ok: true, list };
+};
+
+export const loadCategoryFunds = (companyId: string): Record<string, string> =>
+  readJson<Record<string, string>>(`mizan-category-funds:${companyId}`, {});
+
+export const saveCategoryFunds = (companyId: string, map: Record<string, string>): Record<string, string> => {
+  writeJson(`mizan-category-funds:${companyId}`, map);
+  emitLocalEvent("mizan-categories-updated", companyId);
+  return map;
+};
+
+export const setCategoryFund = (companyId: string, category: string, accountCode: string): Record<string, string> => {
+  const current = loadCategoryFunds(companyId);
+  const key = category.trim();
+  if (!key) return current;
+  const next = { ...current };
+  if (accountCode.trim()) next[key] = accountCode.trim();
+  else delete next[key];
+  return saveCategoryFunds(companyId, next);
 };
 
 export const loadParkedCarts = (companyId: string) =>

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -121,8 +121,10 @@ function dirBadgeTone(dir: LedgerBalanceDir): "red" | "green" | "gray" {
 }
 
 export function PartyStatement() {
-  const params = useParams<{ id: string }>();
-  const partyId = decodeURIComponent(params.id);
+  const params = useParams<{ id?: string }>();
+  const searchParams = useSearchParams();
+  const rawId = params?.id ?? searchParams.get("id") ?? "";
+  const partyId = rawId ? decodeURIComponent(rawId) : "";
   const {
     parties,
     entries,
@@ -836,6 +838,13 @@ export function PartyStatement() {
                         <Badge tone="gray">معكوس</Badge>
                       )}
                     </div>
+                    {row.document && (row.document.kind === "sale" || row.document.kind === "purchase") && (
+                      <div className="mt-0.5 text-[11px] font-semibold text-muted">
+                        المدفوع: <span className="num text-ok">{fmtMoney(row.document.paidAmount, row.entryCur)}</span>
+                        {" · "}
+                        المتبقي: <span className={`num ${row.document.dueAmount > 0 ? "text-bad" : "text-ok"}`}>{fmtMoney(row.document.dueAmount, row.entryCur)}</span>
+                      </div>
+                    )}
                     {currency === "ALL" &&
                       row.entryCur !== company.baseCurrency && (
                         <span className="mt-0.5 block text-[10px] text-muted">
@@ -1015,6 +1024,13 @@ export function PartyStatement() {
                       <div className="line-clamp-2 text-[11px] leading-snug text-ink">
                         {row.description}
                       </div>
+                      {row.document && (row.document.kind === "sale" || row.document.kind === "purchase") && (
+                        <div className="mt-0.5 text-[10px] font-semibold text-muted">
+                          المدفوع: <span className="num text-ok">{fmtMoney(row.document.paidAmount, row.entryCur)}</span>
+                          {" · "}
+                          المتبقي: <span className={`num ${row.document.dueAmount > 0 ? "text-bad" : "text-ok"}`}>{fmtMoney(row.document.dueAmount, row.entryCur)}</span>
+                        </div>
+                      )}
                       {row.hasAttachment && (
                         <span className="mt-0.5 inline-flex items-center gap-0.5 text-[10px] text-blue-mid">
                           <Paperclip size={11} /> مرفق
@@ -1327,7 +1343,12 @@ export function PartyStatement() {
                     {row.typeLabel}
                   </td>
                   <td className="border border-line-strong px-2 py-1">
-                    {row.description}
+                    <div>{row.description}</div>
+                    {row.document && (row.document.kind === "sale" || row.document.kind === "purchase") && (
+                      <div className="text-[10px] text-muted">
+                        المدفوع: {fmtMoney(row.document.paidAmount, row.entryCur)} · المتبقي: {fmtMoney(row.document.dueAmount, row.entryCur)}
+                      </div>
+                    )}
                   </td>
                   <td className="border border-line-strong px-2 py-1">
                     {row.debit > 0 ? fmtMoney(row.debit, displayCur) : "—"}
@@ -1381,6 +1402,11 @@ export function PartyStatement() {
                   <span>{fmtDate(row.date)}</span>
                 </div>
                 <div className="truncate">{row.description}</div>
+                {row.document && (row.document.kind === "sale" || row.document.kind === "purchase") && (
+                  <div className="text-[9.5px]">
+                    المدفوع: {fmtMoney(row.document.paidAmount, row.entryCur)} · المتبقي: {fmtMoney(row.document.dueAmount, row.entryCur)}
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span>
                     {row.debit > 0

@@ -41,14 +41,6 @@ export function fmtCompact(n: number): string {
   return `${LRI}${sign}${s}${PDI}`;
 }
 
-/** تاريخ اليوم بصيغة YYYY-MM-DD حسب المنطقة الزمنية المحلية، دون تحويل UTC. */
-export function localISODate(date: Date = new Date()): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 export function fmtDate(iso: string): string {
   const [y, m, d] = iso.split("-");
   return `${LRI}${d}/${m}/${y}${PDI}`;

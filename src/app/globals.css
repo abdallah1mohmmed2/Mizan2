@@ -224,6 +224,14 @@ html.mizan-dark h1, html.mizan-dark h2, html.mizan-dark h3 {
 .scroll-thin::-webkit-scrollbar-thumb:hover { background: var(--c-scroll-hover); }
 .scroll-thin::-webkit-scrollbar-track { background: transparent; }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* مؤشرات التركيز الواضحة */
 input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
   outline: 2px solid var(--c-accent);

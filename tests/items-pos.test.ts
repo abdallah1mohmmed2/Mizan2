@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  ean13CheckDigit, exportItemsCsv, findItemByBarcodeOrUnit, formatStockInAltUnits,
-  generateBarcode, getItemMovements, validateAltUnit,
+  DEFAULT_ITEM_CATEGORIES, ean13CheckDigit, exportItemsCsv, findItemByBarcodeOrUnit, formatStockInAltUnits,
+  generateBarcode, getAllowedCategoryOptions, getItemMovements, normalizeCategoryList,
+  validateAltUnit, validateNewCategory, validateRemoveCategory,
 } from "../src/lib/items-pos-store";
 import { buildPosCheckoutPlan } from "../src/lib/batch3-erp";
 import type { Item, JEntry, Warehouse } from "../src/lib/demo-data";
@@ -175,3 +176,21 @@ test("exportItemsCsv includes alternate units column", () => {
   assert.ok(csv.includes("كرتون×24@2200[2000000000247]"));
 });
 
+test("category catalog helpers normalize, validate duplicates, guard last category, and keep legacy options", () => {
+  assert.ok(DEFAULT_ITEM_CATEGORIES.includes("عام"));
+  assert.deepEqual(normalizeCategoryList([" مواد غذائية ", "مشروبات", "مواد غذائية", ""]), ["مواد غذائية", "مشروبات"]);
+  assert.equal(validateNewCategory("", DEFAULT_ITEM_CATEGORIES).ok, false);
+  assert.equal(validateNewCategory(" مشروبات ", DEFAULT_ITEM_CATEGORIES).ok, false);
+  assert.equal(validateNewCategory("ا".repeat(41), DEFAULT_ITEM_CATEGORIES).ok, false);
+  const added = validateNewCategory(" ألبان ", DEFAULT_ITEM_CATEGORIES);
+  assert.equal(added.ok, true);
+  if (added.ok) assert.equal(added.clean, "ألبان");
+
+  assert.equal(validateRemoveCategory("عام", ["عام"]).ok, false);
+  const removed = validateRemoveCategory("مشروبات", ["عام", "مشروبات"]);
+  assert.equal(removed.ok, true);
+  if (removed.ok) assert.deepEqual(removed.next, ["عام"]);
+
+  assert.deepEqual(getAllowedCategoryOptions(["عام", "مشروبات"], "مشروبات"), ["عام", "مشروبات"]);
+  assert.deepEqual(getAllowedCategoryOptions(["عام", "مشروبات"], "فئة قديمة"), ["عام", "مشروبات", "فئة قديمة"]);
+});

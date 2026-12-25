@@ -120,3 +120,63 @@ test("Backup v8 validates POS shifts, BOMs, production orders, and local users",
   assert.equal(res.summary.boms, 1);
   assert.equal(res.summary.localUsers, 1);
 });
+
+test("POS: credit sale supports paidAmount = 0, partial payment with cashAllocations, full payment, and rejects overpayment", () => {
+  const items: Item[] = [
+    { code: "A1", barcode: "111", name: "سكر", unit: "كيس", cost: 100, price: 250, stock: 10, reorder: 1, sold: 0, prevSold: 0, active: true },
+  ];
+
+  // 1) Full credit (paidAmount omitted / 0)
+  const fullCredit = buildPosCheckoutPlan({
+    cart: [{ itemCode: "A1", quantity: 4, unitPrice: 250 }],
+    items, entries: [], warehouses: DEFAULT_WAREHOUSES, warehouseId: "WH-MAIN",
+    discount: 0, taxRate: 0, paymentMode: "credit", partyId: "C1",
+  });
+  assert.equal(fullCredit.ok, true);
+  if (!fullCredit.ok) return;
+  assert.equal(fullCredit.plan.paidAmount, 0);
+  assert.equal(fullCredit.plan.dueAmount, 1000);
+  assert.equal(entryTotals(fullCredit.plan.entryLines).diff, 0);
+  assert.ok(fullCredit.plan.entryLines.some((l) => l.acc === "1121" && l.dr === 1000 && l.party === "C1"));
+
+  // 2) Partial payment (400 paid into category fund 1103, 600 remaining AR)
+  const partial = buildPosCheckoutPlan({
+    cart: [{ itemCode: "A1", quantity: 4, unitPrice: 250 }],
+    items, entries: [], warehouses: DEFAULT_WAREHOUSES, warehouseId: "WH-MAIN",
+    discount: 0, taxRate: 0, paymentMode: "credit", partyId: "C1",
+    paidAmount: 400,
+    cashAllocations: [{ acc: "1103", dr: 400, memo: "تحصيل نقدي – صندوق عام" }],
+  });
+  assert.equal(partial.ok, true);
+  if (!partial.ok) return;
+  assert.equal(partial.plan.paidAmount, 400);
+  assert.equal(partial.plan.dueAmount, 600);
+  assert.equal(entryTotals(partial.plan.entryLines).diff, 0);
+  assert.ok(partial.plan.entryLines.some((l) => l.acc === "1103" && l.dr === 400));
+  assert.ok(partial.plan.entryLines.some((l) => l.acc === "1121" && l.dr === 600 && l.party === "C1"));
+
+  // 3) Full upfront payment on credit invoice (1000 paid, 0 remaining)
+  const fullyPaid = buildPosCheckoutPlan({
+    cart: [{ itemCode: "A1", quantity: 4, unitPrice: 250 }],
+    items, entries: [], warehouses: DEFAULT_WAREHOUSES, warehouseId: "WH-MAIN",
+    discount: 0, taxRate: 0, paymentMode: "credit", partyId: "C1",
+    paidAmount: 1000, settlementAccount: "1101",
+  });
+  assert.equal(fullyPaid.ok, true);
+  if (!fullyPaid.ok) return;
+  assert.equal(fullyPaid.plan.paidAmount, 1000);
+  assert.equal(fullyPaid.plan.dueAmount, 0);
+  assert.equal(entryTotals(fullyPaid.plan.entryLines).diff, 0);
+  assert.ok(fullyPaid.plan.entryLines.some((l) => l.acc === "1101" && l.dr === 1000));
+  assert.ok(!fullyPaid.plan.entryLines.some((l) => l.acc === "1121"));
+
+  // 4) Overpayment rejected
+  const overpaid = buildPosCheckoutPlan({
+    cart: [{ itemCode: "A1", quantity: 4, unitPrice: 250 }],
+    items, entries: [], warehouses: DEFAULT_WAREHOUSES, warehouseId: "WH-MAIN",
+    discount: 0, taxRate: 0, paymentMode: "credit", partyId: "C1",
+    paidAmount: 1200, settlementAccount: "1101",
+  });
+  assert.equal(overpaid.ok, false);
+});
+

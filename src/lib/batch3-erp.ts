@@ -44,6 +44,8 @@ export interface PosCheckoutPlan {
   taxable: number;
   taxAmount: number;
   total: number;
+  paidAmount: number;
+  dueAmount: number;
   costTotal: number;
   documentLines: {
     itemCode: string;
@@ -70,13 +72,18 @@ export function buildPosCheckoutPlan(input: {
   taxRate: number; // percentage e.g. 15 for 15%
   paymentMode: "cash" | "credit" | "split";
   settlementAccount?: string;
+  /** Optional upfront cash paid on a credit sale (0 <= paidAmount <= total). */
+  paidAmount?: number;
+  /** Optional per-category cash fund debit breakdown; falls back to settlementAccount if omitted. */
+  cashAllocations?: { acc: string; dr: number; memo?: string }[];
   partyId?: string;
   split?: PosSplitPayment;
 }): { ok: true; plan: PosCheckoutPlan } | { ok: false; error: string } {
   if (!input.cart.length) return { ok: false, error: "سلة البيع فارغة." };
   if (!Number.isFinite(input.discount) || input.discount < 0) return { ok: false, error: "الخصم يجب أن يكون صفراً أو أكبر." };
   if (!Number.isFinite(input.taxRate) || input.taxRate < 0 || input.taxRate > 100) return { ok: false, error: "نسبة الضريبة يجب أن تكون بين 0 و 100%." };
-  if (input.paymentMode === "cash" && !input.settlementAccount) return { ok: false, error: "اختر صندوق أو بنك التحصيل." };
+  const hasCashAlloc = Boolean(input.cashAllocations && input.cashAllocations.length > 0);
+  if (input.paymentMode === "cash" && !input.settlementAccount && !hasCashAlloc) return { ok: false, error: "اختر صندوق أو بنك التحصيل." };
   if (input.paymentMode === "credit" && !input.partyId) return { ok: false, error: "اختر العميل للبيع الآجل." };
 
   const requestedByCode = new Map<string, number>();
@@ -128,6 +135,17 @@ export function buildPosCheckoutPlan(input: {
   const total = round2(taxable + taxAmount);
 
   const debitLines: JLine[] = [];
+  const validAlloc = (targetAmt: number) => {
+    if (!input.cashAllocations || input.cashAllocations.length === 0) return null;
+    const filtered = input.cashAllocations.filter((a) => a.acc && round2(a.dr) > 0);
+    if (!filtered.length) return null;
+    const sum = round2(filtered.reduce((s, a) => s + round2(a.dr), 0));
+    if (Math.abs(sum - round2(targetAmt)) >= 0.01) return null;
+    return filtered;
+  };
+  let paidAmount = 0;
+  let dueAmount = 0;
+
   if (input.paymentMode === "split") {
     const cash = round2(Math.max(0, input.split?.cash ?? 0));
     const bank = round2(Math.max(0, input.split?.bank ?? 0));
@@ -137,8 +155,13 @@ export function buildPosCheckoutPlan(input: {
       return { ok: false, error: `مجموع الدفع المختلط (${sum}) لا يطابق إجمالي الفاتورة (${total}).` };
     }
     if (cash > 0) {
-      if (!input.settlementAccount) return { ok: false, error: "اختر صندوق النقدية للدفع النقدي." };
-      debitLines.push({ acc: input.settlementAccount, dr: cash, cr: 0, memo: "تحصيل نقدي – دفع مختلط" });
+      const alloc = validAlloc(cash);
+      if (alloc) {
+        for (const a of alloc) debitLines.push({ acc: a.acc, dr: round2(a.dr), cr: 0, memo: a.memo ?? "تحصيل نقدي – دفع مختلط" });
+      } else {
+        if (!input.settlementAccount) return { ok: false, error: "اختر صندوق النقدية للدفع النقدي." };
+        debitLines.push({ acc: input.settlementAccount, dr: cash, cr: 0, memo: "تحصيل نقدي – دفع مختلط" });
+      }
     }
     if (bank > 0) {
       if (!input.split?.bankAccount) return { ok: false, error: "اختر حساب البنك/الشبكة للدفع الإلكتروني." };
@@ -148,12 +171,46 @@ export function buildPosCheckoutPlan(input: {
       if (!input.partyId) return { ok: false, error: "اختر العميل للمبلغ الآجل." };
       debitLines.push({ acc: "1121", dr: credit, cr: 0, party: input.partyId, memo: "آجل – دفع مختلط" });
     }
+    paidAmount = round2(cash + bank);
+    dueAmount = credit;
+  } else if (input.paymentMode === "cash") {
+    const alloc = validAlloc(total);
+    if (alloc) {
+      for (const a of alloc) debitLines.push({ acc: a.acc, dr: round2(a.dr), cr: 0, memo: a.memo ?? "تحصيل نقطة بيع" });
+    } else {
+      debitLines.push({ acc: input.settlementAccount!, dr: total, cr: 0, memo: "تحصيل نقطة بيع" });
+    }
+    paidAmount = total;
+    dueAmount = 0;
   } else {
-    debitLines.push(
-      input.paymentMode === "cash"
-        ? { acc: input.settlementAccount!, dr: total, cr: 0, memo: "تحصيل نقطة بيع" }
-        : { acc: "1121", dr: total, cr: 0, party: input.partyId, memo: "بيع آجل نقطة بيع" },
-    );
+    const rawPaid = input.paidAmount ?? 0;
+    if (!Number.isFinite(rawPaid) || rawPaid < 0) {
+      return { ok: false, error: "المبلغ المدفوع يجب أن يكون صفراً أو أكبر." };
+    }
+    paidAmount = round2(rawPaid);
+    if (paidAmount > total + 0.005) {
+      return { ok: false, error: `المبلغ المدفوع (${paidAmount}) لا يمكن أن يتجاوز إجمالي الفاتورة (${total}).` };
+    }
+    if (paidAmount > total) paidAmount = total;
+    dueAmount = round2(Math.max(0, total - paidAmount));
+    if (paidAmount > 0) {
+      const alloc = validAlloc(paidAmount);
+      if (alloc) {
+        for (const a of alloc) debitLines.push({ acc: a.acc, dr: round2(a.dr), cr: 0, memo: a.memo ?? "مدفوع نقداً – بيع آجل" });
+      } else {
+        if (!input.settlementAccount) return { ok: false, error: "اختر صندوق التحصيل للمبلغ المدفوع." };
+        debitLines.push({ acc: input.settlementAccount, dr: paidAmount, cr: 0, memo: "مدفوع نقداً – بيع آجل" });
+      }
+    }
+    if (dueAmount > 0) {
+      debitLines.push({
+        acc: "1121",
+        dr: dueAmount,
+        cr: 0,
+        party: input.partyId,
+        memo: paidAmount > 0 ? "متبقي آجل – نقطة بيع" : "بيع آجل نقطة بيع",
+      });
+    }
   }
 
   const entryLines: JLine[] = [
@@ -170,7 +227,7 @@ export function buildPosCheckoutPlan(input: {
 
   return {
     ok: true,
-    plan: { subtotal, discount: totalDiscount, taxable, taxAmount, total, costTotal, documentLines, entryLines },
+    plan: { subtotal, discount: totalDiscount, taxable, taxAmount, total, paidAmount, dueAmount, costTotal, documentLines, entryLines },
   };
 }
 

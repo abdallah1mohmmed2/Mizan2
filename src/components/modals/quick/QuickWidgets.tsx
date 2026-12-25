@@ -4,6 +4,16 @@ import { useEffect, useRef, useState } from "react";
 import { Calculator, Camera, HelpCircle, Mic, MicOff, X } from "lucide-react";
 import { safeCalcEval } from "@/lib/quick-forms-store";
 import { parseSpokenNumber } from "@/lib/voice-parse";
+import {
+  VOICE_LANG_CANDIDATES,
+  extractSpeechTranscript,
+  getVoicePrecheckError,
+  mapVoiceError,
+  mapVoiceStartError,
+  nextVoiceLang,
+  type SpeechRecognitionEventLike,
+  type VoiceErrorContext,
+} from "@/lib/voice-error";
 import { fmtNum } from "@/lib/format";
 import { useApp } from "../../AppProvider";
 
@@ -87,14 +97,29 @@ export function InlineCalcButton({ currentValue, onResult }: {
 
 interface SpeechRecognitionLike {
   lang: string;
+  continuous?: boolean;
   interimResults: boolean;
   maxAlternatives: number;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
   onerror: ((e?: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
   abort?: () => void;
+}
+
+function getVoiceContext(): VoiceErrorContext {
+  let inIframe = false;
+  try {
+    inIframe = window.self !== window.top;
+  } catch {
+    inIframe = true;
+  }
+  return {
+    inIframe,
+    isSecureContext: typeof window.isSecureContext === "boolean" ? window.isSecureContext : true,
+    isOnline: typeof navigator !== "undefined" && typeof navigator.onLine === "boolean" ? navigator.onLine : true,
+  };
 }
 
 /** Browser Web Speech API button for Arabic dictation (amount/description/item commands). */
@@ -114,20 +139,27 @@ export function VoiceInputButton({
   const { toast } = useApp();
   const [listening, setListening] = useState(false);
   const recRef = useRef<SpeechRecognitionLike | null>(null);
+  const onTextRef = useRef(onText);
+
+  useEffect(() => {
+    onTextRef.current = onText;
+  }, [onText]);
 
   useEffect(() => () => {
-    try {
-      recRef.current?.abort?.();
-    } catch { /* ignore */ }
+    const active = recRef.current;
     recRef.current = null;
+    try {
+      active?.abort?.();
+    } catch { /* ignore */ }
   }, []);
 
   const stopListening = () => {
-    try {
-      recRef.current?.stop();
-    } catch { /* ignore */ }
+    const active = recRef.current;
     recRef.current = null;
     setListening(false);
+    try {
+      active?.stop();
+    } catch { /* ignore */ }
   };
 
   const toggle = () => {
@@ -141,44 +173,89 @@ export function VoiceInputButton({
       webkitSpeechRecognition?: new () => SpeechRecognitionLike;
     };
     const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!Ctor) {
-      toast("info", "الإدخال الصوتي غير مدعوم في هذا المتصفح", "يعمل عبر Chrome / Edge أو نسخة الأندرويد.");
+    const ctx = getVoiceContext();
+    const precheck = getVoicePrecheckError(Boolean(Ctor), ctx);
+    if (precheck) {
+      toast(precheck.kind, precheck.title, precheck.detail);
       return;
     }
-    try {
-      const rec = new Ctor();
-      rec.lang = "ar-YE";
+
+    const startAttempt = (lang: string, triedLangs: Set<string>) => {
+      if (!Ctor) return;
+      triedLangs.add(lang);
+      let rec: SpeechRecognitionLike;
+      try {
+        rec = new Ctor();
+      } catch (err) {
+        recRef.current = null;
+        setListening(false);
+        const fb = mapVoiceStartError(err, getVoiceContext());
+        toast(fb.kind, fb.title, fb.detail);
+        return;
+      }
+
+      rec.lang = lang;
+      rec.continuous = false;
       rec.interimResults = false;
-      rec.maxAlternatives = 1;
+      rec.maxAlternatives = 3;
       recRef.current = rec;
       setListening(true);
+
+      let retryingLang = false;
+
       rec.onresult = (event) => {
-        const raw = event.results?.[0]?.[0]?.transcript ?? "";
+        if (recRef.current !== rec) return;
+        const raw = extractSpeechTranscript(event);
         if (!raw) return;
         if (numericOnly) {
           const parsed = parseSpokenNumber(raw);
-          if (parsed !== null) onText(String(parsed));
+          if (parsed !== null) onTextRef.current(String(parsed));
           else toast("warn", "لم يتم التقاط رقم واضح", raw);
         } else {
-          onText(raw);
+          onTextRef.current(raw);
         }
       };
+
       rec.onerror = (ev) => {
+        if (recRef.current !== rec) return;
+        const errCode = (ev?.error || "").trim().toLowerCase();
+        if (errCode === "language-not-supported") {
+          const fallback = nextVoiceLang(lang);
+          if (fallback && !triedLangs.has(fallback)) {
+            retryingLang = true;
+            recRef.current = null;
+            try {
+              rec.abort?.();
+            } catch { /* ignore */ }
+            startAttempt(fallback, triedLangs);
+            return;
+          }
+        }
         recRef.current = null;
         setListening(false);
-        if (ev?.error === "aborted") return;
-        toast("warn", "تعذر التقاط الصوت", "تأكد من إذن الميكروفون ثم حاول مجدداً.");
+        const fb = mapVoiceError(errCode, getVoiceContext());
+        if (fb.shouldIgnore) return;
+        toast(fb.kind, fb.title, fb.detail);
       };
+
       rec.onend = () => {
+        if (retryingLang || recRef.current !== rec) return;
         recRef.current = null;
         setListening(false);
       };
-      rec.start();
-    } catch {
-      recRef.current = null;
-      setListening(false);
-      toast("warn", "تعذر تشغيل الميكروفون");
-    }
+
+      try {
+        rec.start();
+      } catch (err) {
+        if (recRef.current !== rec) return;
+        recRef.current = null;
+        setListening(false);
+        const fb = mapVoiceStartError(err, getVoiceContext());
+        toast(fb.kind, fb.title, fb.detail);
+      }
+    };
+
+    startAttempt(VOICE_LANG_CANDIDATES[0], new Set());
   };
 
   return (

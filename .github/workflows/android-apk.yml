@@ -52,15 +52,20 @@ jobs:
         run: npm run build:android
       - name: Generate native Android project
         run: npx cap add android
-      - name: Grant Android camera permission for in-app barcode scanning
+      - name: Grant Android camera and microphone permissions for scanning and voice input
         run: |
           python3 - <<'PY'
           from pathlib import Path
           path = Path("android/app/src/main/AndroidManifest.xml")
           manifest = path.read_text()
-          permission = '<uses-permission android:name="android.permission.CAMERA" />'
-          if permission not in manifest:
-              manifest = manifest.replace('<application', permission + '\n    <application', 1)
+          permissions = [
+              '<uses-permission android:name="android.permission.CAMERA" />',
+              '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+              '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+          ]
+          missing = [p for p in permissions if p not in manifest]
+          if missing:
+              manifest = manifest.replace('<application', '\n    '.join(missing) + '\n    <application', 1)
               path.write_text(manifest)
           PY
       - name: Copy web assets into Android project
