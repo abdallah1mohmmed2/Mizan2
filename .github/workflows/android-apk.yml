@@ -9,6 +9,8 @@ on:
       - "package.json"
       - "next.config.ts"
       - "capacitor.config.ts"
+      - "worker/**"
+      - "wrangler.toml"
       - "scripts/build-static.mjs"
       - "scripts/prepare-android.mjs"
   workflow_dispatch:
