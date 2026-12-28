@@ -85,7 +85,8 @@ try {
   let itemCode = `E2E-${Date.now()}`;
   const itemName = `صنف اختبار آلي ${Date.now()}`;
   await page.goto(`${baseUrl}/items`, { waitUntil: "domcontentloaded" });
-  await page.getByLabel("اسم الصنف *").fill(itemName);
+  const addFormSection = page.locator("section").filter({ has: page.getByRole("heading", { name: /إضافة/ }) }).first();
+  await addFormSection.locator("input").first().fill(itemName);
   await page.getByLabel(/التكلفة/).fill("10");
   await page.getByLabel(/سعر البيع/).fill("15");
   await page.getByRole("button", { name: /الرمز والقسم والصورة/ }).click();
