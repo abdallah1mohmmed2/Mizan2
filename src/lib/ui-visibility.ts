@@ -28,16 +28,24 @@ export const SIMPLE_BY_DEFAULT_PROFILE_IDS: ReadonlySet<string> = new Set([
   "qat_trade",
   "cafe",
   "restaurant",
+  "hotel",
+  "event_hall",
   "tailoring",
   "salon",
   "perfumes_cosmetics",
   "laundry_carwash",
   "wifi_network",
+  "auto_parts",
   "auto_workshop",
+  "car_showroom",
+  "transport_shipping",
   "mobile_electronics",
+  "stationery_printing",
+  "advertising_photo",
   "housewares",
   "clothing_shoes",
   "fabrics",
+  "gold_jewelry",
   "plumbing_paint",
   "building_materials",
   "aluminum_carpentry",
@@ -118,6 +126,12 @@ export function isNavSlugVisible(
   }
   if (profile.id === "contracting" && slug === "returns") return false;
   if (profile.id === "livestock_trade" && slug === "returns") return false;
+  if ((profile.id === "hotel" || profile.id === "event_hall") && slug === "returns") return false;
+  if ((profile.id === "car_showroom" || profile.id === "transport_shipping") && slug === "returns") return false;
+  if (profile.id === "salon" && slug === "returns") return false;
+  if ((profile.id === "wifi_network" || profile.id === "advertising_photo") && slug === "returns") return false;
+  if ((profile.id === "wifi_network" || profile.id === "stationery_printing") && slug === "metering") return false;
+  if ((profile.id === "cafe" || profile.id === "restaurant") && slug === "retail-ops") return false;
   if (uiMode === "simple" && isAdvancedAccountingSlug(slug)) return false;
   return true;
 }

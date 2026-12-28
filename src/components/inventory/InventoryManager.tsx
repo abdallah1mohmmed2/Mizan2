@@ -14,6 +14,7 @@ import {
   type AltUnit, type ItemExtendedMeta,
 } from "@/lib/items-pos-store";
 import type { Item } from "@/lib/demo-data";
+import { nextSequentialCode } from "@/lib/quick-forms-store";
 import { BarcodeLabelsModal, BarcodeScannerModal } from "./BarcodeTools";
 import { CategoryManagerModal } from "./CategoryManagerModal";
 import { EditItemModal } from "./EditItemModal";
@@ -246,7 +247,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       toast("error", "تعذر تسجيل الرصيد الافتتاحي", "يلزم وجود مستودع نشط وتكلفة وحدة أكبر من صفر.");
       return;
     }
-    const cleanCode = code.trim().toUpperCase() || `IT-${String(items.length + 1).padStart(4, "0")}`;
+    const cleanCode = code.trim().toUpperCase() || nextSequentialCode(items.map((i) => i.code), "IT-", 4);
     const openingEntry = openingQuantity > 0 && targetWh
       ? buildStockOpeningEntry({ code: cleanCode, name, unit, quantity: openingQuantity, unitCost, warehouseId: targetWh.id, date: localISODate(), currency: company.baseCurrency })
       : undefined;

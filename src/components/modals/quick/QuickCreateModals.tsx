@@ -1,15 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { Contacts } from "@capacitor-community/contacts";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronUp, Contact, Edit3, PackagePlus, Plus, Trash2, UserPlus } from "lucide-react";
 import { useApp } from "../../AppProvider";
 import { Badge, Btn, ErrorList, Field, Modal, inputCls } from "../../ui/ui";
+import type { AccType } from "@/lib/demo-data";
 import { CURRENCIES, CUR_CODES, localISODate, round2, type CurCode } from "@/lib/format";
 import { loadCategoryCatalog, loadUnitCatalog, saveItemMeta, type AltUnit } from "@/lib/items-pos-store";
-import { savePartyExtra, savePendingPreAction } from "@/lib/quick-forms-store";
+import { buildQuickPartyOpeningEntry, nextSequentialCode, savePartyExtra, savePendingPreAction } from "@/lib/quick-forms-store";
 import { QuickUnitModal } from "@/components/inventory/QuickUnitModal";
 import { getSectionUiConfig } from "@/lib/section-ui-config";
 
@@ -23,15 +24,42 @@ const KIND_LABELS: Record<AccKind, string> = {
   other: "أخرى",
 };
 
+const OTHER_ACC_TYPES: { value: AccType; label: string }[] = [
+  { value: "asset", label: "أصول" },
+  { value: "liability", label: "خصوم" },
+  { value: "equity", label: "حقوق ملكية" },
+  { value: "revenue", label: "إيرادات" },
+  { value: "expense", label: "مصروفات" },
+];
+
 /** فورم إضافة حساب جديد موحّد (عميل / مورد / موظف / مصروف / أخرى) */
-export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: AccKind }) {
+export function QuickAccountModal({
+  defaultKind = "customer",
+  onCreated,
+}: {
+  defaultKind?: AccKind;
+  onCreated?: (partyId: string) => void;
+}) {
   const router = useRouter();
   const {
-    activeCompanyId, company, accounts, parties, rates,
+    activeCompanyId, company, accounts, employees, rates,
     addParty, addEmployee, addAccount, submitEntry, closeModal, toast,
   } = useApp();
 
   const [kind, setKind] = useState<AccKind>(defaultKind);
+  const [otherType, setOtherType] = useState<AccType>("asset");
+  const otherParentGroups = useMemo(
+    () =>
+      accounts
+        .filter((a) => !a.leaf && a.type === otherType)
+        .sort((a, b) => a.code.localeCompare(b.code, "en", { numeric: true })),
+    [accounts, otherType],
+  );
+  const [otherParent, setOtherParent] = useState("");
+  const effectiveOtherParent = otherParentGroups.some((g) => g.code === otherParent)
+    ? otherParent
+    : (otherParentGroups[0]?.code ?? "1");
+
   const [name, setName] = useState("");
   const [countryCode, setCountryCode] = useState("967");
   const [phone, setPhone] = useState("");
@@ -43,6 +71,11 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
   const [address, setAddress] = useState("");
   const [notes, setNotes] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
+
+  const handleKindChange = (nextKind: AccKind) => {
+    setKind(nextKind);
+    setOpeningDir(nextKind === "supplier" ? "cr" : "dr");
+  };
 
   const importContact = async () => {
     if (!Capacitor.isNativePlatform()) {
@@ -83,37 +116,46 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
         cur: openingCur,
         ...(kind === "customer" ? { limit: limitNum } : {}),
       });
-      if (!res.ok) { setErrors([res.error ?? "تعذر إضافة الحساب."]); return; }
+      if (!res.ok || !res.id) { setErrors([res.error ?? "تعذر إضافة الحساب."]); return; }
 
-      savePartyExtra(activeCompanyId, cleanName, { groupName: groupName.trim(), address: address.trim(), notes: notes.trim(), countryCode, accountType: kind });
+      savePartyExtra(activeCompanyId, res.id, { groupName: groupName.trim(), address: address.trim(), notes: notes.trim(), countryCode, accountType: kind });
 
+      let openingPosted = false;
+      let openingError: string | undefined;
       if (openAmt > 0) {
-        const controlAcc = kind === "customer" ? "1121" : "2101";
-        submitEntry({
-          date: localISODate(),
-          type: "opening",
-          cur: openingCur,
-          rate,
-          auto: false,
-          desc: `رصيد افتتاحي — ${KIND_LABELS[kind]}: ${cleanName}`,
-          lines: openingDir === "dr"
-            ? [{ acc: controlAcc, dr: openAmt, cr: 0, memo: cleanName }, { acc: "3101", dr: 0, cr: openAmt, memo: cleanName }]
-            : [{ acc: "3101", dr: openAmt, cr: 0, memo: cleanName }, { acc: controlAcc, dr: 0, cr: openAmt, memo: cleanName }],
-        }, "post");
+        const entryRes = submitEntry(
+          buildQuickPartyOpeningEntry({
+            partyId: res.id,
+            partyName: cleanName,
+            kind,
+            amount: openAmt,
+            dir: openingDir,
+            cur: openingCur,
+            rate,
+            date: localISODate(),
+          }),
+          "post",
+        );
+        if (entryRes.ok) openingPosted = true;
+        else openingError = entryRes.errors[0] ?? "تعذر ترحيل القيد الافتتاحي.";
       }
 
-      toast("success", `تم إضافة ${KIND_LABELS[kind]} جديد`, openAmt > 0 ? `${cleanName} مع قيد افتتاحي متوازن` : cleanName);
+      if (openingError) {
+        toast("warn", `تم إضافة ${KIND_LABELS[kind]} بدون رصيد افتتاحي`, openingError);
+      } else {
+        toast("success", `تم إضافة ${KIND_LABELS[kind]} جديد`, openingPosted ? `${cleanName} مع قيد افتتاحي متوازن` : cleanName);
+      }
+      onCreated?.(res.id);
       closeModal();
       if (openStatement) {
-        const newlyAdded = parties.find((p) => p.name === cleanName);
-        if (newlyAdded) savePendingPreAction("statement-party", newlyAdded.id);
+        savePendingPreAction("statement-party", res.id);
         router.push("/parties");
       }
       return;
     }
 
     if (kind === "employee") {
-      const code = `E-${String(Math.floor(Math.random() * 900) + 100)}`;
+      const code = nextSequentialCode(employees.map((e) => e.code), "E-", 3);
       const res = addEmployee({
         code,
         name: cleanName,
@@ -133,23 +175,27 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
     }
 
     // Expense or Other → create real chart-of-accounts leaf account
-    const prefix = kind === "expense" ? "52" : "12";
+    const resolvedType: AccType = kind === "expense" ? "expense" : otherType;
+    const resolvedParent = kind === "expense" ? "52" : effectiveOtherParent;
+    const prefix = kind === "expense" ? "52" : (resolvedParent.length >= 2 ? resolvedParent.slice(0, 2) : `${resolvedParent}2`);
     let seq = 11;
     let code = `${prefix}${seq}`;
     while (accounts.some((a) => a.code === code)) { seq += 1; code = `${prefix}${seq}`; }
     const res = addAccount({
       code,
       name: cleanName,
-      type: kind === "expense" ? "expense" : "asset",
-      parent: kind === "expense" ? "52" : "1",
+      type: resolvedType,
+      parent: resolvedParent,
       leaf: true,
       cur: openingCur,
     });
     if (!res.ok) { setErrors([res.error ?? "تعذر إضافة الحساب."]); return; }
+    let accOpeningError: string | undefined;
     if (openAmt > 0) {
-      submitEntry({
+      const entryRes = submitEntry({
         date: localISODate(),
         type: "opening",
+        openingKey: `opening:acc:${code}`,
         cur: openingCur,
         rate,
         auto: false,
@@ -158,8 +204,13 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
           ? [{ acc: code, dr: openAmt, cr: 0, memo: cleanName }, { acc: "3101", dr: 0, cr: openAmt, memo: cleanName }]
           : [{ acc: "3101", dr: openAmt, cr: 0, memo: cleanName }, { acc: code, dr: 0, cr: openAmt, memo: cleanName }],
       }, "post");
+      if (!entryRes.ok) accOpeningError = entryRes.errors[0] ?? "تعذر ترحيل القيد الافتتاحي.";
     }
-    toast("success", `تم إضافة حساب ${KIND_LABELS[kind]}`, `${code} – ${cleanName}`);
+    if (accOpeningError) {
+      toast("warn", `تم إضافة حساب ${KIND_LABELS[kind]} بدون رصيد افتتاحي`, accOpeningError);
+    } else {
+      toast("success", `تم إضافة حساب ${KIND_LABELS[kind]}`, `${code} – ${cleanName}`);
+    }
     closeModal();
     if (openStatement) router.push("/accounts");
   };
@@ -177,7 +228,7 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
       <div className="space-y-3">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="التصنيف / النوع">
-            <select value={kind} onChange={(e) => setKind(e.target.value as AccKind)} className={inputCls}>
+            <select value={kind} onChange={(e) => handleKindChange(e.target.value as AccKind)} className={inputCls}>
               {(Object.keys(KIND_LABELS) as AccKind[]).map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}
             </select>
           </Field>
@@ -185,6 +236,21 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
             <input value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="مثال: عملاء آجل / موردو جملة" className={inputCls} />
           </Field>
         </div>
+
+        {kind === "other" && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="طبيعة الحساب">
+              <select value={otherType} onChange={(e) => setOtherType(e.target.value as AccType)} className={inputCls}>
+                {OTHER_ACC_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+              </select>
+            </Field>
+            <Field label="الحساب الرئيسي">
+              <select value={effectiveOtherParent} onChange={(e) => setOtherParent(e.target.value)} className={inputCls}>
+                {otherParentGroups.map((g) => <option key={g.code} value={g.code}>{g.code} — {g.name}</option>)}
+              </select>
+            </Field>
+          </div>
+        )}
 
         <Field label="اسم الحساب *">
           <div className="flex gap-1.5">
@@ -236,7 +302,7 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
 /** فورم إضافة صنف سريع (من داخل الفاتورة أو الكاشير) */
 export function QuickItemModal({ initialBarcode = "", onCreated }: {
   initialBarcode?: string;
-  onCreated?: (code: string) => void;
+  onCreated?: (code: string, meta?: { name: string; unit: string; cost: number; price: number }) => void;
 }) {
   const { activeCompanyId, company, items, addItem, closeModal, toast, businessProfile } = useApp();
   const sectionCfg = getSectionUiConfig(businessProfile);
@@ -268,17 +334,17 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
     const priceNum = Number(price) || 0;
     if (costNum < 0 || priceNum < 0) { setErrors(["الأسعار يجب أن تكون صفراً أو أكبر."]); return; }
 
-    let seq = items.length + 1;
-    let code = `IT-${String(seq).padStart(4, "0")}`;
-    while (items.some((i) => i.code === code)) { seq += 1; code = `IT-${String(seq).padStart(4, "0")}`; }
+    const code = nextSequentialCode(items.map((i) => i.code), "IT-", 4);
+    const cleanName = name.trim();
+    const cleanUnit = unit.trim() || sectionCfg.items.defaultUnit;
 
     const chosenCategory = category.trim() || categoryCatalog[0] || "عام";
     const res = addItem({
       activityId: sectionCfg.activityId,
       code,
       barcode: barcode.trim(),
-      name: name.trim(),
-      unit: unit.trim() || sectionCfg.items.defaultUnit,
+      name: cleanName,
+      unit: cleanUnit,
       cost: costNum,
       price: priceNum,
       stock: 0,
@@ -296,8 +362,8 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
       ...(altUnits.length ? { altUnits } : {}),
       ...(Object.keys(cleanSpecs).length ? { specs: cleanSpecs } : {}),
     });
-    toast("success", `تم إضافة ${businessProfile.labels.item}`, `${code} – ${name.trim()}`);
-    if (onCreated) onCreated(code);
+    toast("success", `تم إضافة ${businessProfile.labels.item}`, `${code} – ${cleanName}`);
+    if (onCreated) onCreated(code, { name: cleanName, unit: cleanUnit, cost: costNum, price: priceNum });
     closeModal();
   };
 

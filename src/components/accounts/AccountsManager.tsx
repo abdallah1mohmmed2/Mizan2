@@ -26,7 +26,15 @@ export function AccountsManager() {
   const groups = accounts.filter((a) => !a.leaf).sort((a,b) => a.code.localeCompare(b.code, "en", {numeric:true}));
   const filtered = accounts.filter((a) => !query || a.code.includes(query.trim()) || a.name.includes(query.trim()))
     .sort((a,b) => a.code.localeCompare(b.code, "en", {numeric:true}));
-  const beginAdd = () => { setEditing(null); setCode(""); setName(""); setType("asset"); setParent(groups[0]?.code ?? ""); setShowForm(true); };
+  const beginAdd = () => {
+    const firstGroup = groups[0];
+    setEditing(null);
+    setCode("");
+    setName("");
+    setParent(firstGroup?.code ?? "");
+    setType(firstGroup?.type ?? "asset");
+    setShowForm(true);
+  };
   const beginEdit = (a: Account) => { setEditing(a); setCode(a.code); setName(a.name); setType(a.type); setParent(a.parent ?? ""); setShowForm(true); };
   const save = () => {
     const result = editing
@@ -61,9 +69,9 @@ export function AccountsManager() {
         <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-extrabold text-navy-900">{editing ? "تعديل الحساب" : "إضافة حساب فرعي"}</h2><button onClick={()=>setShowForm(false)} aria-label="إغلاق" className="rounded p-1 hover:bg-slate-100"><X size={20}/></button></div>
         <div className="space-y-3">
           <label className="block text-sm font-semibold">رمز الحساب<input disabled={!!editing} value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" className="mt-1 h-10 w-full rounded-md border border-line px-3 font-mono disabled:bg-slate-100" placeholder="مثال: 1103"/></label>
-          {!editing && <label className="block text-sm font-semibold">الحساب الرئيسي<select value={parent} onChange={e=>setParent(e.target.value)} className="mt-1 h-10 w-full rounded-md border border-line px-3">{groups.map(g=><option key={g.code} value={g.code}>{g.code} — {g.name}</option>)}</select></label>}
+          {!editing && <label className="block text-sm font-semibold">الحساب الرئيسي<select value={parent} onChange={e=>{const p=groups.find(g=>g.code===e.target.value); setParent(e.target.value); if(p) setType(p.type);}} className="mt-1 h-10 w-full rounded-md border border-line px-3">{groups.map(g=><option key={g.code} value={g.code}>{g.code} — {g.name}</option>)}</select></label>}
           <label className="block text-sm font-semibold">اسم الحساب<input value={name} onChange={e=>setName(e.target.value)} className="mt-1 h-10 w-full rounded-md border border-line px-3" placeholder="اسم الحساب"/></label>
-          <label className="block text-sm font-semibold">طبيعة الحساب<select value={type} onChange={e=>setType(e.target.value as AccType)} className="mt-1 h-10 w-full rounded-md border border-line px-3">{types.map(t=><option key={t.value} value={t.value}>{t.label}</option>)}</select></label>
+          <label className="block text-sm font-semibold">طبيعة الحساب<select disabled={!editing && !!parent} value={type} onChange={e=>setType(e.target.value as AccType)} className="mt-1 h-10 w-full rounded-md border border-line px-3 disabled:bg-slate-100">{types.map(t=><option key={t.value} value={t.value}>{t.label}</option>)}</select></label>
           {editing && used.has(editing.code) && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-800">هذا الحساب مستخدم في قيود؛ تغيير طبيعته محظور لحماية التقارير.</p>}
         </div>
         <div className="mt-5 flex justify-end gap-2"><button onClick={()=>setShowForm(false)} className="h-10 rounded-md border border-line px-4 text-sm">إلغاء</button><button onClick={save} className="inline-flex h-10 items-center gap-2 rounded-md bg-navy-800 px-4 text-sm font-bold text-white"><Save size={15}/> حفظ</button></div>

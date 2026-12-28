@@ -486,14 +486,18 @@ export function buildSoldTechDeviceRecords(
     created.push({
       id: `POS-DEV-${ctx.entryNo}-${created.length + 1}`,
       kind: "device",
+      recordKind: "sold",
+      inStock: false,
       model: line.name,
       imeiOrBarcode: serial,
       condition: "new",
       warrantyLabel: ctx.warrantyLabel || `ضمان 12 شهر (فاتورة ${ctx.entryNo} · ${ctx.saleDate})`,
       price: round2(Math.max(0, Number(line.unitPrice) || 0)),
-      qty: Math.max(1, round2(Number(line.quantity) || 1)),
-      sellerName: ctx.customerName || "عميل نقدي",
-      sellerPhone: ctx.customerPhone || undefined,
+      qty: 0,
+      buyerName: ctx.customerName || "عميل نقدي",
+      buyerPhone: ctx.customerPhone || undefined,
+      soldDate: ctx.saleDate,
+      entryNo: ctx.entryNo,
     });
   }
   return created;

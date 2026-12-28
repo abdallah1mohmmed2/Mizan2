@@ -62,8 +62,8 @@ export type ModalState =
   | { kind: "new-cashbox" }
   | { kind: "new-currency" }
   | { kind: "new-metering" }
-  | { kind: "quick-account"; defaultKind?: "customer" | "supplier" | "employee" | "expense" | "other" }
-  | { kind: "quick-item"; initialBarcode?: string; onCreated?: (code: string) => void }
+  | { kind: "quick-account"; defaultKind?: "customer" | "supplier" | "employee" | "expense" | "other"; onCreated?: (partyId: string) => void }
+  | { kind: "quick-item"; initialBarcode?: string; onCreated?: (code: string, meta?: { name: string; unit: string; cost: number; price: number }) => void }
   | { kind: "entry"; id: string }
   | { kind: "kpi"; key: string; period: string }
   | { kind: "shortcuts" };
@@ -105,7 +105,7 @@ interface Ctx {
   updateFixedAsset: (id: string, patch: Partial<Pick<FixedAsset, "name" | "category" | "location" | "costCenter" | "salvageValue" | "usefulLifeMonths" | "method">>) => { ok: boolean; error?: string };
   postMonthlyDepreciation: (period: string, date: string) => { ok: boolean; error?: string; entryNo?: string; total?: number };
   disposeFixedAsset: (id: string, date: string, proceeds: number, cashAccount?: string) => { ok: boolean; error?: string; entryNo?: string; gainLoss?: number };
-  addEmployee: (emp: Omit<Employee, "id" | "active">) => { ok: boolean; error?: string };
+  addEmployee: (emp: Omit<Employee, "id" | "active">) => { ok: boolean; id?: string; error?: string };
   updateEmployee: (id: string, patch: Omit<Employee, "id" | "code" | "active">) => { ok: boolean; error?: string };
   setEmployeeActive: (id: string, active: boolean) => { ok: boolean; error?: string };
   postPayrollAccrual: (period: string, date: string, customLines?: PayrollRun["lines"]) => { ok: boolean; error?: string; run?: PayrollRun; entryNo?: string };
@@ -126,7 +126,7 @@ interface Ctx {
   importAccountsBatch: (rows: Account[]) => { ok: boolean; imported: number; error?: string };
   importPartiesBatch: (rows: Omit<Party, "id">[]) => { ok: boolean; imported: number; error?: string };
   importItemsBatch: (rows: Omit<Item, "sold" | "prevSold">[]) => { ok: boolean; imported: number; error?: string };
-  addParty: (party: Omit<Party, "id">) => { ok: boolean; error?: string };
+  addParty: (party: Omit<Party, "id">) => { ok: boolean; id?: string; error?: string };
   updateParty: (id: string, patch: Pick<Party, "name" | "city" | "phone" | "limit" | "cur">) => { ok: boolean; error?: string };
   setPartyActive: (id: string, active: boolean) => { ok: boolean; error?: string };
   company: CompanyProfile;
@@ -678,7 +678,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (emp.baseSalary + emp.allowances - emp.deductions < 0) return { ok: false, error: "الاستقطاعات تتجاوز إجمالي الراتب والبدلات." };
     const id = "EMP-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).slice(2, 5).toUpperCase();
     setEmployees((current) => [...current, { ...emp, id, code, name, role: emp.role.trim(), department: emp.department.trim(), phone: emp.phone.trim(), active: true }]);
-    return { ok: true };
+    return { ok: true, id };
   }, [employees]);
 
   const updateEmployee: Ctx["updateEmployee"] = useCallback((id, patch) => {
@@ -702,12 +702,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
     const name = party.name.trim();
     if (!name) return { ok: false, error: "اسم العميل أو المورد مطلوب." };
-    if (!party.city.trim()) return { ok: false, error: "المدينة مطلوبة." };
+    const dup = parties.some(
+      (p) => p.active !== false && p.kind === party.kind && p.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase(),
+    );
+    if (dup) {
+      return { ok: false, error: party.kind === "customer" ? "يوجد عميل نشط بهذا الاسم بالفعل." : "يوجد مورد نشط بهذا الاسم بالفعل." };
+    }
+    const city = party.city.trim() || "غير محدد";
     if (party.limit !== undefined && (!Number.isFinite(party.limit) || party.limit < 0)) return { ok: false, error: "حد الائتمان يجب أن يكون صفراً أو مبلغاً موجباً." };
-    const id = `P${Date.now().toString(36).toUpperCase()}`;
-    const next = [...parties, { ...party, id, name, city: party.city.trim(), phone: party.phone.trim(), active: true }];
+    const existingIds = new Set(parties.map((p) => p.id));
+    let id = `P${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    while (existingIds.has(id)) {
+      id = `P${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    }
+    const next = [...parties, { ...party, id, name, city, phone: party.phone.trim(), active: true }];
     setParties(next); registerParties(next);
-    return { ok: true };
+    return { ok: true, id };
   }, [parties]);
 
   const updateParty: Ctx["updateParty"] = useCallback((id, patch) => {

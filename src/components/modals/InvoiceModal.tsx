@@ -523,7 +523,7 @@ export function InvoiceModal({
               <button
                 type="button"
                 title="إضافة حساب جديد"
-                onClick={() => openModal({ kind: "quick-account", defaultKind: sale ? "customer" : "supplier" })}
+                onClick={() => openModal({ kind: "quick-account", defaultKind: sale ? "customer" : "supplier", onCreated: (id) => setParty(id) })}
                 className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-surface-2"
               >
                 <Plus size={15} />
@@ -645,10 +645,15 @@ export function InvoiceModal({
                   onClick={() =>
                     openModal({
                       kind: "quick-item",
-                      onCreated: (code) =>
+                      onCreated: (code, meta) =>
                         setLines((ls) => {
                           const idx = ls.findIndex((x) => !x.item);
-                          const row = { ...blankLine(), item: code };
+                          const unitPrice = meta ? round2((sale ? meta.price : meta.cost) / rateNum) : 0;
+                          const row = {
+                            ...blankLine(),
+                            item: code,
+                            ...(meta ? { unit: meta.unit, price: unitPrice > 0 ? String(unitPrice) : "" } : {}),
+                          };
                           return idx >= 0 ? ls.map((x, k) => (k === idx ? row : x)) : [...ls, row];
                         }),
                     })

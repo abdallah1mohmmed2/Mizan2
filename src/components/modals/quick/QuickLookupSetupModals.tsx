@@ -285,7 +285,7 @@ export function NewCurrencyModal() {
 /** نافذة مقاس جديد (في وحدة التمتير) */
 export function NewMeteringModal() {
   const router = useRouter();
-  const { activeCompanyId, company, parties, closeModal, toast } = useApp();
+  const { activeCompanyId, company, parties, closeModal, openModal, toast } = useApp();
   const mAccs = useMemo(() => loadMeteringAccounts(activeCompanyId), [activeCompanyId]);
   const [accountId, setAccountId] = useState(mAccs[0]?.id ?? "MA-1");
   const [partyId, setPartyId] = useState("");
@@ -312,14 +312,25 @@ export function NewMeteringModal() {
           </select>
         </Field>
         <Field label="اختيار عميل مسجل (اختياري)">
-          <select value={partyId} onChange={(e) => {
-            setPartyId(e.target.value);
-            const found = parties.find((p) => p.id === e.target.value);
-            if (found) setCustomerName(found.name);
-          }} className={inputCls}>
-            <option value="">عميل جديد…</option>
-            {parties.filter((p) => p.active !== false).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
+          <div className="flex gap-1.5">
+            <select value={partyId} onChange={(e) => {
+              setPartyId(e.target.value);
+              const found = parties.find((p) => p.id === e.target.value);
+              if (found) setCustomerName(found.name);
+            }} className={inputCls}>
+              <option value="">عميل جديد…</option>
+              {parties.filter((p) => p.active !== false).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <button
+              type="button"
+              title="إضافة عميل جديد"
+              aria-label="إضافة عميل جديد"
+              onClick={() => openModal({ kind: "quick-account", defaultKind: "customer", onCreated: (id) => { setPartyId(id); } })}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-surface-2"
+            >
+              <Plus size={15} />
+            </button>
+          </div>
         </Field>
         <Field label="اسم الزبون">
           <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="أدخل اسم العميل" className={inputCls} />

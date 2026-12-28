@@ -35,6 +35,7 @@ import { PosItemCard } from "./PosItemCard";
 import { ShiftReportModal } from "./ShiftReportModal";
 import {
   AutoCompatibilityBar,
+  ChargeToRoomButton,
   FashionVariantPickerBar,
   KitchenTicketModal,
   PendingRxDispatchBar,
@@ -258,7 +259,7 @@ export function PosManager() {
   const [editingItem, setEditingItem] = useState<{ item: Item; meta: ItemExtendedMeta } | null>(null);
   const [tab, setTab] = useState<"main" | "more">("main");
 
-  const isAutoSector = Boolean(businessProfile.features.autoPartsFitment || businessProfile.id === "auto_parts" || businessProfile.id === "auto_workshop");
+  const isAutoSector = Boolean(businessProfile.features.autoPartsFitment || businessProfile.id === "auto_parts");
   const isFashionSector = Boolean(businessProfile.features.fashionVariantsExchange || businessProfile.id === "clothing_shoes");
   const isTechSerialSector = Boolean(businessProfile.features.serialNumbers || businessProfile.id === "mobile_electronics" || businessProfile.id === "computer_networks");
   const isHospitalitySector = Boolean(businessProfile.features.diningTablesKds || businessProfile.id === "restaurant" || businessProfile.id === "cafe");
@@ -977,7 +978,7 @@ export function PosManager() {
                 />
                 <button type="button" onClick={() => setShowScanner(true)} title="مسح الباركود" aria-label="مسح الباركود"
                   className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-surface hover:bg-surface-2"><ScanBarcode size={16} /></button>
-                <button type="button" onClick={() => openModal({ kind: "quick-item", initialBarcode: query.trim() })} title="إضافة صنف سريع" aria-label="إضافة صنف سريع"
+                <button type="button" onClick={() => openModal({ kind: "quick-item", initialBarcode: query.trim(), onCreated: (code) => setQuery(code) })} title="إضافة صنف سريع" aria-label="إضافة صنف سريع"
                   className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-accent text-accent-ink hover:bg-accent-hover"><Plus size={16} /></button>
               </div>
               {sectionCfg.pos.showPriceTierSwitch && (
@@ -1164,7 +1165,7 @@ export function PosManager() {
                       <div className="font-bold text-navy-900">لا توجد {businessProfile.labels.items} مسجلة لنشاط «{sectionCfg.activityName}» بعد</div>
                       <div>أصناف الأنشطة الأخرى معزولة تماماً ولا تظهر هنا{hiddenOtherCount > 0 ? ` (${hiddenOtherCount} صنف مخفي من أنشطة أخرى)` : ""}.</div>
                       <div className="pt-1">
-                        <Btn size="sm" variant="primary" onClick={() => openModal({ kind: "quick-item" })}>
+                        <Btn size="sm" variant="primary" onClick={() => openModal({ kind: "quick-item", onCreated: (code) => setQuery(code) })}>
                           <Plus size={13} /> إضافة أول {businessProfile.labels.item} لهذا النشاط
                         </Btn>
                       </div>
@@ -1362,7 +1363,7 @@ export function PosManager() {
                         <option value="">اختر {sectionCfg.pos.partyLabel}…</option>
                         {activeCustomers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </select>
-                      <button type="button" title={`إضافة ${sectionCfg.pos.partyLabel} جديد`} onClick={() => openModal({ kind: "quick-account", defaultKind: "customer" })}
+                      <button type="button" title={`إضافة ${sectionCfg.pos.partyLabel} جديد`} onClick={() => openModal({ kind: "quick-account", defaultKind: "customer", onCreated: (id) => { setPartyId(id); setOverrideLimit(false); } })}
                         className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-surface-2"><UserPlus size={16} /></button>
                     </div>
                     {partyId && (() => {
@@ -1735,6 +1736,15 @@ export function PosManager() {
                 <Btn size="sm" onClick={() => setKotPayload(buildKitchenTicketPayload(receipt))}>
                   <Printer size={14} /> تذكرة مطبخ
                 </Btn>
+              )}
+              {(businessProfile.features.hotelRoomsFolio || businessProfile.id === "hotel") && (
+                <ChargeToRoomButton
+                  companyId={activeCompanyId}
+                  receiptNo={receipt.entryNo}
+                  total={receipt.total}
+                  label="خدمات نقطة البيع"
+                  onCharged={(roomNo) => toast("success", `تم تحميل الإيصال على فوليو غرفة ${roomNo}`)}
+                />
               )}
               <a target="_blank" rel="noopener noreferrer"
                 href={buildWhatsAppUrl(receipt.customerPhone || "", `${receipt.contextSummary ? `${receipt.contextSummary}\n` : ""}فاتورة رقم ${receipt.entryNo}\n${sectionCfg.pos.partyLabel}: ${receipt.customerName}\n${receipt.items.some((x) => x.serialNo) ? `الأجهزة/السيريال:\n${receipt.items.filter((x) => x.serialNo).map((x) => `- ${x.name}: ${x.serialNo}`).join("\n")}\n` : ""}${receipt.safetyWarnings?.length ? `⚠️ تنبيه فترة الأمان:\n${receipt.safetyWarnings.map((w) => `- ${w}`).join("\n")}\n` : ""}الإجمالي: ${money(receipt.total)}${receipt.orderNote ? `\nملاحظة: ${receipt.orderNote}` : ""}\n${company.name}`, printPrefs.whatsappCountryCode)}

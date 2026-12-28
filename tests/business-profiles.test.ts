@@ -85,7 +85,9 @@ test("legacy 8 core IDs remain present and accurate", () => {
   assert.equal(BUSINESS_PROFILES.mobile_electronics.features.serialNumbers, true);
   assert.equal(BUSINESS_PROFILES.mobile_electronics.features.warranty, true);
   assert.equal(BUSINESS_PROFILES.clothing_shoes.features.variants, true);
-  assert.equal(BUSINESS_PROFILES.gold_jewelry.features.variants, true);
+  assert.equal(BUSINESS_PROFILES.gold_jewelry.features.variants, false);
+  assert.equal(BUSINESS_PROFILES.gold_jewelry.features.serialNumbers, false);
+  assert.equal(BUSINESS_PROFILES.gold_jewelry.features.goldLivePricingScrap, true);
   assert.equal(BUSINESS_PROFILES.salon.features.appointments, true);
   assert.equal(BUSINESS_PROFILES.salon.features.inventory, false);
 });

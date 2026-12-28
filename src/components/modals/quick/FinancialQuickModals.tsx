@@ -4,26 +4,39 @@ import { useMemo, useState } from "react";
 import { ArrowLeftRight, ClipboardPaste, Coins, Landmark, Send } from "lucide-react";
 import { useApp } from "../../AppProvider";
 import { Btn, ErrorList, Field, Modal, inputCls } from "../../ui/ui";
-import { accountBalance, accountOriginalBalance } from "@/lib/accounting";
+import { accountBalance, accountOriginalBalance, validateEntry } from "@/lib/accounting";
 import { CURRENCIES, CUR_CODES, fmtNum, localISODate, round2, type CurCode } from "@/lib/format";
 import { parseRemittanceMessage, tafqeet } from "@/lib/tafqeet";
 import { HelpToggle, InlineCalcButton, LiveBalanceBar, ReceiptCameraButton, VoiceInputButton } from "./QuickWidgets";
 
 /** فورم قيد بسيط سريع */
 export function SimpleEntryModal() {
-  const { accounts, entries, company, rates, submitEntry, closeModal, toast, money } = useApp();
+  const { accounts, parties, entries, company, rates, submitEntry, closeModal, toast, money } = useApp();
   const leaf = useMemo(() => accounts.filter((a) => a.leaf), [accounts]);
+  const activeCustomers = useMemo(() => parties.filter((p) => p.active !== false && p.kind === "customer"), [parties]);
+  const activeSuppliers = useMemo(() => parties.filter((p) => p.active !== false && p.kind === "supplier"), [parties]);
   const [date, setDate] = useState(localISODate);
   const [fromSearch, setFromSearch] = useState("");
   const [toSearch, setToSearch] = useState("");
   const [fromAcc, setFromAcc] = useState(leaf.find((a) => a.code === "1101")?.code ?? leaf[0]?.code ?? "");
   const [toAcc, setToAcc] = useState(leaf.find((a) => a.code === "5208")?.code ?? leaf[1]?.code ?? "");
+  const [fromParty, setFromParty] = useState("");
+  const [toParty, setToParty] = useState("");
   const [cur, setCur] = useState<CurCode>(company.baseCurrency);
   const [amount, setAmount] = useState("");
   const [desc, setDesc] = useState("");
   const [refNo, setRefNo] = useState("");
   const [imgName, setImgName] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
+
+  const partyRoleOf = (code: string) => {
+    const a = accounts.find((x) => x.code === code);
+    if (a?.role === "ar" || code === "1121") return "customer" as const;
+    if (a?.role === "ap" || code === "2101") return "supplier" as const;
+    return null;
+  };
+  const fromPartyRole = partyRoleOf(fromAcc);
+  const toPartyRole = partyRoleOf(toAcc);
 
   const filteredFrom = useMemo(() => {
     const q = fromSearch.trim().toLowerCase();
@@ -38,6 +51,8 @@ export function SimpleEntryModal() {
   const swap = () => {
     setFromAcc(toAcc);
     setToAcc(fromAcc);
+    setFromParty(toParty);
+    setToParty(fromParty);
   };
 
   const numAmt = Number(amount) || 0;
@@ -46,6 +61,8 @@ export function SimpleEntryModal() {
     const val = round2(numAmt);
     if (val <= 0) { setErrors(["أدخل مبلغاً أكبر من صفر."]); return; }
     if (!fromAcc || !toAcc || fromAcc === toAcc) { setErrors(["اختر حسابين مختلفين للطرفين."]); return; }
+    if (fromPartyRole && !fromParty) { setErrors([`اختر ${fromPartyRole === "customer" ? "العميل" : "المورد"} للطرف الدائن.`]); return; }
+    if (toPartyRole && !toParty) { setErrors([`اختر ${toPartyRole === "customer" ? "العميل" : "المورد"} للطرف المدين.`]); return; }
     const rate = cur === company.baseCurrency ? 1 : rates[cur];
     const text = `${desc.trim() || "قيد بسيط"}${refNo.trim() ? ` #${refNo.trim()}` : ""}${imgName ? ` [مرفق: ${imgName}]` : ""}`;
     const res = submitEntry(
@@ -57,8 +74,8 @@ export function SimpleEntryModal() {
         auto: false,
         desc: text,
         lines: [
-          { acc: toAcc, dr: val, cr: 0, memo: text },
-          { acc: fromAcc, dr: 0, cr: val, memo: text },
+          { acc: toAcc, dr: val, cr: 0, memo: text, ...(toPartyRole ? { party: toParty } : {}) },
+          { acc: fromAcc, dr: 0, cr: val, memo: text, ...(fromPartyRole ? { party: fromParty } : {}) },
         ],
       },
       "post",
@@ -82,9 +99,15 @@ export function SimpleEntryModal() {
           <div className="rounded-lg border border-line bg-slate-50/70 p-3">
             <div className="mb-1.5 text-xs font-extrabold text-bad">من حساب (الدائن)</div>
             <input value={fromSearch} onChange={(e) => setFromSearch(e.target.value)} placeholder="بحث بالاسم أو الرمز…" className={`${inputCls} mb-1.5`} />
-            <select value={fromAcc} onChange={(e) => setFromAcc(e.target.value)} className={inputCls}>
+            <select value={fromAcc} onChange={(e) => { setFromAcc(e.target.value); setFromParty(""); }} className={inputCls}>
               {filteredFrom.map((a) => <option key={a.code} value={a.code}>{a.code} – {a.name}</option>)}
             </select>
+            {fromPartyRole && (
+              <select value={fromParty} onChange={(e) => setFromParty(e.target.value)} className={`${inputCls} mt-1.5`} aria-label={fromPartyRole === "customer" ? "العميل (الدائن)" : "المورد (الدائن)"}>
+                <option value="">اختر {fromPartyRole === "customer" ? "العميل" : "المورد"}…</option>
+                {(fromPartyRole === "customer" ? activeCustomers : activeSuppliers).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            )}
             <LiveBalanceBar label="الرصيد اللحظي" amountText={money(accountBalance(entries, fromAcc))} />
           </div>
 
@@ -96,9 +119,15 @@ export function SimpleEntryModal() {
           <div className="rounded-lg border border-line bg-slate-50/70 p-3">
             <div className="mb-1.5 text-xs font-extrabold text-ok">إلى حساب (المدين)</div>
             <input value={toSearch} onChange={(e) => setToSearch(e.target.value)} placeholder="بحث بالاسم أو الرمز…" className={`${inputCls} mb-1.5`} />
-            <select value={toAcc} onChange={(e) => setToAcc(e.target.value)} className={inputCls}>
+            <select value={toAcc} onChange={(e) => { setToAcc(e.target.value); setToParty(""); }} className={inputCls}>
               {filteredTo.map((a) => <option key={a.code} value={a.code}>{a.code} – {a.name}</option>)}
             </select>
+            {toPartyRole && (
+              <select value={toParty} onChange={(e) => setToParty(e.target.value)} className={`${inputCls} mt-1.5`} aria-label={toPartyRole === "customer" ? "العميل (المدين)" : "المورد (المدين)"}>
+                <option value="">اختر {toPartyRole === "customer" ? "العميل" : "المورد"}…</option>
+                {(toPartyRole === "customer" ? activeCustomers : activeSuppliers).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            )}
             <LiveBalanceBar label="الرصيد اللحظي" amountText={money(accountBalance(entries, toAcc))} />
           </div>
         </div>
@@ -136,13 +165,16 @@ export function SimpleEntryModal() {
 
 /** فورم حوالة جديدة سريع */
 export function RemittanceModal() {
-  const { accounts, entries, company, rates, submitEntry, closeModal, toast } = useApp();
+  const { accounts, parties, entries, company, rates, submitEntry, closeModal, toast } = useApp();
   const cashBanks = useMemo(() => accounts.filter((a) => a.leaf && (a.role === "cash" || a.role === "bank")), [accounts]);
   const allLeaf = useMemo(() => accounts.filter((a) => a.leaf), [accounts]);
+  const activeCustomers = useMemo(() => parties.filter((p) => p.active !== false && p.kind === "customer"), [parties]);
+  const activeSuppliers = useMemo(() => parties.filter((p) => p.active !== false && p.kind === "supplier"), [parties]);
   const [date, setDate] = useState(localISODate);
   const [dir, setDir] = useState<"in" | "out">("in");
   const [cashAcc, setCashAcc] = useState(cashBanks[0]?.code ?? "1101");
   const [counterAcc, setCounterAcc] = useState(allLeaf.find((a) => a.code === "1121")?.code ?? allLeaf[0]?.code ?? "");
+  const [partyId, setPartyId] = useState("");
   const [cur, setCur] = useState<CurCode>(company.baseCurrency);
   const [amount, setAmount] = useState("");
   const [commission, setCommission] = useState("0");
@@ -155,6 +187,14 @@ export function RemittanceModal() {
   const [pasteText, setPasteText] = useState("");
   const [imgName, setImgName] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
+
+  const counterAccountMeta = accounts.find((a) => a.code === counterAcc);
+  const counterPartyRole =
+    counterAccountMeta?.role === "ar" || counterAcc === "1121"
+      ? "customer"
+      : counterAccountMeta?.role === "ap" || counterAcc === "2101"
+        ? "supplier"
+        : null;
 
   const applyParsedText = (raw: string) => {
     const p = parseRemittanceMessage(raw);
@@ -194,17 +234,19 @@ export function RemittanceModal() {
     const comm = round2(Math.max(0, Number(commission) || 0));
     if (val <= 0) { setErrors(["أدخل مبلغ الحوالة."]); return; }
     if (!cashAcc || !counterAcc || cashAcc === counterAcc) { setErrors(["اختر الصندوق والحساب المقابل بشكل صحيح."]); return; }
+    if (counterPartyRole && !partyId) { setErrors([`اختر ${counterPartyRole === "customer" ? "العميل" : "المورد"} للحساب المقابل.`]); return; }
     const rate = cur === company.baseCurrency ? 1 : rates[cur];
     const summary = desc.trim() || `حوالة ${dir === "in" ? "واردة" : "صادرة"}${refNo ? ` #${refNo}` : ""}${transferComp ? ` عبر ${transferComp}` : ""}${sender ? ` من ${sender}` : ""}${receiver ? ` إلى ${receiver}` : ""}${imgName ? ` [مرفق: ${imgName}]` : ""}`;
+    const counterPartyField = counterPartyRole ? { party: partyId } : {};
     const lines =
       dir === "in"
         ? [
             { acc: cashAcc, dr: round2(val - comm), cr: 0, memo: summary },
             ...(comm > 0 ? [{ acc: "5208", dr: comm, cr: 0, memo: `عمولة حوالة ${refNo}` }] : []),
-            { acc: counterAcc, dr: 0, cr: val, memo: summary },
+            { acc: counterAcc, dr: 0, cr: val, memo: summary, ...counterPartyField },
           ]
         : [
-            { acc: counterAcc, dr: val, cr: 0, memo: summary },
+            { acc: counterAcc, dr: val, cr: 0, memo: summary, ...counterPartyField },
             ...(comm > 0 ? [{ acc: "5208", dr: comm, cr: 0, memo: `عمولة حوالة ${refNo}` }] : []),
             { acc: cashAcc, dr: 0, cr: round2(val + comm), memo: summary },
           ];
@@ -227,11 +269,20 @@ export function RemittanceModal() {
             </select>
           </Field>
           <Field label="الحساب المقابل">
-            <select value={counterAcc} onChange={(e) => setCounterAcc(e.target.value)} className={inputCls}>
+            <select value={counterAcc} onChange={(e) => { setCounterAcc(e.target.value); setPartyId(""); }} className={inputCls}>
               {allLeaf.map((a) => <option key={a.code} value={a.code}>{a.code} – {a.name}</option>)}
             </select>
           </Field>
         </div>
+
+        {counterPartyRole && (
+          <Field label={counterPartyRole === "customer" ? "العميل *" : "المورد *"}>
+            <select value={partyId} onChange={(e) => setPartyId(e.target.value)} className={inputCls}>
+              <option value="">اختر {counterPartyRole === "customer" ? "العميل" : "المورد"}…</option>
+              {(counterPartyRole === "customer" ? activeCustomers : activeSuppliers).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </Field>
+        )}
 
         <button type="button" onClick={() => void handleSmartPaste()}
           className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border-2 border-dashed border-blue-mid bg-blue-soft text-xs font-extrabold text-blue-mid hover:bg-blue-100">
@@ -290,11 +341,15 @@ export function RemittanceModal() {
 
 /** فورم صرف عملات سريع */
 export function FxExchangeModal() {
-  const { accounts, company, rates, submitEntry, closeModal, toast } = useApp();
+  const { accounts, parties, company, rates, submitEntry, closeModal, toast } = useApp();
   const leaf = useMemo(() => accounts.filter((a) => a.leaf), [accounts]);
   const cashBanks = useMemo(() => leaf.filter((a) => a.role === "cash" || a.role === "bank"), [leaf]);
+  const activeCustomers = useMemo(() => parties.filter((p) => p.active !== false && p.kind === "customer"), [parties]);
+  const activeSuppliers = useMemo(() => parties.filter((p) => p.active !== false && p.kind === "supplier"), [parties]);
   const [date, setDate] = useState(localISODate);
   const [acc, setAcc] = useState(leaf.find((a) => a.code === "1121")?.code ?? leaf[0]?.code ?? "");
+  const [cashAcc, setCashAcc] = useState(cashBanks[0]?.code ?? "1101");
+  const [partyId, setPartyId] = useState("");
   const [mode, setMode] = useState<"buy" | "sell">("buy");
   const [target, setTarget] = useState<"account" | "cash">("cash");
   const [fromCur, setFromCur] = useState<CurCode>("USD");
@@ -306,6 +361,15 @@ export function FxExchangeModal() {
   const [imgName, setImgName] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
 
+  const accMeta = accounts.find((a) => a.code === acc);
+  const accPartyRole =
+    accMeta?.role === "ar" || acc === "1121"
+      ? "customer"
+      : accMeta?.role === "ap" || acc === "2101"
+        ? "supplier"
+        : null;
+  const needsParty = target === "account" || Boolean(accPartyRole);
+
   const nFrom = Number(fromAmount) || 0;
   const rFrom = Number(fromRate) || 1;
   const rTo = Number(toRate) || 1;
@@ -315,8 +379,16 @@ export function FxExchangeModal() {
   const save = () => {
     if (nFrom <= 0 || nTo <= 0) { setErrors(["أدخل المبلغ وأسعار الصرف بشكل صحيح."]); return; }
     if (fromCur === toCur) { setErrors(["اختر عملتين مختلفتين للمصارفة."]); return; }
-    const counterpart = target === "cash" ? (cashBanks[0]?.code ?? "1101") : acc;
-    const alt = counterpart === acc ? (cashBanks[1]?.code ?? "1111") : counterpart;
+    if (needsParty && accPartyRole && !partyId) {
+      setErrors([`اختر ${accPartyRole === "customer" ? "العميل" : "المورد"} للحساب المحدد.`]);
+      return;
+    }
+    const counterpart = cashAcc || cashBanks[0]?.code || "1101";
+    if (counterpart === acc) {
+      setErrors(["اختر صندوقاً/بنكاً مختلفاً عن الحساب المقابل."]);
+      return;
+    }
+    const partyField = accPartyRole ? { party: partyId } : {};
     const text = `${mode === "buy" ? "شراء" : "بيع"} ${nFrom} ${fromCur} ← ${nTo} ${toCur} (${desc.trim() || "صرف عملات"})${imgName ? ` [مرفق: ${imgName}]` : ""}`;
     const res = submitEntry(
       {
@@ -328,8 +400,8 @@ export function FxExchangeModal() {
         desc: text,
         lines:
           mode === "buy"
-            ? [{ acc, dr: baseVal, cr: 0, memo: text }, { acc: alt, dr: 0, cr: baseVal, memo: text }]
-            : [{ acc: alt, dr: baseVal, cr: 0, memo: text }, { acc, dr: 0, cr: baseVal, memo: text }],
+            ? [{ acc, dr: baseVal, cr: 0, memo: text, ...partyField }, { acc: counterpart, dr: 0, cr: baseVal, memo: text }]
+            : [{ acc: counterpart, dr: baseVal, cr: 0, memo: text }, { acc, dr: 0, cr: baseVal, memo: text, ...partyField }],
       },
       "post",
     );
@@ -348,14 +420,28 @@ export function FxExchangeModal() {
       }>
       <ErrorList errors={errors} />
       <div className="space-y-3">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Field label="التاريخ"><input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputCls} /></Field>
+          <Field label="الصندوق / البنك">
+            <select value={cashAcc} onChange={(e) => setCashAcc(e.target.value)} className={inputCls}>
+              {cashBanks.map((c) => <option key={c.code} value={c.code}>{c.code} – {c.name}</option>)}
+            </select>
+          </Field>
           <Field label="الحساب">
-            <select value={acc} onChange={(e) => setAcc(e.target.value)} className={inputCls}>
+            <select value={acc} onChange={(e) => { setAcc(e.target.value); setPartyId(""); }} className={inputCls}>
               {leaf.map((a) => <option key={a.code} value={a.code}>{a.code} – {a.name}</option>)}
             </select>
           </Field>
         </div>
+
+        {needsParty && accPartyRole && (
+          <Field label={accPartyRole === "customer" ? "العميل *" : "المورد *"}>
+            <select value={partyId} onChange={(e) => setPartyId(e.target.value)} className={inputCls}>
+              <option value="">اختر {accPartyRole === "customer" ? "العميل" : "المورد"}…</option>
+              {(accPartyRole === "customer" ? activeCustomers : activeSuppliers).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </Field>
+        )}
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="rounded-lg border border-line bg-slate-50 p-3">
@@ -435,9 +521,13 @@ export function CashBankTransferModal() {
     const toName = cashBanks.find((c) => c.code === toCode)?.name ?? toCode;
     const text = `${desc.trim() || `تحويل من ${fromName} إلى ${toName}`}${imgName ? ` [مرفق: ${imgName}]` : ""}`;
     if (intermediary) {
-      const r1 = submitEntry({ date, type: "transfer", cur, rate, auto: false, desc: `${text} (وسيط - خروج)`, lines: [{ acc: intermediary, dr: val, cr: 0, memo: text }, { acc: fromCode, dr: 0, cr: val, memo: text }] }, "post");
+      const e1 = { date, type: "transfer" as const, cur, rate, auto: false, desc: `${text} (وسيط - خروج)`, lines: [{ acc: intermediary, dr: val, cr: 0, memo: text }, { acc: fromCode, dr: 0, cr: val, memo: text }] };
+      const e2 = { date, type: "transfer" as const, cur, rate, auto: false, desc: `${text} (وسيط - دخول)`, lines: [{ acc: toCode, dr: val, cr: 0, memo: text }, { acc: intermediary, dr: 0, cr: val, memo: text }] };
+      const preErrs = [...validateEntry(e1, "post"), ...validateEntry(e2, "post")];
+      if (preErrs.length) { setErrors(Array.from(new Set(preErrs))); return; }
+      const r1 = submitEntry(e1, "post");
       if (!r1.ok) { setErrors(r1.errors); return; }
-      const r2 = submitEntry({ date, type: "transfer", cur, rate, auto: false, desc: `${text} (وسيط - دخول)`, lines: [{ acc: toCode, dr: val, cr: 0, memo: text }, { acc: intermediary, dr: 0, cr: val, memo: text }] }, "post");
+      const r2 = submitEntry(e2, "post");
       if (!r2.ok) { setErrors(r2.errors); return; }
       toast("success", "تم التحويل عبر الحساب الوسيط", `${r1.entry?.no} / ${r2.entry?.no}`);
     } else {

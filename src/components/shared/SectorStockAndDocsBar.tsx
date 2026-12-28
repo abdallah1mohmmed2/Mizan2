@@ -81,7 +81,8 @@ interface Props {
 }
 
 export function SectorStockAndDocsBar({ sector, title, templatesOverride }: Props) {
-  const { activeCompanyId, company, items, updateItem, money, toast } = useApp();
+  const { activeCompanyId, businessProfile, company, items, updateItem, money, toast } = useApp();
+  const showStockBridge = Boolean(businessProfile.features.inventory);
   const today = useMemo(() => localISODate(), []);
   const templates = templatesOverride && templatesOverride.length > 0 ? templatesOverride : SECTOR_DOC_TEMPLATES[sector];
 
@@ -170,6 +171,7 @@ export function SectorStockAndDocsBar({ sector, title, templatesOverride }: Prop
     <div className="mt-6 space-y-4">
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* Live Stock Adjustment Bridge */}
+        {showStockBridge && (
         <section className="surface-card space-y-3 p-4 sm:p-5 xl:col-span-5">
           <div className="flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
@@ -231,9 +233,10 @@ export function SectorStockAndDocsBar({ sector, title, templatesOverride }: Prop
             {moveDir === "out" ? "خصم الكمية من المخزون الفعلي" : "إضافة الكمية للمخزون الفعلي"}
           </Btn>
         </section>
+        )}
 
         {/* Official Sector Document Issuer */}
-        <section className="surface-card space-y-3 p-4 sm:p-5 xl:col-span-7">
+        <section className={`surface-card space-y-3 p-4 sm:p-5 ${showStockBridge ? "xl:col-span-7" : "xl:col-span-12"}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
               <FilePlus2 size={16} className="text-blue-600" />

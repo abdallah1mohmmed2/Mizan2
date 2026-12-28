@@ -179,3 +179,62 @@ export function consumePendingPreAction<T>(key: string): T | null {
 export function isSupportedBaseCur(code: string): code is CurCode {
   return code === "YER" || code === "SAR" || code === "USD";
 }
+
+/** Generate collision-safe sequential codes (e.g. IT-0001, E-001) using max existing numeric suffix. */
+export function nextSequentialCode(existingCodes: string[], prefix: string, pad = 4): string {
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^${escaped}(\\d+)$`, "i");
+  let max = 0;
+  for (const code of existingCodes) {
+    const match = re.exec(code.trim());
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > max) max = n;
+    }
+  }
+  const existingSet = new Set(existingCodes.map((c) => c.trim().toUpperCase()));
+  let next = max + 1;
+  let candidate = `${prefix}${String(next).padStart(pad, "0")}`;
+  while (existingSet.has(candidate.toUpperCase())) {
+    next += 1;
+    candidate = `${prefix}${String(next).padStart(pad, "0")}`;
+  }
+  return candidate;
+}
+
+/** Build a balanced, party-linked opening balance entry with a unique per-party openingKey. */
+export function buildQuickPartyOpeningEntry(input: {
+  partyId: string;
+  partyName: string;
+  kind: "customer" | "supplier";
+  amount: number;
+  dir: "dr" | "cr";
+  cur: CurCode;
+  rate: number;
+  date: string;
+}): import("./accounting").EntryInput {
+  const controlAcc = input.kind === "customer" ? "1121" : "2101";
+  const label = input.kind === "customer" ? "عميل" : "مورد";
+  const amt = Math.round(Math.max(0, input.amount) * 100) / 100;
+  const memo = `${input.partyName}`.trim();
+  return {
+    date: input.date,
+    type: "opening",
+    openingKey: `opening:party:${input.partyId}`,
+    cur: input.cur,
+    rate: input.rate,
+    auto: false,
+    desc: `رصيد افتتاحي — ${label}: ${memo}`,
+    lines:
+      input.dir === "dr"
+        ? [
+            { acc: controlAcc, party: input.partyId, dr: amt, cr: 0, memo },
+            { acc: "3101", dr: 0, cr: amt, memo },
+          ]
+        : [
+            { acc: "3101", dr: amt, cr: 0, memo },
+            { acc: controlAcc, party: input.partyId, dr: 0, cr: amt, memo },
+          ],
+  };
+}
+

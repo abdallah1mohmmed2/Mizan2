@@ -19,10 +19,14 @@ import { OfflineIndicator, ServiceWorkerRegistrar } from "./PwaControls";
 import { CloudAuthProvider } from "../cloud/CloudAuthProvider";
 import { applyThemeToDocument, loadThemeSettings } from "@/lib/app-prefs";
 import { OnboardingWizard } from "../onboarding/OnboardingWizard";
+import { GlobalVoiceAssistant } from "./GlobalVoiceAssistant";
+
+import { isNavSlugVisible } from "@/lib/ui-visibility";
 
 function BottomNav() {
   const path = usePathname();
-  const { setMobileNav, setQuickSheet, setAssistant } = useApp();
+  const { setMobileNav, setQuickSheet, setAssistant, businessProfile, uiMode } = useApp();
+  const showJournal = isNavSlugVisible("journal", businessProfile, uiMode);
   const tab = (active: boolean) =>
     `flex flex-1 flex-col items-center gap-0.5 py-2 text-[10.5px] font-bold transition-colors ${active ? "text-accent" : "text-muted hover:text-ink"}`;
   return (
@@ -31,7 +35,11 @@ function BottomNav() {
       className="no-print glass-surface fixed inset-x-0 bottom-0 z-40 flex items-end border-t pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_28px_-12px_rgba(15,23,42,0.14)] lg:hidden"
     >
       <Link href="/" className={tab(path === "/")}><LayoutDashboard size={20} />لوحة التحكم</Link>
-      <Link href="/journal" className={tab(path === "/journal")}><BookOpen size={20} />القيود</Link>
+      {showJournal ? (
+        <Link href="/journal" className={tab(path === "/journal")}><BookOpen size={20} />القيود</Link>
+      ) : (
+        <Link href="/invoices" className={tab(path === "/invoices")}><Receipt size={20} />المبيعات</Link>
+      )}
       <div className="flex flex-1 justify-center">
         <button
           onClick={() => setQuickSheet(true)}
@@ -136,6 +144,7 @@ function Frame({ children }: { children: ReactNode }) {
       <AssistantDrawer />
       <ModalHost />
       <OnboardingWizard />
+      <GlobalVoiceAssistant />
       <Toasts />
       <OfflineIndicator />
       <ServiceWorkerRegistrar />

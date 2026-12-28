@@ -1,9 +1,11 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Calculator, Camera, HelpCircle, Mic, MicOff, X } from "lucide-react";
 import { safeCalcEval } from "@/lib/quick-forms-store";
 import { fmtNum } from "@/lib/format";
+import { useVoiceDictation } from "@/lib/use-voice-dictation";
+import { formatVoiceTranscriptForMode } from "@/lib/voice-input";
 import { useApp } from "../../AppProvider";
 
 /** Orange live balance strip matching the quick-form layout. */
@@ -84,85 +86,84 @@ export function InlineCalcButton({ currentValue, onResult }: {
   );
 }
 
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  maxAlternatives: number;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-/** Browser Web Speech API button for Arabic dictation (amount/description). */
+/** Browser Web Speech API button for Arabic dictation (text/search/numbers) with locale fallback. */
 export function VoiceInputButton({
   onText,
+  onInterim,
   numericOnly = false,
+  mode,
   label,
   title = "إدخال صوتي",
   className,
+  autoStart = false,
+  onAutoStarted,
 }: {
   onText: (text: string) => void;
+  onInterim?: (text: string) => void;
   numericOnly?: boolean;
+  mode?: "numeric" | "phone" | "search" | "append" | "text";
   label?: string;
   title?: string;
   className?: string;
+  autoStart?: boolean;
+  onAutoStarted?: () => void;
 }) {
   const { toast } = useApp();
-  const [listening, setListening] = useState(false);
+  const autoStartedRef = useRef(false);
+  const resolvedMode = mode ?? (numericOnly ? "numeric" : "text");
 
-  const toggle = () => {
-    if (typeof window === "undefined") return;
-    const w = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-    };
-    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!Ctor) {
-      toast("info", "الإدخال الصوتي غير مدعوم في هذا المتصفح", "يعمل عبر Chrome / Edge أو نسخة الأندرويد.");
+  const { listening, toggle, start } = useVoiceDictation({
+    onFinalResult: (raw) => {
+      if (resolvedMode === "numeric" || resolvedMode === "phone" || resolvedMode === "search") {
+        const res = formatVoiceTranscriptForMode({
+          transcript: raw,
+          currentValue: "",
+          mode: resolvedMode,
+        });
+        if (res.ok && res.inserted) onText(res.inserted);
+        else {
+          toast(
+            "warn",
+            resolvedMode === "numeric" ? "لم يتم التقاط رقم واضح" : "لم يُلتقط نص واضح",
+            raw,
+          );
+        }
+        return;
+      }
+      onText(raw);
+    },
+    onInterimResult: onInterim,
+    onNotify: (kind, t, detail) => toast(kind, t, detail),
+  });
+
+  useEffect(() => {
+    if (!autoStart) {
+      autoStartedRef.current = false;
       return;
     }
-    try {
-      const rec = new Ctor();
-      rec.lang = "ar-YE";
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      setListening(true);
-      rec.onresult = (event) => {
-        const raw = event.results?.[0]?.[0]?.transcript ?? "";
-        if (!raw) return;
-        if (numericOnly) {
-          const digits = raw
-            .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-            .replace(/[^\d.]/g, "");
-          if (digits) onText(digits);
-          else toast("warn", "لم يتم التقاط رقم واضح", raw);
-        } else {
-          onText(raw);
-        }
-      };
-      rec.onerror = () => {
-        setListening(false);
-        toast("warn", "تعذر التقاط الصوت", "تأكد من إذن الميكروفون ثم حاول مجدداً.");
-      };
-      rec.onend = () => setListening(false);
-      rec.start();
-    } catch {
-      setListening(false);
-      toast("warn", "تعذر تشغيل الميكروفون");
+    if (!autoStartedRef.current) {
+      autoStartedRef.current = true;
+      onAutoStarted?.();
+      start();
     }
-  };
+  }, [autoStart, onAutoStarted, start]);
 
   return (
     <button
       type="button"
+      data-voice-btn="true"
       onClick={toggle}
-      title={title}
-      aria-label={label || title}
+      onMouseDown={(e) => e.preventDefault()}
+      title={listening ? "إيقاف الاستماع" : title}
+      aria-label={listening ? "إيقاف الإدخال الصوتي" : label || title}
+      aria-pressed={listening}
       className={
         className ??
-        `inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border ${label ? "px-2.5 text-xs font-bold" : "w-9"} ${listening ? "border-bad bg-bad-soft text-bad" : "border-line bg-white text-navy-800 hover:bg-navy-50"}`
+        `inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl border transition-all ${label ? "px-2.5 text-xs font-bold" : "w-9"} ${
+          listening
+            ? "animate-pulse border-bad-border bg-bad-soft text-bad shadow-[0_0_0_3px_rgba(239,68,68,0.16)]"
+            : "border-line bg-surface text-accent hover:border-accent/40 hover:bg-blue-soft"
+        }`
       }
     >
       {listening ? <MicOff size={16} /> : <Mic size={16} />}

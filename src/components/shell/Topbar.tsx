@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle, ArrowLeftRight, Bell, BookOpen, Bot, Building2, ChevronDown, ClipboardCheck, Cloud, Coins,
-  FileSpreadsheet, GitBranch, Info, Keyboard, Landmark, LogOut, Menu, Moon, PackageCheck, PackagePlus, Plus, Receipt,
+  FileSpreadsheet, GitBranch, Info, Keyboard, Landmark, LogOut, Menu, Mic, Moon, PackageCheck, PackagePlus, Plus, Receipt,
   RotateCcw, Ruler, Search, Send, Settings, ShieldCheck, ShoppingCart, Sun, UserPlus, WalletCards, XCircle,
 } from "lucide-react";
 import { useApp } from "../AppProvider";
@@ -15,6 +15,7 @@ import { Logo } from "./Sidebar";
 import { Badge } from "../ui/ui";
 import { PWAInstallButton } from "./PwaControls";
 import { useCloudAuth } from "../cloud/CloudAuthProvider";
+import { isNavSlugVisible } from "@/lib/ui-visibility";
 
 function usePopover() {
   const [open, setOpen] = useState(false);
@@ -85,42 +86,49 @@ function ThemeToggle() {
 
 function NewMenu() {
   const { open, setOpen, ref } = usePopover();
-  const { openModal } = useApp();
-  const groups = [
+  const { openModal, businessProfile, uiMode } = useApp();
+  const rawGroups = [
     {
       title: "تهيئة الفواتير والمستندات",
       items: [
-        { k: "invoice-pre", l: "فاتورة جديدة (تهيئة)", s: "", i: <ShoppingCart size={15} /> },
-        { k: "return-pre", l: "مردود جديد", s: "", i: <RotateCcw size={15} /> },
-        { k: "quote-pre", l: "عرض سعر / طلبية", s: "", i: <FileSpreadsheet size={15} /> },
-        { k: "stock-voucher-pre", l: "سند مخزني / تحويل", s: "", i: <PackageCheck size={15} /> },
+        { k: "invoice-pre", slug: "sales", l: "فاتورة جديدة (تهيئة)", s: "", i: <ShoppingCart size={15} /> },
+        { k: "return-pre", slug: "returns", l: "مردود جديد", s: "", i: <RotateCcw size={15} /> },
+        { k: "quote-pre", slug: "quotes", l: "عرض سعر / طلبية", s: "", i: <FileSpreadsheet size={15} /> },
+        { k: "stock-voucher-pre", slug: "inventory", l: "سند مخزني / تحويل", s: "", i: <PackageCheck size={15} /> },
       ],
     },
     {
       title: "الإدخال المالي السريع",
       items: [
-        { k: "simple-entry", l: "قيد بسيط", s: "", i: <ArrowLeftRight size={15} /> },
-        { k: "journal", l: "قيد مركب", s: "Alt+N", i: <BookOpen size={15} /> },
-        { k: "remittance", l: "حوالة جديدة", s: "", i: <Send size={15} /> },
-        { k: "fx-exchange", l: "صرف عملات", s: "", i: <Coins size={15} /> },
-        { k: "cash-transfer", l: "تحويل صناديق / بنوك", s: "", i: <Landmark size={15} /> },
-        { k: "receipt", l: "سند قبض", s: "Alt+R", i: <Receipt size={15} /> },
-        { k: "payment", l: "سند صرف", s: "Alt+V", i: <WalletCards size={15} /> },
+        { k: "simple-entry", slug: "journal", l: "قيد بسيط", s: "", i: <ArrowLeftRight size={15} /> },
+        { k: "journal", slug: "journal", l: "قيد مركب", s: "Alt+N", i: <BookOpen size={15} /> },
+        { k: "remittance", slug: "vouchers", l: "حوالة جديدة", s: "", i: <Send size={15} /> },
+        { k: "fx-exchange", slug: "cash-banks", l: "صرف عملات", s: "", i: <Coins size={15} /> },
+        { k: "cash-transfer", slug: "cash-banks", l: "تحويل صناديق / بنوك", s: "", i: <Landmark size={15} /> },
+        { k: "receipt", slug: "vouchers", l: "سند قبض", s: "Alt+R", i: <Receipt size={15} /> },
+        { k: "payment", slug: "vouchers", l: "سند صرف", s: "Alt+V", i: <WalletCards size={15} /> },
       ],
     },
     {
       title: "بحث وتهيئة وإضافة سريعة",
       items: [
-        { k: "statement-lookup", l: "كشف حساب سريع", s: "", i: <Search size={15} /> },
-        { k: "quick-account", l: "إضافة حساب (عميل/مورد…)", s: "", i: <UserPlus size={15} /> },
-        { k: "quick-item", l: "إضافة صنف سريع", s: "", i: <PackagePlus size={15} /> },
-        { k: "new-stocktake", l: "جلسة جرد جديدة", s: "", i: <ClipboardCheck size={15} /> },
-        { k: "new-cashbox", l: "صندوق / بنك جديد", s: "", i: <Landmark size={15} /> },
-        { k: "new-currency", l: "عملة جديدة", s: "", i: <Coins size={15} /> },
-        { k: "new-metering", l: "مقاس جديد (تمتير)", s: "", i: <Ruler size={15} /> },
+        { k: "statement-lookup", slug: "parties", l: "كشف حساب سريع", s: "", i: <Search size={15} /> },
+        { k: "quick-account", slug: "parties", l: "إضافة حساب (عميل/مورد…)", s: "", i: <UserPlus size={15} /> },
+        { k: "quick-item", slug: "inventory", l: "إضافة صنف سريع", s: "", i: <PackagePlus size={15} /> },
+        { k: "new-stocktake", slug: "audit-tools", l: "جلسة جرد جديدة", s: "", i: <ClipboardCheck size={15} /> },
+        { k: "new-cashbox", slug: "cash-banks", l: "صندوق / بنك جديد", s: "", i: <Landmark size={15} /> },
+        { k: "new-currency", slug: "settings", l: "عملة جديدة", s: "", i: <Coins size={15} /> },
+        { k: "new-metering", slug: "metering", l: "مقاس جديد (تمتير)", s: "", i: <Ruler size={15} /> },
       ],
     },
   ] as const;
+
+  const groups = rawGroups
+    .map((g) => ({
+      ...g,
+      items: g.items.filter((it) => isNavSlugVisible(it.slug, businessProfile, uiMode)),
+    }))
+    .filter((g) => g.items.length > 0);
 
   return (
     <div ref={ref} className="relative hidden md:block">
@@ -380,20 +388,39 @@ export function Topbar() {
   const { setMobileNav, setPalette, setAssistant, openOnboardingWizard } = useApp();
   const { user } = useCloudAuth();
   return (
-    <header className="no-print glass-surface sticky top-0 z-40 flex h-16 shrink-0 items-center gap-3 border-b px-4 md:px-6">
+    <header className="no-print glass-surface sticky top-0 z-40 flex h-16 shrink-0 items-center gap-1.5 border-b px-2.5 sm:gap-3 sm:px-4 md:px-6">
       <IconBtn label="فتح القائمة" onClick={() => setMobileNav(true)} className="lg:hidden"><Menu size={20} /></IconBtn>
       <div className="lg:hidden"><Logo compact /></div>
       <CompanyChip />
-      <button
-        onClick={() => setPalette(true)}
-        aria-label="بحث شامل"
-        className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full border border-line bg-surface/80 px-4 text-start text-[13px] text-muted shadow-[0_2px_10px_-4px_rgba(15,23,42,0.06)] transition-all hover:border-accent/40 hover:bg-surface md:max-w-sm"
-      >
-        <Search size={14} className="shrink-0 text-accent/80" />
-        <span className="truncate">ابحث عن قيد أو عميل أو صنف…</span>
-        <kbd dir="ltr" className="ms-auto hidden rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-muted md:block">Ctrl K</kbd>
-      </button>
-      <div className="ms-auto flex items-center gap-1.5">
+      <div className="flex h-9 min-w-0 shrink-0 items-center gap-1 rounded-full border border-line bg-surface/80 px-1.5 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.06)] transition-all hover:border-accent/40 hover:bg-surface sm:h-10 sm:flex-1 sm:shrink sm:ps-3.5 sm:pe-1.5 md:max-w-sm">
+        <button
+          type="button"
+          onClick={() => setPalette(true)}
+          aria-label="بحث شامل"
+          className="flex h-full min-w-0 items-center justify-center gap-2 px-1 text-start text-[13px] text-muted sm:flex-1 sm:justify-start sm:px-0"
+        >
+          <Search size={15} className="shrink-0 text-accent/80" />
+          <span className="hidden truncate sm:inline">ابحث عن قيد أو عميل أو صنف…</span>
+          <kbd dir="ltr" className="ms-auto hidden rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-muted md:block">Ctrl K</kbd>
+        </button>
+        <span className="h-4 w-px shrink-0 bg-line sm:hidden" aria-hidden="true" />
+        <button
+          type="button"
+          data-voice-btn="true"
+          onClick={() => {
+            setPalette(true);
+            window.setTimeout(() => {
+              window.dispatchEvent(new CustomEvent("mizan-voice-search"));
+            }, 90);
+          }}
+          title="بحث صوتي شامل (Alt+M)"
+          aria-label="بحث صوتي شامل"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-accent transition-colors hover:bg-blue-soft"
+        >
+          <Mic size={15} />
+        </button>
+      </div>
+      <div className="ms-auto flex items-center gap-1 sm:gap-1.5">
         <PWAInstallButton />
         <NewMenu />
         <CurrencyMenu />
@@ -403,12 +430,12 @@ export function Topbar() {
           href="/cloud"
           aria-label="المزامنة السحابية"
           title={user ? `متصل سحابياً: ${user.email || user.displayName}` : "المزامنة السحابية (اختيارية)"}
-          className="relative grid h-9 w-9 place-items-center rounded-xl text-sub transition-colors hover:bg-surface-2 hover:text-ink"
+          className="relative hidden h-9 w-9 place-items-center rounded-xl text-sub transition-colors hover:bg-surface-2 hover:text-ink sm:grid"
         >
           <Cloud size={17} className={user ? "text-ok" : "text-muted"} />
           {user && <span className="absolute bottom-1.5 end-1.5 h-2 w-2 rounded-full bg-ok ring-2 ring-surface" />}
         </Link>
-        <IconBtn label="المساعد المحاسبي (Alt+A)" onClick={() => setAssistant(true)}><Bot size={18} className="text-muted hover:text-ink" /></IconBtn>
+        <IconBtn label="المساعد المحاسبي (Alt+A)" onClick={() => setAssistant(true)} className="hidden sm:grid"><Bot size={18} className="text-muted hover:text-ink" /></IconBtn>
         <Notifications />
         <button
           type="button"

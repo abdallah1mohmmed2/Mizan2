@@ -787,7 +787,7 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
             <Btn
               size="sm"
               variant="outline"
-              onClick={() => openModal({ kind: "quick-account", defaultKind: isSale ? "customer" : "supplier" })}
+              onClick={() => openModal({ kind: "quick-account", defaultKind: isSale ? "customer" : "supplier", onCreated: (id) => setPartyId(id) })}
             >
               <Plus size={14} /> {isSale ? "عميل سريع" : "مورد سريع"}
             </Btn>
@@ -798,15 +798,17 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
                 onClick={() =>
                   openModal({
                     kind: "quick-item",
-                    onCreated: (code) =>
+                    onCreated: (code, meta) =>
                       setLines((ls) => {
                         const idx = ls.findIndex((x) => !x.itemCode);
                         const item = items.find((x) => x.code === code);
+                        const resolvedUnit = meta?.unit ?? item?.unit ?? "";
+                        const rawPrice = meta ? (isSale ? meta.price : meta.cost) : item ? (isSale ? item.price : item.cost) : 0;
                         const row: FormLine = {
                           ...initialLine(),
                           itemCode: code,
-                          unit: item?.unit ?? "",
-                          unitPrice: item ? String(round2((isSale ? item.price : item.cost) / rateNum)) : "",
+                          unit: resolvedUnit,
+                          unitPrice: rawPrice > 0 || item ? String(round2(rawPrice / rateNum)) : "",
                         };
                         return idx >= 0 ? ls.map((x, k) => (k === idx ? row : x)) : [...ls, row];
                       }),

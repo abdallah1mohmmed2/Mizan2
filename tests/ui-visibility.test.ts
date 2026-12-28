@@ -108,3 +108,54 @@ test("construction & workshops activities tune default UI mode, /metering, /retu
   assert.equal(isNavSlugVisible("returns", profileOf("contracting"), "advanced"), false);
   assert.equal(isNavSlugVisible("quotes", profileOf("aluminum_carpentry"), "advanced"), true);
 });
+
+test("restaurants & hospitality activities tune default UI mode, Food Cost BOM, returns, and retail-ops", () => {
+  for (const id of ["restaurant", "cafe", "hotel", "event_hall"] as const) {
+    assert.equal(getDefaultUiMode(id), "simple", `${id} should default to simple mode`);
+    assert.equal(isNavSlugVisible("metering", profileOf(id), "advanced"), false, `${id} should hide /metering`);
+  }
+  assert.equal(isNavSlugVisible("manufacturing", profileOf("restaurant"), "simple"), true);
+  assert.equal(isNavSlugVisible("manufacturing", profileOf("cafe"), "simple"), true);
+  assert.equal(isNavSlugVisible("retail-ops", profileOf("cafe"), "advanced"), false);
+  assert.equal(isNavSlugVisible("retail-ops", profileOf("restaurant"), "advanced"), false);
+  assert.equal(isNavSlugVisible("returns", profileOf("hotel"), "advanced"), false);
+  assert.equal(isNavSlugVisible("returns", profileOf("event_hall"), "advanced"), false);
+});
+
+test("automotive & transport activities default to simple mode, drop POS serial input, and hide returns on showroom/transport", () => {
+  for (const id of ["auto_parts", "auto_workshop", "car_showroom", "transport_shipping"] as const) {
+    assert.equal(getDefaultUiMode(id), "simple", `${id} should default to simple mode`);
+    assert.equal(shouldShowPosSerialInput(profileOf(id)), false, `${id} must not show IMEI/serial input in POS`);
+  }
+  assert.equal(isNavSlugVisible("returns", profileOf("car_showroom"), "advanced"), false);
+  assert.equal(isNavSlugVisible("returns", profileOf("transport_shipping"), "advanced"), false);
+  assert.equal(isNavSlugVisible("returns", profileOf("auto_parts"), "advanced"), true);
+  assert.equal(isNavSlugVisible("returns", profileOf("auto_workshop"), "advanced"), true);
+});
+
+test("fashion & gold activities default to simple mode and hide mismatched modules", () => {
+  for (const id of ["clothing_shoes", "fabrics", "tailoring", "perfumes_cosmetics", "gold_jewelry", "salon"] as const) {
+    assert.equal(getDefaultUiMode(id), "simple", `${id} should default to simple mode`);
+    assert.equal(shouldShowPosSerialInput(profileOf(id)), false, `${id} must not show IMEI/serial input in POS`);
+  }
+  assert.equal(isNavSlugVisible("metering", profileOf("fabrics"), "advanced"), false);
+  assert.equal(isNavSlugVisible("returns", profileOf("salon"), "advanced"), false);
+  assert.equal(isNavSlugVisible("manufacturing", profileOf("perfumes_cosmetics"), "simple"), true);
+  assert.equal(isNavSlugVisible("journal", profileOf("gold_jewelry"), "simple"), false);
+});
+
+test("tech & telecom activities default uiMode and hide mismatched modules", () => {
+  for (const id of ["mobile_electronics", "wifi_network", "stationery_printing", "advertising_photo"] as const) {
+    assert.equal(getDefaultUiMode(id), "simple", `${id} should default to simple mode`);
+  }
+  assert.equal(profileOf("mobile_electronics").features.variants, false);
+  assert.equal(profileOf("mobile_electronics").features.appointments, false);
+  assert.equal(profileOf("mobile_electronics").features.serialNumbers, true);
+  assert.equal(isNavSlugVisible("returns", profileOf("wifi_network"), "advanced"), false);
+  assert.equal(isNavSlugVisible("returns", profileOf("advertising_photo"), "advanced"), false);
+  assert.equal(isNavSlugVisible("metering", profileOf("wifi_network"), "advanced"), false);
+  assert.equal(isNavSlugVisible("metering", profileOf("stationery_printing"), "advanced"), false);
+  assert.equal(isNavSlugVisible("metering", profileOf("advertising_photo"), "advanced"), true);
+});
+
+

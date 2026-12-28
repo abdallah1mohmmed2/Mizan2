@@ -370,6 +370,7 @@ export function VoucherModal({
               openModal({
                 kind: "quick-account",
                 defaultKind: isReceipt ? "customer" : "supplier",
+                onCreated: (id) => setPartyId(id),
               })
             }
           >

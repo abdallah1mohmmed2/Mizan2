@@ -96,6 +96,7 @@ export function buildPosKdsTicket(input: {
     deliveryFee: 0,
     status: "new",
     createdAtTime: input.timestamp,
+    createdAtIso: new Date().toISOString(),
   };
 }
 

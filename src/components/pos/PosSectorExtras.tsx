@@ -1,11 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ArrowLeftRight, Car, CheckCircle2, Pill, Printer, RefreshCw, Scale, Search, Shirt, Smartphone } from "lucide-react";
+import { ArrowLeftRight, BedDouble, Car, CheckCircle2, Pill, Printer, RefreshCw, Scale, Search, Shirt, Smartphone } from "lucide-react";
 import { Badge, Btn, Modal, inputCls, printModal } from "@/components/ui/ui";
-import { round2 } from "@/lib/format";
+import { localISODate, round2 } from "@/lib/format";
 import { loadAutoState, searchAutoPartsWithAlternatives } from "@/lib/auto-ops";
 import { loadFashionState, type FashionVariantRecord } from "@/lib/fashion-ops";
+import { loadHospitalityState, saveHospitalityState } from "@/lib/hospitality-ops";
 import { loadClinicEmrState, saveClinicEmrState } from "@/lib/clinic-emr";
 import { extractPendingClinicalOrders, markClinicalOrderCompleted } from "@/lib/batch2-pos-bridges";
 import { appendPrintArchiveEntry } from "@/lib/print-archive";
@@ -42,7 +43,9 @@ export function AutoCompatibilityBar({
       </div>
       {makeModel.trim() && (
         <div className="space-y-1.5">
-          {res.matches.length === 0 ? (
+          {parts.length === 0 ? (
+            <div className="text-[11px] text-muted">لا يوجد دليل قطع غيار مضاف بعد — أضف القطع من شاشة «قطع الغيار والبدائل».</div>
+          ) : res.matches.length === 0 ? (
             <div className="text-[11px] text-muted">لا توجد قطع مطابقة لـ «{makeModel}».</div>
           ) : (
             <div className="flex flex-wrap gap-1.5">
@@ -50,7 +53,7 @@ export function AutoCompatibilityBar({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => onPickQuery(p.oemNumber || p.name)}
+                  onClick={() => onPickQuery(p.invItemCode || p.oemNumber || p.name)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2 py-1 text-[11px] font-bold text-navy-900 hover:border-blue-500"
                 >
                   <span>{p.name}</span>
@@ -67,7 +70,7 @@ export function AutoCompatibilityBar({
                 <button
                   key={alt.id}
                   type="button"
-                  onClick={() => onPickQuery(alt.oemNumber || alt.name)}
+                  onClick={() => onPickQuery(alt.invItemCode || alt.oemNumber || alt.name)}
                   className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
                 >
                   {alt.name} ({money(alt.unitPrice)})
@@ -374,3 +377,85 @@ export function PendingRxDispatchBar({
     </div>
   );
 }
+
+export function ChargeToRoomButton({
+  companyId,
+  receiptNo,
+  total,
+  label,
+  onCharged,
+}: {
+  companyId: string;
+  receiptNo: string;
+  total: number;
+  label: string;
+  onCharged: (roomNo: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState("");
+  const [chargedRoom, setChargedRoom] = useState<string | null>(null);
+  const occupied = useMemo(
+    () => loadHospitalityState(companyId).rooms.filter((r) => r.status === "occupied"),
+    [companyId],
+  );
+  if (occupied.length === 0) return null;
+  if (chargedRoom) {
+    return (
+      <span className="inline-flex h-8 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-800">
+        <CheckCircle2 size={12} /> حُمّل على غرفة {chargedRoom}
+      </span>
+    );
+  }
+  const handleCharge = () => {
+    const hState = loadHospitalityState(companyId);
+    const targetId = selectedId || occupied[0]?.id;
+    const room = hState.rooms.find((r) => r.id === targetId && r.status === "occupied");
+    if (!room) return;
+    saveHospitalityState(companyId, {
+      ...hState,
+      rooms: hState.rooms.map((r) =>
+        r.id === room.id
+          ? {
+              ...r,
+              folioExtras: [
+                ...(r.folioExtras ?? []),
+                {
+                  id: `POS-${receiptNo}`,
+                  label: `${label} (إيصال #${receiptNo})`,
+                  amount: round2(Math.max(0, total)),
+                  date: localISODate(),
+                  source: "pos",
+                },
+              ],
+            }
+          : r,
+      ),
+    });
+    setChargedRoom(room.roomNo);
+    setOpen(false);
+    onCharged(room.roomNo);
+  };
+  return (
+    <>
+      <Btn size="sm" onClick={() => { setSelectedId(occupied[0]?.id ?? ""); setOpen(true); }}>
+        <BedDouble size={14} /> تحميل على غرفة
+      </Btn>
+      {open && (
+        <Modal
+          title="تحميل الفاتورة على حساب غرفة"
+          subtitle={`إيصال #${receiptNo}`}
+          onClose={() => setOpen(false)}
+          size="sm"
+          footer={<><Btn onClick={() => setOpen(false)}>إلغاء</Btn><Btn variant="primary" onClick={handleCharge}>تأكيد التحميل</Btn></>}
+        >
+          <select value={selectedId} onChange={(e) => setSelectedId(e.target.value)} className={inputCls}>
+            {occupied.map((r) => (
+              <option key={r.id} value={r.id}>غرفة {r.roomNo} — {r.guestName || "نزيل"}</option>
+            ))}
+          </select>
+        </Modal>
+      )}
+    </>
+  );
+}
+

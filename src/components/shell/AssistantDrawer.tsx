@@ -5,6 +5,7 @@ import { Bot, Send, ShieldCheck, X } from "lucide-react";
 import { useApp } from "../AppProvider";
 import { answerQuestion, ASSISTANT_QUESTIONS, type AssistantAnswer } from "@/lib/accounting";
 import { Badge } from "../ui/ui";
+import { VoiceInputButton } from "../modals/quick/QuickWidgets";
 
 interface Msg { q: string; a: AssistantAnswer }
 
@@ -84,10 +85,15 @@ export function AssistantDrawer() {
             ))}
           </div>
         )}
-        <form onSubmit={(e) => { e.preventDefault(); ask(text); }} className="flex gap-2 border-t border-line bg-white p-3">
+        <form onSubmit={(e) => { e.preventDefault(); ask(text); }} className="flex items-center gap-2 border-t border-line bg-white p-3">
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder="اكتب سؤالك المحاسبي…" aria-label="سؤال للمساعد"
             className="h-10 flex-1 rounded-md border border-line px-3 text-sm" />
-          <button type="submit" aria-label="إرسال" className="grid h-10 w-10 place-items-center rounded-md bg-navy-800 text-white hover:bg-navy-700"><Send size={17} className="-scale-x-100" /></button>
+          <VoiceInputButton
+            mode="append"
+            title="اسأل المساعد بالصوت"
+            onText={(t) => setText((v) => (v.trim() ? `${v.trim()} ${t}` : t))}
+          />
+          <button type="submit" aria-label="إرسال" className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-navy-800 text-white hover:bg-navy-700"><Send size={17} className="-scale-x-100" /></button>
         </form>
       </aside>
     </div>
