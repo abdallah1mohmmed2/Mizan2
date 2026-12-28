@@ -33,9 +33,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 0f790e25405d2d4ebf28ca52bd7b59cc
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
         run: |
           test -n "$GEMINI_API_KEY" || (echo "Missing GEMINI_API_KEY GitHub Actions secret" && exit 1)
-          test -n "$FIREBASE_WEB_API_KEY" || (echo "Missing FIREBASE_WEB_API_KEY GitHub Actions secret" && exit 1)
           printf '%s' "$GEMINI_API_KEY" | npx --yes wrangler@4 secret put GEMINI_API_KEY --config wrangler.toml
-          printf '%s' "$FIREBASE_WEB_API_KEY" | npx --yes wrangler@4 secret put FIREBASE_WEB_API_KEY --config wrangler.toml
