@@ -13,6 +13,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
+import { auth } from "@/lib/firebase";
 import { answerQuestion, ASSISTANT_QUESTIONS, type AssistantAnswer } from "@/lib/accounting";
 import { buildPosCheckoutPlan } from "@/lib/batch3-erp";
 import { buildBalanceSheet, buildIncomeStatement, buildVatReport } from "@/lib/reports";
@@ -239,9 +240,15 @@ export function AssistantPage() {
 
       try {
         for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-          const response = await fetch("/api/ai/agent", {
+          const currentUser = auth.currentUser;
+          if (!currentUser) throw new Error("يجب تسجيل الدخول أولاً لاستخدام وكيل الذكاء الاصطناعي.");
+          const idToken = await currentUser.getIdToken();
+          const response = await fetch("https://mizan-ai-agent.abdallah1mohmmed2.workers.dev", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${idToken}`,
+            },
             body: JSON.stringify({ steps: conversationSteps }),
           });
 
