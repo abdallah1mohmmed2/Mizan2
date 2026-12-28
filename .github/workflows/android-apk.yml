@@ -6,6 +6,7 @@ on:
     paths:
       - "src/**"
       - "src/components/assistant/**"
+      - ".github/workflows/android-apk.yml"
       - "public/**"
       - "package.json"
       - "next.config.ts"
