@@ -1,20 +1,7 @@
-name: Mizan Windows EXE (Setup & Portable)
+name: Mizan Windows EXE (Manual fallback)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "src/**"
-      - "public/**"
-      - "electron/**"
-      - "build/**"
-      - "electron-builder.yml"
-      - "package.json"
-      - "next.config.ts"
-      - "scripts/build-static.mjs"
-      - "scripts/build-windows.mjs"
-      - ".github/workflows/windows-exe.yml"
 
 permissions:
   contents: read
@@ -22,37 +9,22 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Record source revision
-        shell: pwsh
-        run: Write-Host "Building commit: $(git rev-parse HEAD)"
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 24
-
-      - name: Install JavaScript dependencies
+      - name: Install dependencies
         run: npm install --no-audit --no-fund
-
-      - name: Build static offline bundle for Windows
+      - name: Build installer and portable executable
         run: npm run build:windows
-
-      - name: Install Electron & electron-builder
-        run: npm install --no-save --no-audit --no-fund electron@36.4.0 electron-builder@26.0.12
-
-      - name: Package NSIS installer and Portable EXE
-        run: npx electron-builder --win --x64 --config electron-builder.yml --publish never
-
-      - name: Upload Windows EXE artifacts
+      - name: Upload Windows executables
         uses: actions/upload-artifact@v4
         with:
           name: mizan-windows-exe
-          path: |
-            release/*.exe
+          path: release/*.exe
           if-no-files-found: error
           retention-days: 30
