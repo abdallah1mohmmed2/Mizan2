@@ -6,9 +6,11 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "public/**"
       - "package.json"
       - "next.config.ts"
       - "capacitor.config.ts"
+      - "scripts/prepare-android.mjs"
       - ".github/workflows/android-apk.yml"
 
 permissions:
@@ -24,59 +26,84 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
       - name: Record source revision
-        run: |
-          echo "Building commit: $(git rev-parse HEAD)"
+        run: echo "Building commit: $(git rev-parse HEAD)"
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 24
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
+
       - name: Locate Android SDK command-line tools
         run: |
           test -d "$ANDROID_HOME"
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
           test -x "$SDKMANAGER"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses >/dev/null
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
       - name: Install JavaScript dependencies
         run: npm install --no-audit --no-fund
+
       - name: Build fully local web assets
+        env:
+          NODE_ENV: production
         run: npm run build:android
-      - name: Generate native Android project
-        run: npx cap add android
-      - name: Grant Android camera and microphone permissions for scanning and voice input
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("android/app/src/main/AndroidManifest.xml")
-          manifest = path.read_text()
-          permissions = [
-              '<uses-permission android:name="android.permission.CAMERA" />',
-              '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
-              '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
-          ]
-          missing = [p for p in permissions if p not in manifest]
-          if missing:
-              manifest = manifest.replace('<application', '\n    '.join(missing) + '\n    <application', 1)
-              path.write_text(manifest)
-          PY
-      - name: Copy web assets into Android project
-        run: npx cap sync android
+
+      - name: Prepare native Android project (permissions, icons, version, sync)
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: node scripts/prepare-android.mjs
+
       - name: Assemble installable debug APK
         working-directory: android
         run: ./gradlew --no-daemon assembleDebug
-      - name: Upload APK artifact
+
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mizan-offline-debug-apk
+          name: mizan-android-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
+
+      - name: Decode release keystore (optional)
+        id: keystore
+        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/mizan-release.jks"
+          echo "path=$RUNNER_TEMP/mizan-release.jks" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble signed release APK & AAB (when keystore secret is configured)
+        if: ${{ steps.keystore.outputs.path != '' }}
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease bundleRelease
+
+      - name: Upload Release APK & AAB artifacts
+        if: ${{ steps.keystore.outputs.path != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mizan-android-release
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 30

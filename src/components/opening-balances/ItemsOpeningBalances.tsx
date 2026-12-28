@@ -108,7 +108,6 @@ export function ItemsOpeningBalances() {
       warehouseId: effectiveWarehouseId,
       currency: baseCur,
       counterAccount,
-      description,
       rows: rows.map((r) => {
         const it = activeItems.find((i) => i.code === r.itemCode);
         return {
@@ -121,7 +120,7 @@ export function ItemsOpeningBalances() {
       }),
     });
     if (!built.ok) {
-      setErrors(built.errors);
+      setErrors([built.error]);
       return;
     }
 

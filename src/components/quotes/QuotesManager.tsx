@@ -30,6 +30,10 @@ import { CURRENCIES, CUR_CODES, fmtDate, fmtMoney, localISODate, round2, type Cu
 import { buildInvoiceJournalLines, computeInvoiceTotals } from "@/lib/invoice-utils";
 import { getEffectiveAltUnits, loadAllItemMeta, loadUnitCatalog } from "@/lib/items-pos-store";
 import { consumePendingPreAction } from "@/lib/quick-forms-store";
+import {
+  countHiddenOtherActivityItems,
+  filterItemsByActivity,
+} from "@/lib/activity-isolation";
 import { tafqeet } from "@/lib/tafqeet";
 
 const makeQuoteId = (prefix: string) =>
@@ -49,11 +53,31 @@ function csvCell(val: string | number): string {
 }
 
 export function QuotesManager() {
-  const { activeCompanyId, company, parties, items, warehouses, rates, submitEntry, toast } = useApp();
+  const { activeCompanyId, businessProfile, company, parties, items, warehouses, rates, submitEntry, toast } = useApp();
   const activeWh = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
   const [quotes, setQuotes] = useState<QuoteDoc[]>(() => loadQuotes(activeCompanyId));
-  const [unitCatalog] = useState<string[]>(() => loadUnitCatalog(activeCompanyId));
-  const [itemMeta] = useState(() => loadAllItemMeta(activeCompanyId));
+  const [metaRev, setMetaRev] = useState(0);
+  useEffect(() => {
+    const sync = () => setMetaRev((v) => v + 1);
+    window.addEventListener("mizan-item-meta-updated", sync);
+    return () => window.removeEventListener("mizan-item-meta-updated", sync);
+  }, []);
+  const unitCatalog = useMemo(() => {
+    void metaRev;
+    return loadUnitCatalog(activeCompanyId, businessProfile.id);
+  }, [activeCompanyId, businessProfile.id, metaRev]);
+  const itemMeta = useMemo(() => {
+    void metaRev;
+    return loadAllItemMeta(activeCompanyId);
+  }, [activeCompanyId, metaRev]);
+  const scopedItems = useMemo(
+    () => filterItemsByActivity(items, itemMeta, businessProfile.id),
+    [items, itemMeta, businessProfile.id],
+  );
+  const hiddenOtherCount = useMemo(
+    () => countHiddenOtherActivityItems(items, itemMeta, businessProfile.id),
+    [items, itemMeta, businessProfile.id],
+  );
 
   // Form state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -480,15 +504,15 @@ export function QuotesManager() {
         <div className="space-y-2 rounded-lg border border-line bg-slate-50 p-3">
           <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-2 lg:grid-cols-7">
             {mode === "items" && (
-              <Field label="اختيار صنف">
+              <Field label={hiddenOtherCount > 0 ? `اختيار صنف (معزول · ${hiddenOtherCount} مخفي)` : "اختيار صنف"}>
                 <select value={lineItemCode} onChange={(e) => {
                   const code = e.target.value;
                   setLineItemCode(code);
-                  const it = items.find((i) => i.code === code);
+                  const it = scopedItems.find((i) => i.code === code);
                   if (it) { setLineName(it.name); setLineUnit(it.unit); setLineUnitFactor(1); setLinePrice(String(direction === "sale" ? it.price : it.cost)); }
                 }} className={inputCls}>
                   <option value="">— اختر —</option>
-                  {items.filter((i) => i.active !== false).map((it) => <option key={it.code} value={it.code}>{it.name}</option>)}
+                  {scopedItems.filter((i) => i.active !== false).map((it) => <option key={it.code} value={it.code}>{it.name}</option>)}
                 </select>
               </Field>
             )}

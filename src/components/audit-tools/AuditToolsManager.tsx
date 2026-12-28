@@ -28,6 +28,10 @@ import {
 } from "@/lib/extra-modules-store";
 import { CUR_CODES, CURRENCIES, fmtDate, fmtMoney, fmtNum, localISODate, round2, type CurCode } from "@/lib/format";
 import { itemWarehouseBalance } from "@/lib/inventory";
+import {
+  countHiddenOtherActivityItems,
+  filterItemsByActivity,
+} from "@/lib/activity-isolation";
 import { findItemByBarcodeOrUnit, loadAllItemMeta } from "@/lib/items-pos-store";
 
 type Tab = "stocktake" | "pricing" | "fx-audit";
@@ -51,7 +55,7 @@ function downloadCsv(filename: string, header: string[], rows: (string | number)
 }
 
 export function AuditToolsManager() {
-  const { activeCompanyId, company, items, warehouses, entries, rates, updateItem, submitEntry, openModal, toast } = useApp();
+  const { activeCompanyId, businessProfile, company, items, warehouses, entries, rates, updateItem, submitEntry, openModal, toast } = useApp();
   const [tab, setTab] = useState<Tab>("stocktake");
   const [errors, setErrors] = useState<string[]>([]);
 
@@ -83,9 +87,26 @@ export function AuditToolsManager() {
   const [fxFrom, setFxFrom] = useState("");
   const [fxTo, setFxTo] = useState("");
 
-  const itemMeta = useMemo(() => loadAllItemMeta(activeCompanyId), [activeCompanyId]);
+  const [metaRev, setMetaRev] = useState(0);
+  useEffect(() => {
+    const sync = () => setMetaRev((v) => v + 1);
+    window.addEventListener("mizan-item-meta-updated", sync);
+    return () => window.removeEventListener("mizan-item-meta-updated", sync);
+  }, []);
+  const itemMeta = useMemo(() => {
+    void metaRev;
+    return loadAllItemMeta(activeCompanyId);
+  }, [activeCompanyId, metaRev]);
+  const scopedItems = useMemo(
+    () => filterItemsByActivity(items, itemMeta, businessProfile.id),
+    [items, itemMeta, businessProfile.id],
+  );
+  const hiddenOtherCount = useMemo(
+    () => countHiddenOtherActivityItems(items, itemMeta, businessProfile.id),
+    [items, itemMeta, businessProfile.id],
+  );
   const activeWh = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
-  const activeItems = useMemo(() => items.filter((i) => i.active !== false), [items]);
+  const activeItems = useMemo(() => scopedItems.filter((i) => i.active !== false), [scopedItems]);
 
   useEffect(() => {
     let cancel = false;
@@ -462,7 +483,10 @@ export function AuditToolsManager() {
         <div>
           <nav className="mb-0.5 text-xs text-muted">المخزون والتدقيق / <span className="font-bold text-navy-800">أدوات الجرد والتسعير والتدقيق</span></nav>
           <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">جلسات الجرد وتحديث الأسعار وتدقيق العملات</h1>
-          <p className="text-xs text-muted">جرد أعمى حسب رصيد المستودع الفعلي مع ترحيل مستندات فائض/عجز، تحديث جماعي انتقائي للأسعار، وتدقيق فروق الصرف.</p>
+          <p className="text-xs text-muted">
+            جرد أعمى حسب رصيد المستودع الفعلي مع ترحيل مستندات فائض/عجز، تحديث جماعي انتقائي للأسعار، وتدقيق فروق الصرف.
+            {hiddenOtherCount > 0 && <Badge tone="blue" className="ms-2 text-[10px]">معزول · {hiddenOtherCount} مخفي</Badge>}
+          </p>
         </div>
         <Btn size="sm" onClick={() => window.print()} className="no-print"><Printer size={14} /> طباعة</Btn>
       </header>

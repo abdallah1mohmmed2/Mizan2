@@ -10,7 +10,12 @@ import {
   type PeriodKey, type Range,
 } from "@/lib/accounting";
 import { CURRENCIES, fmtDate, fmtNum, round2 } from "@/lib/format";
+import {
+  countHiddenOtherActivityItems,
+  filterItemsByActivity,
+} from "@/lib/activity-isolation";
 import { itemTotalBalance } from "@/lib/inventory";
+import { loadAllItemMeta } from "@/lib/items-pos-store";
 import { Printer } from "lucide-react";
 
 export const KPI_TITLES: Record<string, string> = {
@@ -37,7 +42,7 @@ function entryAmount(e: JEntry, pred: (c: string) => boolean, side: "dr" | "cr")
 const partyOf = (e: JEntry) => partyName(e.lines.find((l) => l.party)?.party) || "—";
 
 export function KpiDetailModal({ kpi, period }: { kpi: string; period: string }) {
-  const { entries, closeModal, openModal, money, accounts, items, parties, warehouses, company } = useApp();
+  const { activeCompanyId, businessProfile, entries, closeModal, openModal, money, accounts, items, parties, warehouses, company } = useApp();
   const pk = period as PeriodKey;
   const { cur, prev, label } = rangeFor(pk, company.fiscalYearStart);
   const open = (id: string) => openModal({ kind: "entry", id });
@@ -174,7 +179,10 @@ export function KpiDetailModal({ kpi, period }: { kpi: string; period: string })
     );
   } else if (kpi === "inventory") {
     const ledger = accountBalance(entries, "1131");
-    const rows = items.map((i) => { const stock = itemTotalBalance(entries, items, warehouses, i.code); return { ...i, stock, value: stock * i.cost, low: stock <= i.reorder }; });
+    const itemMeta = loadAllItemMeta(activeCompanyId);
+    const scopedItems = filterItemsByActivity(items, itemMeta, businessProfile.id);
+    const hiddenOtherCount = countHiddenOtherActivityItems(items, itemMeta, businessProfile.id);
+    const rows = scopedItems.map((i) => { const stock = itemTotalBalance(entries, items, warehouses, i.code); return { ...i, stock, value: stock * i.cost, low: stock <= i.reorder }; });
     const lowCount = rows.filter((r) => r.low).length;
     const cols: Col<(typeof rows)[number]>[] = [
       { key: "name", header: "الصنف", render: (r) => <span><b>{r.name}</b> <span className="num text-xs text-muted">{r.code}</span></span>, sort: (r) => r.name },
@@ -185,11 +193,13 @@ export function KpiDetailModal({ kpi, period }: { kpi: string; period: string })
     ];
     body = (
       <>
-        <Summary items={[{ l: "قيمة المخزون الدفترية", v: money(ledger) }, { l: "عدد الأصناف", v: items.length }, { l: "تحت حد الطلب", v: lowCount, tone: lowCount ? "text-bad" : "text-ok" }, { l: "مشتريات الفترة", v: money(st.purchases) }]} />
+        <Summary items={[{ l: hiddenOtherCount > 0 ? "قيمة المخزون الدفترية (الكل)" : "قيمة المخزون الدفترية", v: money(ledger) }, { l: hiddenOtherCount > 0 ? `أصناف النشاط (${hiddenOtherCount} مخفي)` : "عدد الأصناف", v: scopedItems.length }, { l: "تحت حد الطلب", v: lowCount, tone: lowCount ? "text-bad" : "text-ok" }, { l: "مشتريات الفترة", v: money(st.purchases) }]} />
         <div className="overflow-hidden rounded-lg border border-line">
           <DataTable rows={rows} cols={cols} rowKey={(r) => r.code} exportName="inventory" searchText={(r) => r.name + r.code + r.barcode} filters={[{ label: "الحالة", options: [{ value: "low", label: "تحت حد الطلب" }], test: (r) => r.low }]} />
         </div>
-        <p className="mt-2 text-xs text-muted">الكميات محسوبة من حركات المستودعات المسجلة، والقيمة الدفترية مأخوذة من حساب المخزون 1131 في دفتر الأستاذ.</p>
+        <p className="mt-2 text-xs text-muted">
+          الكميات محسوبة من حركات المستودعات المسجلة ومُصفّاة للنشاط الحالي ({businessProfile.name})، والقيمة الدفترية مأخوذة من إجمالي حساب المخزون 1131 في دفتر الأستاذ.
+        </p>
       </>
     );
   }

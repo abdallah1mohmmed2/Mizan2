@@ -1,0 +1,46 @@
+name: Mizan Windows desktop installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "public/**"
+      - "package.json"
+      - "next.config.ts"
+      - "electron/**"
+      - "scripts/prepare-desktop.mjs"
+      - ".github/workflows/windows-desktop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mizan-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build Windows installer and portable package
+        run: npm run build:desktop
+      - name: Upload Windows packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: mizan-windows
+          path: |
+            release/win/*.exe
+            release/win/*.zip
+          if-no-files-found: error
+          retention-days: 14

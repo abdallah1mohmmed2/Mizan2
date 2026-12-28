@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -59,6 +59,17 @@ import {
   getEffectiveAltUnits,
   loadAllItemMeta,
 } from "@/lib/items-pos-store";
+import {
+  countHiddenOtherActivityItems,
+  filterItemsByActivity,
+} from "@/lib/activity-isolation";
+import {
+  getEffectiveInvoiceMode,
+  shouldShowInvoiceBarcode,
+  shouldShowInvoiceExtraCharges,
+  shouldShowInvoiceModeToggle,
+  shouldShowInvoiceSalesRep,
+} from "@/lib/ui-visibility";
 import { tafqeet } from "@/lib/tafqeet";
 
 type FormLine = {
@@ -106,13 +117,29 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
     toast,
     storageReady,
     storageError,
+    businessProfile,
+    uiMode,
   } = useApp();
 
-  const itemMeta = useMemo(() => loadAllItemMeta(activeCompanyId), [activeCompanyId]);
+  const [metaRev, setMetaRev] = useState(0);
+  useEffect(() => {
+    const sync = () => setMetaRev((v) => v + 1);
+    window.addEventListener("mizan-item-meta-updated", sync);
+    return () => window.removeEventListener("mizan-item-meta-updated", sync);
+  }, []);
+  const itemMeta = useMemo(() => {
+    void metaRev;
+    return loadAllItemMeta(activeCompanyId);
+  }, [activeCompanyId, metaRev]);
   const printSettings = useMemo(() => loadPrintSettings(), []);
 
   // Builder State
-  const [mode, setMode] = useState<InvoiceMode>("items");
+  const [rawMode, setMode] = useState<InvoiceMode>("items");
+  const showModeToggle = shouldShowInvoiceModeToggle(businessProfile);
+  const showBarcodeBtn = shouldShowInvoiceBarcode(businessProfile);
+  const showSalesRep = shouldShowInvoiceSalesRep(businessProfile);
+  const showExtraCharges = shouldShowInvoiceExtraCharges(businessProfile);
+  const mode: InvoiceMode = getEffectiveInvoiceMode(rawMode, businessProfile);
   const [partyId, setPartyId] = useState("");
   const [date, setDate] = useState(localISODate);
   const [dueDate, setDueDate] = useState("");
@@ -166,7 +193,18 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
     (a) => a.leaf && (a.role === "cash" || a.role === "bank") && (a.cur ?? company.baseCurrency) === cur,
   );
   const selectedParty = availableParties.find((p) => p.id === partyId);
-  const availableItems = items.filter((item) => item.active !== false);
+  const scopedItems = useMemo(
+    () => filterItemsByActivity(items, itemMeta, businessProfile.id),
+    [items, itemMeta, businessProfile.id],
+  );
+  const hiddenOtherCount = useMemo(
+    () => countHiddenOtherActivityItems(items, itemMeta, businessProfile.id),
+    [items, itemMeta, businessProfile.id],
+  );
+  const availableItems = useMemo(
+    () => scopedItems.filter((item) => item.active !== false),
+    [scopedItems],
+  );
   const availableWarehouses = warehouses.filter((w) => w.active);
   const rateNum = Number(rate) > 0 ? Number(rate) : 1;
   const bal = useMemo(
@@ -668,33 +706,44 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <nav className="mb-1 text-xs text-muted">
-            <Link href="/parties" className="hover:text-blue-mid">العملاء والموردون</Link> /{" "}
-            <span className="font-bold text-navy-800">{isSale ? "المبيعات" : "المشتريات"}</span>
+            <Link href="/parties" className="hover:text-blue-mid">{businessProfile.labels.customers} و{businessProfile.labels.suppliers}</Link> /{" "}
+            <span className="font-bold text-navy-800">{isSale ? businessProfile.labels.saleInvoices : businessProfile.labels.purchaseInvoices}</span>
           </nav>
           <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">
-            {isSale ? "فواتير المبيعات" : "فواتير المشتريات"}
+            {isSale ? businessProfile.labels.saleInvoices : businessProfile.labels.purchaseInvoices}
           </h1>
           <p className="text-xs text-muted">
-            إصدار فواتير أصناف أو حرة مع الخصم والضريبة والوحدات البديلة والباركود والطباعة QR.
+            إصدار {isSale ? businessProfile.labels.saleInvoice : businessProfile.labels.purchaseInvoice} مع الخصم والضريبة
+            {businessProfile.features.inventory ? " والوحدات البديلة" : ""}
+            {businessProfile.features.barcode ? " والباركود" : ""}
+            {businessProfile.features.expiryDates ? " وتواريخ الصلاحية" : ""}
+            {businessProfile.features.serialNumbers ? " والأرقام التسلسلية والضمان" : ""}
+            {businessProfile.features.variants ? " والمقاسات والألوان" : ""}
+            {businessProfile.features.appointments ? " والعربون والمواعيد" : ""}
+            {" "}والطباعة QR.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center gap-1 rounded-lg border border-line bg-white p-0.5 text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setMode("items")}
-              className={`rounded-md px-3 py-1.5 ${mode === "items" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
-            >
-              أصناف مخزنية
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode("free")}
-              className={`rounded-md px-3 py-1.5 ${mode === "free" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
-            >
-              حرة / خدمات
-            </button>
-          </div>
+          {showModeToggle ? (
+            <div className="flex items-center gap-1 rounded-lg border border-line bg-white p-0.5 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setMode("items")}
+                className={`rounded-md px-3 py-1.5 ${mode === "items" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
+              >
+                أصناف مخزنية
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("free")}
+                className={`rounded-md px-3 py-1.5 ${mode === "free" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
+              >
+                حرة / خدمات
+              </button>
+            </div>
+          ) : (
+            <Badge tone="blue">فواتير خدمات ورسوم</Badge>
+          )}
           <Btn size="sm" onClick={() => window.print()}>
             <Printer size={15} /> طباعة السجل
           </Btn>
@@ -730,6 +779,9 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
                 ? `تعديل مسودة فاتورة ${isSale ? "بيع" : "شراء"}`
                 : `إنشاء فاتورة ${isSale ? "بيع" : "شراء"} ${mode === "free" ? "(حرة)" : ""}`}
             </h2>
+            {mode === "items" && hiddenOtherCount > 0 && (
+              <Badge tone="blue" className="text-[10px]">معزول · {hiddenOtherCount} مخفي</Badge>
+            )}
           </div>
           <div className="flex items-center gap-1.5">
             <Btn
@@ -863,7 +915,7 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
                           <input
                             value={line.freeName}
                             onChange={(e) => updateLine(index, { freeName: e.target.value })}
-                            placeholder="مثال: خدمة نقل أو صيانة"
+                            placeholder={businessProfile.sectorId === "health_medical" ? "مثال: كشفية استشارية أو جلسة علاج" : "مثال: خدمة نقل أو صيانة"}
                             className="h-9 w-full rounded-md border border-line px-2"
                           />
                         ) : (
@@ -1022,7 +1074,7 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
               title="إضافة صنف وكمية بالصوت (مثال: 3 سكر)"
               className="h-8 px-2.5 text-xs"
             />
-            {mode === "items" && (
+            {mode === "items" && showBarcodeBtn && (
               <Btn size="sm" variant="outline" onClick={() => setScannerOpen(true)}>
                 <ScanBarcode size={14} /> مسح باركود بالكاميرا
               </Btn>
@@ -1057,10 +1109,12 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
             الضريبة (%)
             <input type="number" min="0" max="100" step="any" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} className="num mt-1 h-9 w-full rounded-md border border-line px-2 text-xs text-ink" />
           </label>
-          <label className="text-[11px] font-bold text-muted">
-            {isSale ? "رسوم توصيل/إضافية" : "شحن/جمارك مضافة"}
-            <input type="number" min="0" step="any" value={extraCharges} onChange={(e) => setExtraCharges(e.target.value)} className="num mt-1 h-9 w-full rounded-md border border-line px-2 text-xs text-ink" />
-          </label>
+          {showExtraCharges && (
+            <label className="text-[11px] font-bold text-muted">
+              {isSale ? "رسوم توصيل/إضافية" : "شحن/جمارك مضافة"}
+              <input type="number" min="0" step="any" value={extraCharges} onChange={(e) => setExtraCharges(e.target.value)} className="num mt-1 h-9 w-full rounded-md border border-line px-2 text-xs text-ink" />
+            </label>
+          )}
           <label className="text-[11px] font-bold text-muted">
             المدفوع الآن
             <div className="mt-1 flex gap-1">
@@ -1110,7 +1164,7 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
               </div>
             </label>
           )}
-          {isSale && (
+          {isSale && showSalesRep && (
             <label className="min-w-40 flex-1 text-xs font-bold text-muted">
               مندوب المبيعات (اختياري)
               <div className="mt-1 flex gap-1.5">
@@ -1119,7 +1173,7 @@ export function InvoiceManager({ kind }: { kind: InvoiceKind }) {
               </div>
             </label>
           )}
-          {activeCostCenters.length > 0 && (
+          {uiMode === "advanced" && activeCostCenters.length > 0 && (
             <label className="min-w-40 flex-1 text-xs font-bold text-muted">
               مركز التكلفة (اختياري)
               <select value={costCenter} onChange={(e) => setCostCenter(e.target.value)} className="mt-1 h-9 w-full rounded-md border border-line bg-white px-2 text-xs text-ink">

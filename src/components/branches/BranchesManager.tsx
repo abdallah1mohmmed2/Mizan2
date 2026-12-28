@@ -12,7 +12,7 @@ import type { Branch } from "@/lib/demo-data";
 
 export function BranchesManager() {
   const {
-    company, branches, activeCompanyId, companies,
+    company, branches, workspaceCompanyId: activeCompanyId, companies,
     addBranch, updateBranch, setBranchActive, switchBranch,
     createCompanyWorkspace, switchCompanyWorkspace, deleteCompanyWorkspace,
     toast,

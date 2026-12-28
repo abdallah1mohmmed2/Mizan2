@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Download, Eye, Pencil, Plus, Printer, Ruler, Search, Share2, Trash2 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
@@ -23,7 +24,7 @@ const makeMeteringId = (prefix: string) =>
   `${prefix}-${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Math.random().toString(36).slice(2, 10)}`;
 
 export function MeteringManager() {
-  const { activeCompanyId, company, parties, rates, submitEntry, toast } = useApp();
+  const { activeCompanyId, company, parties, rates, submitEntry, toast, businessProfile } = useApp();
   const [mAccounts, setMAccounts] = useState<MeteringAccount[]>(() => loadMeteringAccounts(activeCompanyId));
   const [invoices, setInvoices] = useState<MeteringInvoice[]>(() => loadMeteringInvoices(activeCompanyId));
   const [tab, setTab] = useState<"invoice" | "accounts">("invoice");
@@ -306,6 +307,56 @@ export function MeteringManager() {
 
   const accNameById = (id: string) => mAccounts.find((a) => a.id === id)?.name ?? "—";
 
+  if (businessProfile.sectorId === "stations_energy_water") {
+    return (
+      <div className="mx-auto max-w-2xl p-6">
+        <div className="surface-card space-y-3 p-6 text-center">
+          <h1 className="text-lg font-extrabold text-navy-900">
+            قراءات العدادات والطرمبات مدمجة في شاشة نشاطك
+          </h1>
+          <p className="text-xs text-muted">
+            هذه الشاشة مخصصة للتمتير بالأبعاد (الطول × العرض). لإدارة عدادات المياه والكهرباء والطرمبات وخزانات الغاز الخاصة بـ <strong>{businessProfile.name}</strong> انتقل مباشرة إلى شاشة عمليات المحطة.
+          </p>
+          <div className="pt-2">
+            <Link
+              href="/stations-ops"
+              className="btn-3d-primary inline-flex items-center justify-center rounded-xl px-5 py-2.5 text-xs font-bold"
+            >
+              فتح عمليات {businessProfile.name}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (
+    businessProfile.id === "building_materials" ||
+    businessProfile.id === "plumbing_paint" ||
+    businessProfile.id === "contracting"
+  ) {
+    return (
+      <div className="mx-auto max-w-2xl p-6">
+        <div className="surface-card space-y-3 p-6 text-center">
+          <h1 className="text-lg font-extrabold text-navy-900">
+            عمليات نشاطك مدمجة في شاشة البناء والمقاولات
+          </h1>
+          <p className="text-xs text-muted">
+            هذه الشاشة مخصصة للتمتير بالأبعاد (الطول × العرض). لإدارة عمليات <strong>{businessProfile.name}</strong> (القلابات والتسليم الجزئي، خلط الدهانات وفواتير الفنيين، أو المشاريع والمستخلصات وBOQ) انتقل مباشرة إلى شاشة عمليات البناء والمقاولات.
+          </p>
+          <div className="pt-2">
+            <Link
+              href="/construction-ops"
+              className="btn-3d-primary inline-flex items-center justify-center rounded-xl px-5 py-2.5 text-xs font-bold"
+            >
+              فتح عمليات {businessProfile.name}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-[1200px] space-y-4">
       <div className="print-only mb-3 border-b-2 border-accent pb-2 text-center">
@@ -319,9 +370,21 @@ export function MeteringManager() {
 
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <nav className="no-print mb-0.5 text-xs text-muted">المبيعات والمشتريات / <span className="font-bold text-navy-800">التمتير والمقاسات</span></nav>
-          <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">وحدة التمتير والمقاسات</h1>
-          <p className="text-xs text-muted">تخصيص صيغ الأبعاد، الخصم والضريبة، تقريب أقل من متر إلى متر، معاينة وطباعة الفواتير المفردة، وترحيل فوري إلى الحسابات.</p>
+          <nav className="no-print mb-0.5 text-xs text-muted">المبيعات والمشتريات / <span className="font-bold text-navy-800">{businessProfile.labels.metering}</span></nav>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">{businessProfile.labels.metering}</h1>
+            {businessProfile.features.meterReadings && (
+              <span className="glass-badge border border-accent/25 bg-blue-soft/85 px-2.5 py-0.5 text-[11px] font-bold text-accent">قراءات العدادات</span>
+            )}
+            {businessProfile.features.operatingHours && (
+              <span className="glass-badge border border-warn-border bg-warn-soft px-2.5 py-0.5 text-[11px] font-bold text-warn">ساعات التشغيل</span>
+            )}
+          </div>
+          <p className="text-xs text-muted">
+            {businessProfile.features.meterReadings
+              ? "تسجيل القراءات وحساب الاستهلاك والفوترة والترحيل الفوري إلى الحسابات."
+              : "تخصيص صيغ الأبعاد، الخصم والضريبة، تقريب أقل من متر إلى متر، معاينة وطباعة الفواتير المفردة، وترحيل فوري إلى الحسابات."}
+          </p>
         </div>
         <div className="no-print flex flex-wrap gap-1.5">
           <Btn size="sm" variant={tab === "invoice" ? "primary" : "ghost"} onClick={() => setTab("invoice")}>فاتورة مقاسات</Btn>

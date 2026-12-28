@@ -3,11 +3,27 @@
 import Link from "next/link";
 import { useState } from "react";
 import {
-  Building, Cloud, Coins, DatabaseBackup, GitBranch, Grid3X3, MessageSquare,
-  Palette, Printer, RotateCcw, ScrollText, Send, ShieldCheck, SlidersHorizontal, Trash2,
+  Building, Check, Cloud, Coins, DatabaseBackup, FileSignature, GitBranch, Grid3X3, MessageSquare,
+  Palette, Printer, RotateCcw, ScrollText, Send, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, Wand2,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, Field, Panel, inputCls } from "@/components/ui/ui";
+import {
+  ALL_BUSINESS_PROFILE_LIST,
+  BUSINESS_SECTOR_LIST,
+  CORE_ENGINE_LIST,
+  FEATURE_META,
+  LABEL_FIELDS,
+  isEngineEnabled,
+  searchBusinessProfiles,
+  toggleCoreEngine,
+  type BusinessProfileId,
+  type BusinessSectorId,
+} from "@/lib/business-profiles";
+import { Search } from "lucide-react";
+import { FeatureToggleRow, ProfileIcon } from "@/components/onboarding/OnboardingWizard";
+import { CustomActivityWizard } from "@/components/onboarding/CustomActivityWizard";
+import { ContractsStudio } from "@/components/shared/ContractsStudio";
 import {
   applyThemeToDocument,
   buildWhatsAppUrl,
@@ -30,11 +46,11 @@ import {
 } from "@/lib/app-prefs";
 import { localISODate } from "@/lib/format";
 
-type Tab = "hub" | "quick9" | "messages" | "print" | "theme";
+type Tab = "hub" | "business" | "contracts" | "quick9" | "messages" | "print" | "theme";
 
 const VARS = ["{name}", "{amount}", "{no}", "{date}", "{balance}", "{company}"];
 const ACCENTS = [
-  { name: "أزرق ميزان (افتراضي)", hex: "#82b4ff" },
+  { name: "أزرق ميزان (افتراضي)", hex: "#60a5fa" },
   { name: "أخضر ربحي", hex: "#55d6a0" },
   { name: "كحلي كلاسيكي", hex: "#1e56a8" },
   { name: "عنبر ذهبي", hex: "#f5be62" },
@@ -42,8 +58,22 @@ const ACCENTS = [
 ];
 
 export function SettingsHub() {
-  const { company, toast } = useApp();
+  const {
+    company,
+    toast,
+    businessProfile,
+    selectBusinessProfile,
+    updateBusinessFeatures,
+    updateBusinessLabels,
+    resetBusinessProfileDefaults,
+    openOnboardingWizard,
+    uiMode,
+    setUiMode,
+  } = useApp();
   const [tab, setTab] = useState<Tab>("hub");
+  const [bizSector, setBizSector] = useState<BusinessSectorId | "all">("all");
+  const [bizSearch, setBizSearch] = useState("");
+  const [showCustomWizard, setShowCustomWizard] = useState(false);
 
   // 9 Quick Buttons
   const [quickIds, setQuickIds] = useState<string[]>(() => loadQuickActionIds());
@@ -115,50 +145,303 @@ export function SettingsHub() {
         <p className="text-xs text-muted">تخصيص أزرار الشاشة الرئيسية الـ 9، قوالب رسائل واتساب/SMS، إعدادات الطباعة والفواتير، والمظهر والخطوط.</p>
       </header>
 
-      <div role="tablist" className="flex flex-wrap gap-1.5 rounded-lg border border-line bg-white p-1">
+      <div role="tablist" className="flex flex-wrap gap-1.5 rounded-[22px] border border-line bg-surface/80 p-1.5 shadow-[0_6px_22px_-10px_rgba(15,23,42,0.08)] backdrop-blur-md">
         {([
           ["hub", "لوحة الإعدادات", <SlidersHorizontal key="a" size={14} />],
+          ["business", "تخصيص النشاط والميزات", <Sparkles key="biz" size={14} />],
+          ["contracts", "العقود والقوالب الرسمية", <FileSignature key="cnt" size={14} />],
           ["quick9", "الأزرار الـ 9 (3×3)", <Grid3X3 key="b" size={14} />],
           ["messages", "استوديو الرسائل والواتساب", <MessageSquare key="c" size={14} />],
           ["print", "الطباعة والفواتير والسندات", <Printer key="d" size={14} />],
           ["theme", "المظهر والخطوط", <Palette key="e" size={14} />],
         ] as const).map(([k, l, ic]) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
-            className={`flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-bold ${tab === k ? "bg-accent text-accent-ink" : "text-navy-800 hover:bg-surface-2"}`}>
+            className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold transition-all ${tab === k ? "pill-tab-active" : "text-sub hover:bg-surface-2 hover:text-ink"}`}>
             {ic}{l}
           </button>
         ))}
       </div>
 
       {tab === "hub" && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          <button onClick={() => setTab("business")} className="surface-card surface-card-interactive p-4 text-start ring-1 ring-accent/20">
+            <div className="mb-2.5 inline-grid h-10 w-10 place-items-center rounded-2xl text-[#ffffff]" style={{ background: businessProfile.gradient, boxShadow: `0 6px 16px -6px ${businessProfile.glowColor}` }}>
+              <ProfileIcon icon={businessProfile.icon} size={18} />
+            </div>
+            <div className="text-sm font-bold text-ink">تخصيص النشاط والميزات</div>
+            <div className="mt-1 text-xs text-muted">النشاط الحالي: <strong className="text-accent">{businessProfile.name}</strong> · تعديل الميزات والمسميات بأي وقت</div>
+          </button>
           {navCards.map((c) => (
-            <Link key={c.href} href={c.href} className="rounded-xl border border-line bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
-              <div className="mb-2 inline-grid h-10 w-10 place-items-center rounded-lg bg-navy-50 text-blue-mid">{c.icon}</div>
-              <div className="font-bold text-navy-900">{c.title}</div>
+            <Link key={c.href} href={c.href} className="surface-card surface-card-interactive p-4">
+              <div className="mb-2.5 inline-grid h-10 w-10 place-items-center rounded-2xl border border-accent/20 bg-blue-soft/80 text-accent">{c.icon}</div>
+              <div className="text-sm font-bold text-ink">{c.title}</div>
               <div className="mt-1 text-xs leading-relaxed text-muted">{c.desc}</div>
             </Link>
           ))}
-          <button onClick={() => setTab("quick9")} className="rounded-xl border border-line bg-white p-4 text-start shadow-sm transition hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
-            <div className="mb-2 inline-grid h-10 w-10 place-items-center rounded-lg bg-blue-soft text-blue-mid"><Grid3X3 size={18} /></div>
-            <div className="font-bold text-navy-900">تخصيص أزرار الرئيسية الـ 9</div>
+          <button onClick={() => setTab("quick9")} className="surface-card surface-card-interactive p-4 text-start">
+            <div className="mb-2.5 inline-grid h-10 w-10 place-items-center rounded-2xl border border-accent/20 bg-blue-soft/80 text-accent"><Grid3X3 size={18} /></div>
+            <div className="text-sm font-bold text-ink">تخصيص أزرار الرئيسية الـ 9</div>
             <div className="mt-1 text-xs text-muted">اختر وظيفة كل زر في شبكة 3×3</div>
           </button>
-          <button onClick={() => setTab("messages")} className="rounded-xl border border-line bg-white p-4 text-start shadow-sm transition hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
-            <div className="mb-2 inline-grid h-10 w-10 place-items-center rounded-lg bg-ok-soft text-ok"><MessageSquare size={18} /></div>
-            <div className="font-bold text-navy-900">استوديو رسائل واتساب وSMS</div>
+          <button onClick={() => setTab("messages")} className="surface-card surface-card-interactive p-4 text-start">
+            <div className="mb-2.5 inline-grid h-10 w-10 place-items-center rounded-2xl border border-ok-border bg-ok-soft/80 text-ok"><MessageSquare size={18} /></div>
+            <div className="text-sm font-bold text-ink">استوديو رسائل واتساب وSMS</div>
             <div className="mt-1 text-xs text-muted">12 نوع مستند مع متغيرات تلقائية ومعاينة حية</div>
           </button>
-          <button onClick={() => setTab("print")} className="rounded-xl border border-line bg-white p-4 text-start shadow-sm transition hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
-            <div className="mb-2 inline-grid h-10 w-10 place-items-center rounded-lg bg-warn-soft text-warn"><Printer size={18} /></div>
-            <div className="font-bold text-navy-900">الطباعة وسلوك الفواتير</div>
+          <button onClick={() => setTab("print")} className="surface-card surface-card-interactive p-4 text-start">
+            <div className="mb-2.5 inline-grid h-10 w-10 place-items-center rounded-2xl border border-warn-border bg-warn-soft/80 text-warn"><Printer size={18} /></div>
+            <div className="text-sm font-bold text-ink">الطباعة وسلوك الفواتير</div>
             <div className="mt-1 text-xs text-muted">A4 / 80mm / 58mm، التوقيعات، وقاعدة البيع بالتكلفة</div>
           </button>
-          <button onClick={() => setTab("theme")} className="rounded-xl border border-line bg-white p-4 text-start shadow-sm transition hover:-translate-y-0.5 hover:border-blue-mid hover:shadow-md">
-            <div className="mb-2 inline-grid h-10 w-10 place-items-center rounded-lg bg-navy-50 text-navy-800"><Palette size={18} /></div>
-            <div className="font-bold text-navy-900">المظهر والخطوط والألوان</div>
+          <button onClick={() => setTab("contracts")} className="surface-card surface-card-interactive p-4 text-start">
+            <div className="mb-2.5 inline-grid h-10 w-10 place-items-center rounded-2xl border border-accent/20 bg-blue-soft/80 text-accent"><FileSignature size={18} /></div>
+            <div className="text-sm font-bold text-ink">العقود والقوالب الرسمية</div>
+            <div className="mt-1 text-xs text-muted">عقود وشهادات ضمان جاهزة للطباعة A4 وبناء قوالب مخصصة</div>
+          </button>
+          <button onClick={() => setTab("theme")} className="surface-card surface-card-interactive p-4 text-start">
+            <div className="mb-2.5 inline-grid h-10 w-10 place-items-center rounded-2xl border border-line bg-surface-2 text-ink"><Palette size={18} /></div>
+            <div className="text-sm font-bold text-ink">المظهر والخطوط والألوان</div>
             <div className="mt-1 text-xs text-muted">فاتح/داكن، الخط، لون الهوية، وكثافة العرض</div>
           </button>
+        </div>
+      )}
+
+      {tab === "contracts" && (
+        <div className="surface-card p-4 sm:p-5">
+          <ContractsStudio />
+        </div>
+      )}
+
+      {tab === "business" && (
+        <div className="space-y-4">
+          <Panel
+            title="قالب النشاط التجاري"
+            icon={<Sparkles size={16} className="text-accent" />}
+            actions={
+              <div className="flex flex-wrap gap-2">
+                <Btn size="sm" variant={showCustomWizard ? "primary" : "ghost"} onClick={() => setShowCustomWizard((v) => !v)}>
+                  <Wand2 size={13} /> {showCustomWizard ? "إخفاء المعالج الذكي" : "نشاط مخصص (6 أسئلة)"}
+                </Btn>
+                <Btn size="sm" variant="ghost" onClick={openOnboardingWizard}>
+                  <Sparkles size={13} /> فتح معالج التهيئة
+                </Btn>
+                <Btn size="sm" variant="ghost" onClick={() => {
+                  resetBusinessProfileDefaults();
+                  setQuickIds(loadQuickActionIds());
+                }}>
+                  <RotateCcw size={13} /> افتراضي النشاط
+                </Btn>
+              </div>
+            }
+            bodyClass="p-4 space-y-4"
+          >
+            {showCustomWizard && (
+              <div className="rounded-xl border border-accent/25 bg-surface-2/40 p-4">
+                <CustomActivityWizard
+                  onApplied={() => {
+                    setShowCustomWizard(false);
+                    setQuickIds(loadQuickActionIds());
+                  }}
+                  onCancel={() => setShowCustomWizard(false)}
+                />
+              </div>
+            )}
+            <div className="rounded-[14px] border border-accent/20 bg-blue-soft/60 px-3.5 py-2.5 text-xs leading-relaxed text-ink">
+              القطاع الحالي: <strong>{businessProfile.sectorName}</strong> · النشاط الحالي:{" "}
+              <strong className="text-accent">{businessProfile.name}</strong> — تبديل النشاط أو تعديل الأنماط والمسميات لا يحذف أي قيود أو فواتير أو عملاء؛ بل يضبط الواجهة والأزرار فقط.
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-line bg-surface-2/40 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-extrabold text-ink">
+                  وضع عرض القائمة والشاشات المحاسبية
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+                  في <strong>الوضع المبسّط</strong> تُخفى الشاشات المتقدمة (القيود اليومية، الأرصدة الافتتاحية، مراكز التكلفة، الأصول الثابتة، الفروع، قاعدة SQLite، والمزامنة السحابية) لتبقى الواجهة خفيفة للمحلات والأنشطة الصغيرة.
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1 rounded-xl border border-line bg-surface p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setUiMode("simple")}
+                  className={`rounded-lg px-3 py-1.5 transition ${uiMode === "simple" ? "bg-accent text-white shadow-xs" : "text-sub hover:text-ink"}`}
+                >
+                  الوضع المبسّط
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUiMode("advanced")}
+                  className={`rounded-lg px-3 py-1.5 transition ${uiMode === "advanced" ? "bg-accent text-white shadow-xs" : "text-sub hover:text-ink"}`}
+                >
+                  المحاسب المتقدم
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[220px] flex-1">
+                  <Search size={15} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-muted" />
+                  <input
+                    type="search"
+                    value={bizSearch}
+                    onChange={(e) => setBizSearch(e.target.value)}
+                    placeholder={`ابحث بين ${ALL_BUSINESS_PROFILE_LIST.length} نشاطاً…`}
+                    className={`${inputCls} ps-9`}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setBizSector("all")}
+                    className={`rounded-full px-3 py-1.5 text-[11px] font-bold transition-colors ${
+                      bizSector === "all" ? "bg-accent text-[#ffffff]" : "border border-line bg-surface text-sub hover:bg-surface-2"
+                    }`}
+                  >
+                    الكل ({ALL_BUSINESS_PROFILE_LIST.length})
+                  </button>
+                  {BUSINESS_SECTOR_LIST.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setBizSector(s.id)}
+                      className={`rounded-full px-3 py-1.5 text-[11px] font-bold transition-colors ${
+                        bizSector === s.id ? "bg-accent text-[#ffffff]" : "border border-line bg-surface text-sub hover:bg-surface-2"
+                      }`}
+                    >
+                      {s.shortName}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+                {searchBusinessProfiles(bizSearch, bizSector).map((p) => {
+                  const active = businessProfile.id === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        selectBusinessProfile(p.id as BusinessProfileId, p.id === "custom" ? businessProfile.features : undefined);
+                        setQuickIds(loadQuickActionIds());
+                      }}
+                      className={`group flex items-center gap-2.5 rounded-[16px] border p-3 text-start transition-all ${
+                        active
+                          ? "border-accent bg-blue-soft/55 ring-1 ring-accent/30"
+                          : "border-line bg-surface hover:border-line-strong hover:bg-surface-2/60"
+                      }`}
+                    >
+                      <span
+                        className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-[#ffffff]"
+                        style={{
+                          background: p.gradient,
+                          boxShadow: `0 4px 12px -4px ${p.glowColor}`,
+                        }}
+                      >
+                        <ProfileIcon icon={p.icon} size={17} />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-extrabold text-ink">{p.name}</div>
+                        <div className="truncate text-[10px] text-muted">{p.badgeText}</div>
+                      </div>
+                      {active && <Check size={15} className="shrink-0 text-accent" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </Panel>
+
+          <Panel
+            title="الأنماط التشغيلية الثمانية"
+            icon={<Sparkles size={16} className="text-accent" />}
+            bodyClass="p-4"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {CORE_ENGINE_LIST.map((engine) => (
+                <FeatureToggleRow
+                  key={engine.id}
+                  title={engine.title}
+                  description={engine.description}
+                  accentColor={engine.badgeColor}
+                  checked={isEngineEnabled(businessProfile.features, engine.id)}
+                  onChange={(val) => {
+                    const next = toggleCoreEngine(businessProfile.features, engine.id, val);
+                    updateBusinessFeatures(next);
+                    if (businessProfile.id === "custom") {
+                      setTimeout(() => setQuickIds(loadQuickActionIds()), 0);
+                    }
+                    toast("success", `${val ? "تم تفعيل" : "تم تعطيل"}: ${engine.title}`);
+                  }}
+                />
+              ))}
+            </div>
+          </Panel>
+
+          <Panel
+            title="الميزات التفصيلية"
+            icon={<SlidersHorizontal size={16} className="text-accent" />}
+            bodyClass="p-4"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {FEATURE_META.map((feat) => (
+                <FeatureToggleRow
+                  key={feat.key}
+                  title={feat.title}
+                  description={feat.description}
+                  checked={businessProfile.features[feat.key]}
+                  onChange={(val) => {
+                    updateBusinessFeatures({ [feat.key]: val });
+                    if (businessProfile.id === "custom") {
+                      setTimeout(() => setQuickIds(loadQuickActionIds()), 0);
+                    }
+                    toast("success", `${val ? "تم تفعيل" : "تم إخفاء"}: ${feat.shortLabel}`);
+                  }}
+                />
+              ))}
+            </div>
+          </Panel>
+
+          <Panel
+            title="قاموس المسميات الديناميكي"
+            icon={<MessageSquare size={16} className="text-accent" />}
+            bodyClass="p-4 space-y-4"
+          >
+            <p className="text-xs text-muted">عدّل المسميات لتناسب مصطلحات عملك (تُطبق فوراً على القائمة الجانبية، لوحة التحكم، والشاشات).</p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {LABEL_FIELDS.map((lf) => (
+                <Field key={lf.key} label={`${lf.label} (${lf.group})`}>
+                  <input
+                    value={businessProfile.labels[lf.key]}
+                    onChange={(e) => updateBusinessLabels({ [lf.key]: e.target.value })}
+                    className={inputCls}
+                  />
+                </Field>
+              ))}
+            </div>
+          </Panel>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <Panel title="الوحدات الافتراضية المقترحة للنشاط" bodyClass="p-4">
+              <div className="flex flex-wrap gap-2">
+                {businessProfile.defaultUnits.map((u) => (
+                  <span key={u} className="glass-badge border border-line bg-surface-2 px-3 py-1 text-xs font-bold text-ink">
+                    {u}
+                  </span>
+                ))}
+              </div>
+            </Panel>
+            <Panel title="تصنيفات المصروفات المقترحة للنشاط" bodyClass="p-4">
+              <div className="flex flex-wrap gap-2">
+                {businessProfile.expenseCategories.map((c) => (
+                  <span key={c} className="glass-badge border border-accent/20 bg-blue-soft/75 px-3 py-1 text-xs font-bold text-accent">
+                    {c}
+                  </span>
+                ))}
+              </div>
+            </Panel>
+          </div>
         </div>
       )}
 
@@ -175,18 +458,18 @@ export function SettingsHub() {
           }
           bodyClass="p-4 space-y-4"
         >
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
             {quickIds.map((id, idx) => {
               const def = QUICK_ACTION_CATALOG.find((a) => a.id === id) ?? QUICK_ACTION_CATALOG[0];
               return (
                 <button
                   key={idx}
                   onClick={() => { setEditingSlot(idx); setPickerSearch(""); }}
-                  className={`flex items-center justify-between rounded-lg border p-3 text-start ${editingSlot === idx ? "border-accent bg-navy-50" : "border-line bg-white hover:bg-surface-2"}`}
+                  className={`flex flex-col items-start justify-between gap-1.5 rounded-lg border p-2.5 text-start sm:flex-row sm:items-center sm:p-3 ${editingSlot === idx ? "border-accent bg-navy-50" : "border-line bg-white hover:bg-surface-2"}`}
                 >
-                  <div>
-                    <div className="text-[11px] font-bold text-muted">الخانة #{idx + 1}</div>
-                    <div className="font-bold text-navy-900">{def.label}</div>
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-muted sm:text-[11px]">الخانة #{idx + 1}</div>
+                    <div className="text-xs font-bold leading-snug text-navy-900 sm:text-sm">{def.label}</div>
                   </div>
                   <Badge tone="blue">{def.category}</Badge>
                 </button>
@@ -312,13 +595,14 @@ export function SettingsHub() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Field label="نمط الإضاءة">
               <div className="flex gap-2">
-                <Btn size="sm" variant={theme.mode === "dark" ? "primary" : "ghost"} onClick={() => { applyAndSaveTheme({ ...theme, mode: "dark" }); window.dispatchEvent(new Event("mizan-theme-changed")); }}>داكن (افتراضي)</Btn>
-                <Btn size="sm" variant={theme.mode === "light" ? "primary" : "ghost"} onClick={() => { applyAndSaveTheme({ ...theme, mode: "light" }); window.dispatchEvent(new Event("mizan-theme-changed")); }}>فاتح</Btn>
+                <Btn size="sm" variant={theme.mode === "light" ? "primary" : "ghost"} onClick={() => { applyAndSaveTheme({ ...theme, mode: "light" }); window.dispatchEvent(new Event("mizan-theme-changed")); }}>فاتح (افتراضي)</Btn>
+                <Btn size="sm" variant={theme.mode === "dark" ? "primary" : "ghost"} onClick={() => { applyAndSaveTheme({ ...theme, mode: "dark" }); window.dispatchEvent(new Event("mizan-theme-changed")); }}>داكن</Btn>
               </div>
             </Field>
             <Field label="نوع الخط">
               <select value={theme.font} onChange={(e) => applyAndSaveTheme({ ...theme, font: e.target.value as ThemeSettings["font"] })} className={inputCls}>
-                <option value="Cairo">Cairo (الافتراضي)</option>
+                <option value="IBM Plex Sans Arabic">IBM Plex Sans Arabic (الافتراضي)</option>
+                <option value="Cairo">Cairo</option>
                 <option value="Tajawal">Tajawal</option>
                 <option value="Segoe UI">Segoe UI</option>
                 <option value="system-ui">خط النظام</option>

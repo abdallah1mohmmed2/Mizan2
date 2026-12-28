@@ -470,7 +470,7 @@ export function CloudManager() {
                       key={ws.workspaceId}
                       onClick={() => setSelectedWorkspaceId(ws.workspaceId)}
                       className={`rounded-lg border p-3 text-start transition ${
-                        active ? "border-accent bg-navy-50" : "border-line bg-white hover:bg-surface-2"
+                        active ? "border-navy-800 bg-navy-50" : "border-line bg-white hover:bg-slate-50"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -512,10 +512,10 @@ export function CloudManager() {
               <div
                 className={`rounded-lg border p-3 text-xs font-semibold ${
                   diff.status === "in_sync"
-                    ? "border-ok-border bg-ok-soft text-ok"
+                    ? "border-emerald-200 bg-ok-soft text-ok"
                     : diff.status === "conflict"
-                      ? "border-bad-border bg-bad-soft text-bad"
-                      : "border-accent/30 bg-blue-soft text-blue-mid"
+                      ? "border-red-200 bg-bad-soft text-bad"
+                      : "border-blue-200 bg-blue-soft text-blue-mid"
                 }`}
               >
                 {diff.reason}

@@ -1,16 +1,16 @@
 import type { CurCode } from "./format";
 
+export type QuoteStatus = "open" | "accepted" | "rejected" | "expired" | "converted";
+
 export interface QuoteLine {
   itemCode?: string;
   name: string;
   unit: string;
+  unitFactor?: number;
   qty: number;
   price: number;
   discount?: number;
-  unitFactor?: number;
 }
-
-export type QuoteStatus = "open" | "accepted" | "rejected" | "expired" | "converted";
 
 export interface QuoteDoc {
   id: string;
@@ -21,10 +21,10 @@ export interface QuoteDoc {
   validUntil?: string;
   partyId?: string;
   partyName: string;
+  warehouseId?: string;
   cur: CurCode;
   rate: number;
   mode: "items" | "free";
-  warehouseId?: string;
   note: string;
   lines: QuoteLine[];
   invoiceDiscount?: number;
@@ -101,7 +101,6 @@ export interface StocktakeSession {
   rows: StocktakeCountRow[];
   adjustmentEntryNo?: string;
   adjustmentOutEntryNo?: string;
-  postedAt?: string;
 }
 
 export interface TrashRecord {

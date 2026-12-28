@@ -25,17 +25,14 @@ export interface ConsolidatedCompanyRow {
 }
 
 export interface ConsolidationEliminations {
-  intercompanySales?: number; // يستبعد من المبيعات والتكلفة
-  intercompanyBalances?: number; // يستبعد من الأصول والالتزامات
+  intercompanySales: number;
+  intercompanyBalances: number;
 }
 
 export interface ConsolidatedReport {
   targetCurrency: CurCode;
   rows: ConsolidatedCompanyRow[];
-  eliminations: {
-    intercompanySales: number;
-    intercompanyBalances: number;
-  };
+  eliminations: ConsolidationEliminations;
   totals: {
     entriesCount: number;
     netSales: number;
@@ -56,9 +53,13 @@ export function buildConsolidatedReport(
   /** قيمة 1 وحدة من العملة الأساسية للشركة بعملة التقرير المستهدفة */
   fxToTarget: Record<CurCode, number>,
   range?: Range,
-  eliminations?: ConsolidationEliminations,
+  eliminationsInput?: Partial<ConsolidationEliminations>,
 ): ConsolidatedReport {
   const rows: ConsolidatedCompanyRow[] = [];
+  const eliminations: ConsolidationEliminations = {
+    intercompanySales: round2(Math.max(0, eliminationsInput?.intercompanySales ?? 0)),
+    intercompanyBalances: round2(Math.max(0, eliminationsInput?.intercompanyBalances ?? 0)),
+  };
   const totals = {
     entriesCount: 0,
     netSales: 0,
@@ -114,21 +115,10 @@ export function buildConsolidatedReport(
     totals.vatPayable = round2(totals.vatPayable + row.vatPayable);
   }
 
-  const elimSales = round2(Math.max(0, eliminations?.intercompanySales ?? 0));
-  const elimBalances = round2(Math.max(0, eliminations?.intercompanyBalances ?? 0));
-  if (elimSales > 0) {
-    totals.netSales = round2(Math.max(0, totals.netSales - elimSales));
-    totals.cogs = round2(Math.max(0, totals.cogs - elimSales));
-  }
-  if (elimBalances > 0) {
-    totals.totalAssets = round2(Math.max(0, totals.totalAssets - elimBalances));
-    totals.totalLiabilities = round2(Math.max(0, totals.totalLiabilities - elimBalances));
-  }
+  totals.netSales = round2(Math.max(0, totals.netSales - eliminations.intercompanySales));
+  totals.cogs = round2(Math.max(0, totals.cogs - eliminations.intercompanySales));
+  totals.totalAssets = round2(Math.max(0, totals.totalAssets - eliminations.intercompanyBalances));
+  totals.totalLiabilities = round2(Math.max(0, totals.totalLiabilities - eliminations.intercompanyBalances));
 
-  return {
-    targetCurrency,
-    rows,
-    eliminations: { intercompanySales: elimSales, intercompanyBalances: elimBalances },
-    totals,
-  };
+  return { targetCurrency, rows, eliminations, totals };
 }

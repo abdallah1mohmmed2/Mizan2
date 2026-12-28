@@ -20,19 +20,19 @@ export const metadata: Metadata = {
   },
 };
 
-export const viewport: Viewport = { themeColor: "#0b1220", width: "device-width", initialScale: 1 };
+export const viewport: Viewport = { themeColor: "#f4f7fa", width: "device-width", initialScale: 1 };
 
-const themeBootstrap = `(function(){try{var r=document.documentElement;var raw=localStorage.getItem("mizan-theme-settings");var m="dark";if(raw){var p=JSON.parse(raw);if(p&&p.mode==="light")m="light";}if(m==="light"){r.classList.remove("dark","mizan-dark");r.classList.add("mizan-light");r.dataset.theme="light";}else{r.classList.remove("mizan-light");r.classList.add("dark","mizan-dark");r.dataset.theme="dark";}}catch(e){}})();`;
+const themeBootstrap = `(function(){try{var r=document.documentElement;var raw=localStorage.getItem("mizan-theme-settings");var m="light";if(raw){var p=JSON.parse(raw);if(p&&p.mode==="dark")m="dark";}if(m==="dark"){r.classList.remove("mizan-light");r.classList.add("dark","mizan-dark");r.dataset.theme="dark";}else{r.classList.remove("dark","mizan-dark");r.classList.add("mizan-light");r.dataset.theme="light";}}catch(e){}})();`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="ar" dir="rtl" className="dark mizan-dark" data-theme="dark" suppressHydrationWarning>
+    <html lang="ar" dir="rtl" className="mizan-light" data-theme="light" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         {/* eslint-disable-next-line @next/next/no-page-custom-font */}
-        <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+        <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800&family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" />
       </head>
       <body>
         <AppShell>{children}</AppShell>

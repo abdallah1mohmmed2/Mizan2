@@ -14,6 +14,8 @@ import { round2 } from "@/lib/format";
 
 export function QuickUnitModal({
   companyId,
+  activityId,
+  suggestedUnits,
   baseUnit,
   basePrice,
   baseCost,
@@ -28,6 +30,8 @@ export function QuickUnitModal({
   onClose,
 }: {
   companyId: string;
+  activityId?: string;
+  suggestedUnits?: string[];
   baseUnit: string;
   basePrice: number;
   baseCost: number;
@@ -95,7 +99,7 @@ export function QuickUnitModal({
       setErrors([res.error]);
       return;
     }
-    const updatedCatalog = addUnitToCatalog(companyId, res.clean.name);
+    const updatedCatalog = addUnitToCatalog(companyId, res.clean.name, activityId, suggestedUnits);
     onCatalogChange?.(updatedCatalog);
     onSave(res.clean, editingIndex);
     onClose();
@@ -188,7 +192,7 @@ export function QuickUnitModal({
         </div>
 
         {/* معاينة التحويل اللحظية */}
-        <div className="rounded-lg border border-accent/30 bg-blue-soft/60 px-3 py-2 text-xs font-bold text-navy-900">
+        <div className="rounded-lg border border-blue-200 bg-blue-soft/60 px-3 py-2 text-xs font-bold text-navy-900">
           {name.trim() && factorNum > 0
             ? `1 ${name.trim()} = ${factorNum} ${effectiveBaseUnit}`
             : `أدخل اسم الوحدة ومعامل التحويل بالنسبة لـ ${effectiveBaseUnit}`}
@@ -212,10 +216,10 @@ export function QuickUnitModal({
               onClick={toggle}
               className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 font-bold transition ${
                 open
-                  ? "border-accent bg-accent text-accent-ink"
+                  ? "border-navy-800 bg-navy-800 text-white"
                   : hasData
                     ? "border-blue-mid bg-blue-soft text-blue-mid"
-                    : "border-line bg-slate-50 text-navy-800 hover:bg-surface-2"
+                    : "border-line bg-slate-50 text-navy-800 hover:bg-navy-50"
               }`}
             >
               {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}

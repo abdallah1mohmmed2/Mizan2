@@ -6,15 +6,26 @@ import { ALL_ITEMS } from "@/lib/nav";
 export const dynamicParams = false;
 
 export function generateStaticParams() {
-  const planned = ALL_ITEMS.filter((i) => i.slug && !i.ready).map((i) => ({ module: i.slug }));
-  // Static export requires at least one generated parameter for this dynamic route.
-  // When every module is implemented, emit one deterministic not-found route.
-  return planned.length > 0 ? planned : [{ module: "__unavailable__" }];
+  const pending = ALL_ITEMS.filter((i) => i.slug && !i.ready).map((i) => ({ module: i.slug }));
+  return pending.length > 0 ? pending : [{ module: "upcoming" }];
 }
 
 export default async function ModulePage({ params }: { params: Promise<{ module: string }> }) {
   const { module } = await params;
   const item = ALL_ITEMS.find((i) => i.slug === module && !i.ready);
+  if (!item && module === "upcoming") {
+    return (
+      <div className="mx-auto max-w-2xl p-6">
+        <div className="rounded-xl border border-line bg-white p-6 text-center shadow-sm">
+          <h1 className="text-xl font-extrabold text-navy-900">جميع أقسام النظام جاهزة</h1>
+          <p className="mt-2 text-sm text-muted">تم تفعيل جميع وحدات ميزان الذكي بالكامل.</p>
+          <Link href="/" className="mt-4 inline-flex h-10 items-center rounded-md bg-navy-800 px-4 text-sm font-bold text-white hover:bg-navy-700">
+            العودة إلى لوحة التحكم
+          </Link>
+        </div>
+      </div>
+    );
+  }
   if (!item) notFound();
   const Icon = item.icon;
   return (
@@ -38,7 +49,7 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
         <p className="mb-5 rounded-md bg-blue-soft p-3 text-xs leading-relaxed text-blue-mid">
           المرحلة الأولى تشمل الهوية البصرية والهيكل الرئيسي ولوحة التحكم فقط. هذا القسم لم يبدأ تنفيذه بعد، وسيُبنى على نفس محرك القيد المزدوج المستخدم في لوحة التحكم.
         </p>
-        <Link href="/" className="inline-flex h-10 items-center rounded-md bg-accent px-4 text-sm font-bold text-accent-ink hover:bg-accent-hover">العودة إلى لوحة التحكم</Link>
+        <Link href="/" className="inline-flex h-10 items-center rounded-md bg-navy-800 px-4 text-sm font-bold text-white hover:bg-navy-700">العودة إلى لوحة التحكم</Link>
       </div>
     </div>
   );

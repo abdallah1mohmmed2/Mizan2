@@ -21,6 +21,8 @@ import type { Account, Item } from "@/lib/demo-data";
 
 export function CategoryManagerModal({
   companyId,
+  activityId,
+  fallbackCategories,
   categories,
   items,
   itemMeta,
@@ -28,16 +30,18 @@ export function CategoryManagerModal({
   onClose,
 }: {
   companyId: string;
+  activityId?: string;
+  fallbackCategories?: string[];
   categories: string[];
   items: Item[];
   itemMeta: Record<string, ItemExtendedMeta>;
   onChange: (next: string[]) => void;
   onClose: () => void;
 }) {
-  const { accounts, company, addAccountsBatch, toast } = useApp();
+  const { accounts, company, addAccount, toast } = useApp();
   const [newName, setNewName] = useState("");
   const [autoCreateFund, setAutoCreateFund] = useState(true);
-  const [fundMap, setFundMap] = useState<Record<string, string>>(() => loadCategoryFunds(companyId));
+  const [fundMap, setFundMap] = useState<Record<string, string>>(() => loadCategoryFunds(companyId, activityId));
   const [errors, setErrors] = useState<string[]>([]);
 
   const cashAccounts = useMemo(
@@ -59,30 +63,28 @@ export function CategoryManagerModal({
   const createAndLinkFundForCategory = (cat: string) => {
     const existing = findExistingCategoryFund(cat, accounts, fundMap, company.baseCurrency);
     if (existing) {
-      const next = setCategoryFund(companyId, cat, existing.code);
+      const next = setCategoryFund(companyId, cat, existing.code, activityId);
       setFundMap(next);
       toast("info", "تم ربط الصنف بالصندوق الموجود", `${cat} ← ${existing.name}`);
       return;
     }
     const code = nextCashAccountCode(accounts);
     const name = defaultFundName(cat);
-    const res = addAccountsBatch([
-      {
-        code,
-        name,
-        type: "asset",
-        parent: "11",
-        leaf: true,
-        role: "cash",
-        cur: company.baseCurrency,
-        active: true,
-      },
-    ]);
+    const res = addAccount({
+      code,
+      name,
+      type: "asset",
+      parent: "11",
+      leaf: true,
+      role: "cash",
+      cur: company.baseCurrency,
+      active: true,
+    });
     if (!res.ok) {
       setErrors([res.error ?? "تعذر إنشاء صندوق للفئة."]);
       return;
     }
-    const next = setCategoryFund(companyId, cat, code);
+    const next = setCategoryFund(companyId, cat, code, activityId);
     setFundMap(next);
     setErrors([]);
     toast("success", "تم إنشاء وربط الصندوق", `${name} (${code})`);
@@ -123,14 +125,14 @@ export function CategoryManagerModal({
         return;
       }
     }
-    saveCategoryFunds(companyId, nextMap);
+    saveCategoryFunds(companyId, nextMap, activityId);
     setFundMap(nextMap);
     setErrors([]);
     toast("success", "تم ربط كل الفئات بصناديقها", `أُنشئ ${toAdd.length} صندوق نقدي جديد.`);
   };
 
   const handleAdd = () => {
-    const res = addCategoryToCatalog(companyId, newName);
+    const res = addCategoryToCatalog(companyId, newName, activityId, fallbackCategories);
     if (!res.ok) {
       setErrors([res.error]);
       return;
@@ -144,7 +146,7 @@ export function CategoryManagerModal({
   };
 
   const handleRemove = (cat: string) => {
-    const res = removeCategoryFromCatalog(companyId, cat);
+    const res = removeCategoryFromCatalog(companyId, cat, activityId, fallbackCategories);
     if (!res.ok) {
       setErrors([res.error]);
       return;
@@ -218,7 +220,7 @@ export function CategoryManagerModal({
                   <select
                     value={selectedCode}
                     onChange={(e) => {
-                      const next = setCategoryFund(companyId, cat, e.target.value);
+                      const next = setCategoryFund(companyId, cat, e.target.value, activityId);
                       setFundMap(next);
                     }}
                     aria-label={`صندوق فئة ${cat}`}

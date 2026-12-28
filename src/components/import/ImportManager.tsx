@@ -6,13 +6,14 @@ import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, ErrorList, Panel } from "@/components/ui/ui";
 import { validateAccountCsv, validateItemCsv, validatePartyCsv } from "@/lib/batch3-erp";
 import { readXlsxToCsv } from "@/lib/xlsx-reader";
+import { loadAllItemMeta } from "@/lib/items-pos-store";
 import { downloadCsv } from "@/lib/reports";
 import type { Account, Item, Party } from "@/lib/demo-data";
 
 type TargetKind = "accounts" | "parties" | "items";
 
 export function ImportManager() {
-  const { accounts, parties, items, importAccountsBatch, importPartiesBatch, importItemsBatch, toast } = useApp();
+  const { activeCompanyId, businessProfile, accounts, parties, items, importAccountsBatch, importPartiesBatch, importItemsBatch, toast } = useApp();
   const [kind, setKind] = useState<TargetKind>("items");
   const [fileName, setFileName] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
@@ -34,9 +35,9 @@ export function ImportManager() {
         ["مصنع الخير", "supplier", "عدن", "733000222", "0", "SAR"],
       ]);
     } else {
-      downloadCsv("template-items.csv", ["code", "name", "unit", "cost", "price", "reorder", "barcode"], [
-        ["ITM-101", "أرز بسمتي 10 كجم", "كيس", "12000", "14500", "20", "6281000001011"],
-        ["ITM-102", "زيت طبخ 1 لتر", "كرتون", "8500", "10200", "15", "6281000001028"],
+      downloadCsv("template-items.csv", ["code", "name", "unit", "cost", "price", "reorder", "barcode", "activityId"], [
+        ["ITM-101", "أرز بسمتي 10 كجم", "كيس", "12000", "14500", "20", "6281000001011", businessProfile.id],
+        ["ITM-102", "زيت طبخ 1 لتر", "كرتون", "8500", "10200", "15", "6281000001028", businessProfile.id],
       ]);
     }
   };
@@ -67,7 +68,10 @@ export function ImportManager() {
       setPartyPreview(res.validRows);
       setErrors(res.errors);
     } else {
-      const res = validateItemCsv(text, items);
+      const res = validateItemCsv(text, items, {
+        activeActivityId: businessProfile.id,
+        itemMeta: loadAllItemMeta(activeCompanyId),
+      });
       setItemPreview(res.validRows);
       setErrors(res.errors);
     }
@@ -118,7 +122,7 @@ export function ImportManager() {
         <ErrorList errors={errors} />
 
         {validCount > 0 && (
-          <div className="space-y-3 rounded-lg border border-ok-border bg-ok-soft/50 p-4">
+          <div className="space-y-3 rounded-lg border border-green-200 bg-ok-soft/50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-extrabold text-ok">
                 <CheckCircle2 size={18} /> صفوف صالحة وجاهزة للاستيراد: <Badge tone="green">{validCount}</Badge>
@@ -128,7 +132,12 @@ export function ImportManager() {
             <div className="max-h-56 overflow-y-auto rounded bg-white p-2 text-xs scroll-thin">
               {kind === "accounts" && accPreview.slice(0, 20).map((a) => <div key={a.code} className="border-b border-line py-1">{a.code} – {a.name} ({a.type})</div>)}
               {kind === "parties" && partyPreview.slice(0, 20).map((p, i) => <div key={i} className="border-b border-line py-1">{p.name} – {p.kind === "customer" ? "عميل" : "مورد"} ({p.city})</div>)}
-              {kind === "items" && itemPreview.slice(0, 20).map((it) => <div key={it.code} className="border-b border-line py-1">{it.code} – {it.name} ({it.unit})</div>)}
+              {kind === "items" && itemPreview.slice(0, 20).map((it) => (
+                <div key={it.code} className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-1">
+                  <span>{it.code} – {it.name} ({it.unit})</span>
+                  <Badge tone="blue" className="text-[10px]"><span dir="ltr">{it.activityId ?? businessProfile.id}</span></Badge>
+                </div>
+              ))}
             </div>
           </div>
         )}

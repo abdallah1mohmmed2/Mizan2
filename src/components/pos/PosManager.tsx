@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDownCircle, ArrowUpCircle, FileText, Layers, Minus, PauseCircle, PlayCircle, Plus, Printer, Receipt, RotateCcw, ScanBarcode, Search,
-  Share2, ShoppingCart, Store, Trash2, UserPlus,
+  ArrowDownCircle, ArrowUpCircle, Calculator, FileText, Layers, Minus, PauseCircle, PlayCircle, Plus, Printer, Receipt, RotateCcw, ScanBarcode, Search,
+  Share2, ShoppingCart, Store, Trash2, UserPlus, Zap,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, ErrorList, Field, Modal, Panel, inputCls, printModal } from "@/components/ui/ui";
@@ -28,10 +28,57 @@ import { BarcodeScannerModal, QrCodeImg } from "@/components/inventory/BarcodeTo
 import { EditItemModal } from "@/components/inventory/EditItemModal";
 import { VoiceInputButton } from "@/components/modals/quick/QuickWidgets";
 import { parseVoiceItemCommand } from "@/lib/voice-parse";
+import { computeWeightFromAmount, loadRetailState, parseScaleBarcode } from "@/lib/retail-food-ops";
 import { CategoryFilterChips } from "./CategoryFilterChips";
 import { DailyCashLogPanel } from "./DailyCashLogPanel";
 import { PosItemCard } from "./PosItemCard";
 import { ShiftReportModal } from "./ShiftReportModal";
+import {
+  AutoCompatibilityBar,
+  FashionVariantPickerBar,
+  KitchenTicketModal,
+  PendingRxDispatchBar,
+  ScaleGramQuickButtons,
+  TradeInAndExchangeFooter,
+} from "./PosSectorExtras";
+import { PrintArchiveSection } from "@/components/shared/PrintArchiveSection";
+import {
+  buildKitchenTicketPayload,
+  buildPosTradeInEntry,
+  buildRecipeDeductionEntry,
+  buildSoldTechDeviceRecords,
+  computePosExchangeNet,
+  computeRecipeIngredientsForSale,
+  deductSoldFashionVariants,
+  getAgriSafetyAlert,
+  validateCartSerials,
+  type KitchenTicketPayload,
+} from "@/lib/sector-deep-links";
+import { loadFashionState, saveFashionState } from "@/lib/fashion-ops";
+import { loadTechState, saveTechState } from "@/lib/tech-ops";
+import { loadHospitalityState, saveHospitalityState } from "@/lib/hospitality-ops";
+import { loadFurnitureState, saveFurnitureState } from "@/lib/furniture-ops";
+import { loadAgriState } from "@/lib/agri-ops";
+import {
+  buildPosKdsTicket,
+  buildSoldApplianceWarrantyRecords,
+  buildTradeInUsedDeviceRecord,
+  findAgriSafetyWarnings,
+  restockExchangedFashionVariant,
+} from "@/lib/batch2-pos-bridges";
+import {
+  countHiddenOtherActivityItems,
+  filterItemsByActivity,
+  isItemInActivity,
+} from "@/lib/activity-isolation";
+import { shouldShowPosRxDispatch, shouldShowPosSerialInput } from "@/lib/ui-visibility";
+import { classifyPosExpiryDays } from "@/lib/medical-pro-suite";
+import { SectionProfileBanner } from "@/components/inventory/SectionProfileBanner";
+import {
+  buildReceiptContextSummary,
+  computeTierUnitPrice,
+  getSectionUiConfig,
+} from "@/lib/section-ui-config";
 import type { Account, Item, PosShift } from "@/lib/demo-data";
 
 interface CartRow {
@@ -43,6 +90,9 @@ interface CartRow {
   quantity: number;
   lineDiscount: number;
   available: number; // بالوحدة الأساسية
+  serialNo?: string;
+  variantId?: string;
+  variantBarcode?: string;
 }
 
 const makeParkId = () =>
@@ -50,37 +100,90 @@ const makeParkId = () =>
 
 export function PosManager() {
   const {
-    activeCompanyId, items, warehouses, accounts, parties, entries, posShifts, company, money,
-    addAccountsBatch, openPosShift, checkoutPos, recordShiftCashMovement, closePosShift, openModal, toast,
+    activeCompanyId, items, warehouses, accounts, parties, entries, posShifts, boms, company, money,
+    addAccountsBatch, openPosShift, checkoutPos, submitEntry, recordShiftCashMovement, closePosShift, openModal, toast, businessProfile,
   } = useApp();
 
+  const sectionCfg = useMemo(() => getSectionUiConfig(businessProfile), [businessProfile]);
   const searchRef = useRef<HTMLInputElement>(null);
   const printPrefs = useMemo(() => loadPrintSettings(), []);
   const [itemMeta, setItemMeta] = useState<Record<string, ItemExtendedMeta>>(() => loadAllItemMeta(activeCompanyId));
-  const [categoryCatalog, setCategoryCatalog] = useState<string[]>(() => loadCategoryCatalog(activeCompanyId));
-  const [categoryFundMap, setCategoryFundMap] = useState<Record<string, string>>(() => loadCategoryFunds(activeCompanyId));
-  const [parked, setParked] = useState<ParkedCart[]>(() => loadParkedCarts(activeCompanyId));
-  const [lastReceipt, setLastReceipt] = useState<SavedPosReceipt | null>(() => loadLastPosReceipt(activeCompanyId));
+  const [categoryCatalog, setCategoryCatalog] = useState<string[]>(() =>
+    loadCategoryCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories),
+  );
+  const [categoryFundMap, setCategoryFundMap] = useState<Record<string, string>>(() =>
+    loadCategoryFunds(activeCompanyId, sectionCfg.activityId),
+  );
+  const [parked, setParked] = useState<ParkedCart[]>(() => loadParkedCarts(activeCompanyId, sectionCfg.activityId));
+  const [lastReceipt, setLastReceipt] = useState<SavedPosReceipt | null>(() => loadLastPosReceipt(activeCompanyId, sectionCfg.activityId));
+  const [quickPinnedCodes, setQuickPinnedCodes] = useState<string[]>(() => loadRetailState(activeCompanyId).quickPinnedCodes);
+
+  // Strict per-activity isolation: items from other activities are NEVER shown or sellable here.
+  const scopedItems = useMemo(
+    () => filterItemsByActivity(items, itemMeta, sectionCfg.activityId),
+    [items, itemMeta, sectionCfg.activityId],
+  );
+  const hiddenOtherCount = useMemo(
+    () => countHiddenOtherActivityItems(items, itemMeta, sectionCfg.activityId),
+    [items, itemMeta, sectionCfg.activityId],
+  );
+  const [amountCalcIdx, setAmountCalcIdx] = useState<number | null>(null);
+  const [amountCalcVal, setAmountCalcVal] = useState("");
+  const [orderCtxState, setOrderCtxState] = useState<{ activityId: string; orderType: string; priceTier: string; orderRef: string; cartNote: string }>({
+    activityId: sectionCfg.activityId,
+    orderType: sectionCfg.pos.orderTypes[0] ?? "",
+    priceTier: sectionCfg.pos.priceTiers[0] ?? "تجزئة",
+    orderRef: "",
+    cartNote: "",
+  });
+  const effOrderType =
+    orderCtxState.activityId === sectionCfg.activityId
+      ? orderCtxState.orderType
+      : (sectionCfg.pos.orderTypes[0] ?? "");
+  const effPriceTier =
+    orderCtxState.activityId === sectionCfg.activityId
+      ? orderCtxState.priceTier
+      : (sectionCfg.pos.priceTiers[0] ?? "تجزئة");
+  const effOrderRef = orderCtxState.activityId === sectionCfg.activityId ? orderCtxState.orderRef : "";
+  const effCartNote = orderCtxState.activityId === sectionCfg.activityId ? orderCtxState.cartNote : "";
+  const patchOrderCtx = useCallback(
+    (patch: Partial<{ orderType: string; priceTier: string; orderRef: string; cartNote: string }>) =>
+      setOrderCtxState((prev) => ({
+        activityId: sectionCfg.activityId,
+        orderType: prev.activityId === sectionCfg.activityId ? prev.orderType : (sectionCfg.pos.orderTypes[0] ?? ""),
+        priceTier: prev.activityId === sectionCfg.activityId ? prev.priceTier : (sectionCfg.pos.priceTiers[0] ?? "تجزئة"),
+        orderRef: prev.activityId === sectionCfg.activityId ? prev.orderRef : "",
+        cartNote: prev.activityId === sectionCfg.activityId ? prev.cartNote : "",
+        ...patch,
+      })),
+    [sectionCfg.activityId, sectionCfg.pos.orderTypes, sectionCfg.pos.priceTiers],
+  );
 
   useEffect(() => {
     const syncMeta = () => {
       setItemMeta(loadAllItemMeta(activeCompanyId));
-      setCategoryCatalog(loadCategoryCatalog(activeCompanyId));
-      setCategoryFundMap(loadCategoryFunds(activeCompanyId));
+      setCategoryCatalog(loadCategoryCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories));
+      setCategoryFundMap(loadCategoryFunds(activeCompanyId, sectionCfg.activityId));
+    };
+    const syncRetail = () => {
+      setQuickPinnedCodes(loadRetailState(activeCompanyId).quickPinnedCodes);
     };
     const t = window.setTimeout(() => {
       syncMeta();
-      setParked(loadParkedCarts(activeCompanyId));
-      setLastReceipt(loadLastPosReceipt(activeCompanyId));
+      syncRetail();
+      setParked(loadParkedCarts(activeCompanyId, sectionCfg.activityId));
+      setLastReceipt(loadLastPosReceipt(activeCompanyId, sectionCfg.activityId));
     }, 0);
     window.addEventListener("mizan-categories-updated", syncMeta);
     window.addEventListener("mizan-item-meta-updated", syncMeta);
+    window.addEventListener("mizan-retail-ops-updated", syncRetail);
     return () => {
       window.clearTimeout(t);
       window.removeEventListener("mizan-categories-updated", syncMeta);
       window.removeEventListener("mizan-item-meta-updated", syncMeta);
+      window.removeEventListener("mizan-retail-ops-updated", syncRetail);
     };
-  }, [activeCompanyId]);
+  }, [activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories]);
 
   const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
   const baseCashAccounts = useMemo(
@@ -99,10 +202,27 @@ export function PosManager() {
   const [shiftCashAcc, setShiftCashAcc] = useState(() => baseCashAccounts[0]?.code ?? "1101");
   const [openingCash, setOpeningCash] = useState("0");
 
-  // السلة والبحث
+  // السلة والبحث (معزولة حسب النشاط حتى لا تبقى أصناف نشاط سابق داخل السلة عند التبديل)
   const [query, setQuery] = useState("");
   const [catFilter, setCatFilter] = useState("");
-  const [cart, setCart] = useState<CartRow[]>([]);
+  const [cartState, setCartState] = useState<{ activityId: string; rows: CartRow[] }>({
+    activityId: sectionCfg.activityId,
+    rows: [],
+  });
+  const cart = useMemo(
+    () => (cartState.activityId === sectionCfg.activityId ? cartState.rows : []),
+    [cartState, sectionCfg.activityId],
+  );
+  const setCart = useCallback(
+    (updater: CartRow[] | ((prev: CartRow[]) => CartRow[])) => {
+      setCartState((prev) => {
+        const currentRows = prev.activityId === sectionCfg.activityId ? prev.rows : [];
+        const nextRows = typeof updater === "function" ? updater(currentRows) : updater;
+        return { activityId: sectionCfg.activityId, rows: nextRows };
+      });
+    },
+    [sectionCfg.activityId],
+  );
   const [discount, setDiscount] = useState("0");
   const [taxRate, setTaxRate] = useState(() => String(company.defaultTaxRate ?? 0));
   const [paymentMode, setPaymentMode] = useState<"cash" | "credit">("cash");
@@ -128,52 +248,81 @@ export function PosManager() {
   const [showScanner, setShowScanner] = useState(false);
   const [showParked, setShowParked] = useState(false);
   const [receipt, setReceipt] = useState<SavedPosReceipt | null>(null);
+  const [kotPayload, setKotPayload] = useState<KitchenTicketPayload | null>(null);
+  const [showKotArchive, setShowKotArchive] = useState(false);
+  const [tradeInDevice, setTradeInDevice] = useState("");
+  const [tradeInSerial, setTradeInSerial] = useState("");
+  const [tradeInAmount, setTradeInAmount] = useState("");
+  const [exchangeLabel, setExchangeLabel] = useState("");
+  const [exchangeCredit, setExchangeCredit] = useState("");
   const [editingItem, setEditingItem] = useState<{ item: Item; meta: ItemExtendedMeta } | null>(null);
   const [tab, setTab] = useState<"main" | "more">("main");
+
+  const isAutoSector = Boolean(businessProfile.features.autoPartsFitment || businessProfile.id === "auto_parts" || businessProfile.id === "auto_workshop");
+  const isFashionSector = Boolean(businessProfile.features.fashionVariantsExchange || businessProfile.id === "clothing_shoes");
+  const isTechSerialSector = Boolean(businessProfile.features.serialNumbers || businessProfile.id === "mobile_electronics" || businessProfile.id === "computer_networks");
+  const isHospitalitySector = Boolean(businessProfile.features.diningTablesKds || businessProfile.id === "restaurant" || businessProfile.id === "cafe");
+  const isAgriOrExpirySector = Boolean(businessProfile.features.expiryDates || businessProfile.id === "agri_supplies" || businessProfile.id === "pharmacy");
+  const isPharmacySector = shouldShowPosRxDispatch(businessProfile);
+  const isFurnitureSector = Boolean(businessProfile.features.applianceSerialDelivery || businessProfile.id === "home_appliances");
+  const showSerialInput = shouldShowPosSerialInput(businessProfile);
 
   const baseSym = CURRENCIES[company.baseCurrency].symbol;
 
   const categories = useMemo(
-    () => Array.from(new Set([...categoryCatalog, ...items.map((i) => itemMeta[i.code]?.category).filter(Boolean)])) as string[],
-    [categoryCatalog, items, itemMeta],
+    () => Array.from(new Set([...categoryCatalog, ...scopedItems.map((i) => itemMeta[i.code]?.category).filter(Boolean)])) as string[],
+    [categoryCatalog, scopedItems, itemMeta],
   );
 
   const activeCatFilter = catFilter && categories.includes(catFilter) ? catFilter : "";
   const [renderLimitState, setRenderLimitState] = useState<{ key: string; limit: number }>({ key: "", limit: 80 });
-  const filterKey = `${query.trim().toLowerCase()}|${activeCatFilter}`;
+  const filterKey = `${sectionCfg.activityId}|${query.trim().toLowerCase()}|${activeCatFilter}`;
   const visibleLimit = renderLimitState.key === filterKey ? renderLimitState.limit : 80;
 
   const shiftBalances = useMemo(
-    () => (activeShift ? buildWarehouseBalanceMap(entries, items, warehouses, activeShift.warehouseId) : new Map<string, number>()),
-    [activeShift, entries, items, warehouses],
+    () => (activeShift ? buildWarehouseBalanceMap(entries, scopedItems, warehouses, activeShift.warehouseId) : new Map<string, number>()),
+    [activeShift, entries, scopedItems, warehouses],
   );
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return items.filter((it) => {
+    return scopedItems.filter((it) => {
       if (it.active === false) return false;
-      if (activeCatFilter && (itemMeta[it.code]?.category ?? "") !== activeCatFilter) return false;
+      const meta = itemMeta[it.code];
+      if (activeCatFilter && (meta?.category ?? "") !== activeCatFilter) return false;
       if (!q) return true;
-      const unitBarcodes = getEffectiveAltUnits(it, itemMeta[it.code]).map((u) => u.barcode ?? "").join(" ").toLowerCase();
-      return it.name.toLowerCase().includes(q) || it.code.toLowerCase().includes(q) || it.barcode.toLowerCase().includes(q) || unitBarcodes.includes(q);
+      const unitBarcodes = getEffectiveAltUnits(it, meta).map((u) => u.barcode ?? "").join(" ").toLowerCase();
+      const specVals = meta?.specs ? Object.values(meta.specs).join(" ").toLowerCase() : "";
+      const shelf = (meta?.shelfLocation ?? "").toLowerCase();
+      return (
+        it.name.toLowerCase().includes(q) ||
+        it.code.toLowerCase().includes(q) ||
+        it.barcode.toLowerCase().includes(q) ||
+        unitBarcodes.includes(q) ||
+        specVals.includes(q) ||
+        shelf.includes(q)
+      );
     });
-  }, [items, query, activeCatFilter, itemMeta]);
+  }, [scopedItems, query, activeCatFilter, itemMeta]);
 
   const visibleItems = useMemo(() => filteredItems.slice(0, visibleLimit), [filteredItems, visibleLimit]);
 
   const addToCart = useCallback((itemCode: string, forcedAlt?: AltUnit, qty = 1) => {
     if (!activeShift) return;
-    const item = items.find((i) => i.code === itemCode);
-    if (!item) return;
-    const addQty = Math.max(0.01, round2(qty));
-    const altUnits = getEffectiveAltUnits(item, itemMeta[item.code]);
+    const item = scopedItems.find((i) => i.code === itemCode);
+    if (!item || !isItemInActivity(item, itemMeta[item.code], sectionCfg.activityId)) return;
+    const addQty = Math.max(0.001, Math.round(qty * 1000) / 1000);
+    const meta = itemMeta[item.code];
+    const altUnits = getEffectiveAltUnits(item, meta);
     const pickedAlt = forcedAlt ?? altUnits.find((u) => u.isDefaultSale);
     const targetUnit = pickedAlt ? pickedAlt.name : item.unit;
     const targetFactor = pickedAlt ? pickedAlt.factor : 1;
-    const targetPrice = pickedAlt ? pickedAlt.price : item.price;
+    const tieredBasePrice = computeTierUnitPrice(item, meta, effPriceTier);
+    const targetPrice = pickedAlt ? pickedAlt.price : tieredBasePrice;
 
-    const avail = itemWarehouseBalance(entries, items, warehouses, item.code, activeShift.warehouseId);
-    if (avail < addQty * targetFactor) {
+    const avail = itemWarehouseBalance(entries, scopedItems, warehouses, item.code, activeShift.warehouseId);
+    const allowZero = sectionCfg.pos.allowZeroStockSale;
+    if (!allowZero && avail < addQty * targetFactor) {
       toast("warn", "رصيد غير كافٍ", `لا يوجد رصيد متاح لـ ${addQty} ${targetUnit} من «${item.name}» (المتاح: ${avail} ${item.unit}).`);
       return;
     }
@@ -185,29 +334,29 @@ export function PosManager() {
       const existing = prev.find((r) => r.itemCode === item.code && r.unit === targetUnit && r.unitFactor === targetFactor);
       if (existing) {
         const nextBase = round2(usedOther + (existing.quantity + addQty) * targetFactor);
-        if (nextBase > avail + 0.0001) { toast("warn", "تجاوز الرصيد المتاح", `المتاح: ${avail} ${item.unit}`); return prev; }
+        if (!allowZero && nextBase > avail + 0.0001) { toast("warn", "تجاوز الرصيد المتاح", `المتاح: ${avail} ${item.unit}`); return prev; }
         return prev.map((r) => r.itemCode === item.code && r.unit === targetUnit && r.unitFactor === targetFactor ? { ...r, quantity: round2(r.quantity + addQty), available: avail } : r);
       }
-      if (usedOther + addQty * targetFactor > avail + 0.0001) { toast("warn", "تجاوز الرصيد المتاح", `المتاح: ${avail} ${item.unit}`); return prev; }
+      if (!allowZero && usedOther + addQty * targetFactor > avail + 0.0001) { toast("warn", "تجاوز الرصيد المتاح", `المتاح: ${avail} ${item.unit}`); return prev; }
       return [...prev, { itemCode: item.code, name: item.name, unit: targetUnit, unitFactor: targetFactor, unitPrice: targetPrice, quantity: addQty, lineDiscount: 0, available: avail }];
     });
-  }, [activeShift, entries, itemMeta, items, toast, warehouses]);
+  }, [activeShift, effPriceTier, entries, itemMeta, scopedItems, sectionCfg.activityId, sectionCfg.pos.allowZeroStockSale, setCart, toast, warehouses]);
 
   const handleVoiceCommand = useCallback((transcript: string) => {
     const raw = transcript.trim();
     if (!raw) return;
-    const parsed = parseVoiceItemCommand(raw, items);
+    const parsed = parseVoiceItemCommand(raw, scopedItems);
     if (parsed.item) {
       if (!activeShift) return;
       const altUnits = getEffectiveAltUnits(parsed.item, itemMeta[parsed.item.code]);
       const pickedAlt = altUnits.find((u) => u.isDefaultSale);
       const factor = pickedAlt ? pickedAlt.factor : 1;
-      const avail = itemWarehouseBalance(entries, items, warehouses, parsed.item.code, activeShift.warehouseId);
+      const avail = itemWarehouseBalance(entries, scopedItems, warehouses, parsed.item.code, activeShift.warehouseId);
       const usedInCart = cart
         .filter((r) => r.itemCode === parsed.item!.code)
         .reduce((s, r) => s + r.quantity * r.unitFactor, 0);
       addToCart(parsed.item.code, undefined, parsed.quantity);
-      if (usedInCart + parsed.quantity * factor <= avail + 0.0001) {
+      if (sectionCfg.pos.allowZeroStockSale || usedInCart + parsed.quantity * factor <= avail + 0.0001) {
         setQuery("");
         toast("success", `أُضيف ${parsed.item.name} بالصوت`, `الكمية: ${parsed.quantity}`);
       }
@@ -215,29 +364,55 @@ export function PosManager() {
     }
     setQuery(parsed.queryText || raw);
     toast("info", "تم تحويل الصوت إلى بحث", `المسموع: «${raw}»`);
-  }, [activeShift, addToCart, cart, entries, itemMeta, items, toast, warehouses]);
+  }, [activeShift, addToCart, cart, entries, itemMeta, scopedItems, sectionCfg.pos.allowZeroStockSale, toast, warehouses]);
 
   const handleBarcodeSubmit = useCallback((raw: string) => {
     const code = raw.trim();
     if (!code) return;
-    const hit = findItemByBarcodeOrUnit(items, itemMeta, code);
+    if (businessProfile.features.scaleBarcode) {
+      const parsed = parseScaleBarcode(code);
+      if (parsed) {
+        const matched = scopedItems.find((it) => {
+          if (it.active === false) return false;
+          const cleanCode = it.code.replace(/\D/g, "").replace(/^0+/, "");
+          const cleanBar = (it.barcode || "").replace(/\D/g, "").replace(/^0+/, "");
+          return it.code === parsed.pluCode || it.code === parsed.pluRaw || cleanCode === parsed.pluCode || cleanBar === parsed.pluCode || (it.barcode && it.barcode.endsWith(parsed.pluRaw));
+        });
+        if (matched) {
+          const qty = parsed.mode === "weight"
+            ? parsed.value
+            : computeWeightFromAmount(parsed.value, matched.price);
+          if (qty > 0) {
+            addToCart(matched.code, undefined, qty);
+            setQuery("");
+            toast(
+              "success",
+              `تمت قراءة باركود الميزان (${matched.name})`,
+              parsed.mode === "weight" ? `الوزن: ${qty} كجم` : `المبلغ: ${parsed.value} ← ${qty} ${matched.unit}`,
+            );
+            return;
+          }
+        }
+      }
+    }
+    const hit = findItemByBarcodeOrUnit(scopedItems, itemMeta, code);
     if (hit) {
       addToCart(hit.item.code, hit.altUnit);
       setQuery("");
       if (hit.altUnit) toast("info", "تمت إضافة الوحدة", `${hit.item.name} — ${hit.altUnit.name}`);
       return;
     }
-    // باركود غير مسجل → فتح فورم إضافة صنف سريع مباشرة
-    toast("info", "باركود غير مسجل", "يمكنك إضافة الصنف الآن دون مغادرة الكاشير.");
+    // باركود غير مسجل ضمن هذا النشاط → فتح فورم إضافة صنف سريع مباشرة
+    toast("info", "باركود غير مسجل في هذا النشاط", "يمكنك إضافة الصنف الآن دون مغادرة الكاشير.");
     openModal({
       kind: "quick-item",
       initialBarcode: code,
       onCreated: (createdCode) => {
         setQuery("");
-        toast("success", "أُضيف الصنف الجديد", `الرمز ${createdCode} — أدخل له رصيداً من المشتريات أو المخزون لبيعه.`);
+        toast("success", "أُضيف الصنف الجديد", `الرمز ${createdCode} — خاص بنشاط «${sectionCfg.activityName}».`);
       },
     });
-  }, [addToCart, itemMeta, items, openModal, toast]);
+  }, [addToCart, businessProfile.features.scaleBarcode, itemMeta, openModal, scopedItems, sectionCfg.activityName, toast]);
 
   const updateRow = (idx: number, patch: Partial<CartRow>) => {
     setCart((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
@@ -246,10 +421,18 @@ export function PosManager() {
   const subtotal = round2(cart.reduce((s, r) => s + r.quantity * r.unitPrice, 0));
   const lineDiscTotal = round2(cart.reduce((s, r) => s + (r.lineDiscount || 0), 0));
   const discVal = Math.max(0, round2(Number(discount) || 0));
-  const taxable = Math.max(0, round2(subtotal - lineDiscTotal - discVal));
+  const tradeInVal = isTechSerialSector ? Math.max(0, round2(Number(tradeInAmount) || 0)) : 0;
+  const exchangeVal = isFashionSector ? Math.max(0, round2(Number(exchangeCredit) || 0)) : 0;
+  const exNet = computePosExchangeNet({
+    saleSubtotal: subtotal - lineDiscTotal,
+    exchangeCredit: exchangeVal + tradeInVal,
+    discount: discVal,
+    taxRate: Number(taxRate) || 0,
+  });
+  const taxable = exNet.taxable;
   const taxPct = Math.max(0, Math.min(100, Number(taxRate) || 0));
-  const taxAmount = taxPct > 0 ? round2((taxable * taxPct) / 100) : 0;
-  const total = round2(taxable + taxAmount);
+  const taxAmount = exNet.taxAmount;
+  const total = exNet.netDue;
 
   const holdCart = useCallback(() => {
     if (!cart.length) { toast("warn", "السلة فارغة"); return; }
@@ -265,11 +448,11 @@ export function PosManager() {
     };
     const next = [entry, ...parked];
     setParked(next);
-    saveParkedCarts(activeCompanyId, next);
+    saveParkedCarts(activeCompanyId, next, sectionCfg.activityId);
     setCart([]);
     setDiscount("0");
     toast("info", "تم تعليق الفاتورة", entry.label);
-  }, [activeCompanyId, activeCustomers, cart, discount, parked, partyId, taxRate, toast]);
+  }, [activeCompanyId, activeCustomers, cart, discount, parked, partyId, sectionCfg.activityId, setCart, taxRate, toast]);
 
   const resumeCart = (pk: ParkedCart) => {
     setCart(pk.items.map((x) => ({ ...x })));
@@ -278,7 +461,7 @@ export function PosManager() {
     setTaxRate(pk.taxRate);
     const next = parked.filter((p) => p.id !== pk.id);
     setParked(next);
-    saveParkedCarts(activeCompanyId, next);
+    saveParkedCarts(activeCompanyId, next, sectionCfg.activityId);
     setShowParked(false);
     setTab("main");
     toast("success", "تم استرجاع الفاتورة المعلّقة", pk.label);
@@ -312,10 +495,25 @@ export function PosManager() {
 
   const handleCheckout = useCallback(() => {
     if (!cart.length) return;
+    // إلزامية إدخال الرقم التسلسلي / IMEI للأصناف المتتبعة في قطاع التقنية والأجهزة
+    if (isTechSerialSector) {
+      const serialErrs = validateCartSerials(
+        cart.map((r) => ({
+          name: r.name,
+          serialNo: r.serialNo,
+          requireSerial: true,
+          requireImei: businessProfile.id === "mobile_electronics" && /هاتف|جوال|موبايل|phone|iphone|samsung|redmi/i.test(r.name),
+        })),
+      );
+      if (serialErrs.length > 0) {
+        setErrors(serialErrs);
+        return;
+      }
+    }
     // احترام قاعدة البيع بأقل من التكلفة من الإعدادات
     if (printPrefs.belowCostRule !== "none") {
       const below = cart.find((r) => {
-        const it = items.find((i) => i.code === r.itemCode);
+        const it = scopedItems.find((i) => i.code === r.itemCode);
         return it && r.unitPrice / r.unitFactor < it.cost;
       });
       if (below) {
@@ -390,7 +588,7 @@ export function PosManager() {
         addAccountsBatch(accountsToAdd);
       }
       if (mapChanged) {
-        saveCategoryFunds(activeCompanyId, nextFundMap);
+        saveCategoryFunds(activeCompanyId, nextFundMap, sectionCfg.activityId);
         setCategoryFundMap(nextFundMap);
       }
 
@@ -405,6 +603,12 @@ export function PosManager() {
       }
     }
 
+    const contextSummary = buildReceiptContextSummary({
+      sectionName: sectionCfg.pos.receiptBadge,
+      orderType: effOrderType,
+      orderRef: effOrderRef,
+      priceTier: effPriceTier,
+    });
     const res = checkoutPos({
       shiftId: activeShift?.id,
       cart: cart.map((r) => ({
@@ -424,6 +628,8 @@ export function PosManager() {
       cashAllocations,
       partyId: paymentMode === "credit" ? partyId : undefined,
       date: saleDate,
+      allowZeroStock: sectionCfg.pos.allowZeroStockSale,
+      contextDesc: contextSummary,
     });
     if (!res.ok || !res.entry) { setErrors([res.error ?? "تعذر إتمام البيع."]); return; }
     setErrors([]);
@@ -462,32 +668,144 @@ export function PosManager() {
       changeDue: paymentMode === "credit" ? finalDue : 0,
       creditAmount: paymentMode === "credit" ? finalDue : undefined,
       tlvQr,
+      contextSummary: contextSummary || undefined,
+      orderNote: effCartNote.trim() || undefined,
+      safetyWarnings: isAgriOrExpirySector
+        ? findAgriSafetyWarnings(cart, loadAgriState(activeCompanyId).products).map((w) => w.text)
+        : undefined,
       items: cart.map((c) => ({
         itemCode: c.itemCode, name: c.name, unit: c.unit, quantity: c.quantity, unitPrice: c.unitPrice,
         lineTotal: round2(c.quantity * c.unitPrice - c.lineDiscount),
+        serialNo: c.serialNo?.trim() || undefined,
       })),
     };
     // في البيع النقدي لا نفتح نافذة الفاتورة تلقائياً — تُضاف للحركة اليومية بالأسفل وتبقى متاحة عبر F8 أو «آخر إيصال»
     if (paymentMode !== "cash") {
       setReceipt(savedRec);
     }
-    setLastReceipt(savedRec);
-    saveLastPosReceipt(activeCompanyId, savedRec);
-    setCart([]);
-    setDiscount("0");
-    setPaidInput("");
-    setOverrideLimit(false);
-    const fundsHint = allocatedFundNames.length ? ` · ${allocatedFundNames.join("، ")}` : "";
-    toast(
-      "success",
-      paymentMode === "cash" ? "تم تسجيل البيع النقدي في الحركة اليومية" : "تم إتمام البيع وترحيل القيد",
-      `${res.entry.no} بمبلغ ${money(res.total ?? total)}${fundsHint}`,
-    );
+      if (res.entry) {
+        // خصم مكونات الوجبات تلقائياً من المخزون عند البيع في المطاعم والمقاهي (إن وُجدت وصفة BOM)
+        if (isHospitalitySector) {
+          const ingredients = computeRecipeIngredientsForSale(
+            cart.map((r) => ({ itemCode: r.itemCode, quantity: round2(r.quantity * r.unitFactor) })),
+            boms,
+            items,
+          );
+          const bomEntry = buildRecipeDeductionEntry({
+            date: saleDate,
+            entryNo: res.entry.no,
+            ingredients,
+            cur: company.baseCurrency,
+            rate: 1,
+          });
+          if (bomEntry) submitEntry(bomEntry, "post");
+        }
+        // إرسال تلقائي لتذكرة المطبخ الحية (KDS) في قطاع المطاعم والكافيهات
+        if (isHospitalitySector) {
+          const hState = loadHospitalityState(activeCompanyId);
+          const kdsTicket = buildPosKdsTicket({
+            entryNo: savedRec.entryNo,
+            contextSummary: savedRec.contextSummary,
+            customerName: savedRec.customerName,
+            orderNote: savedRec.orderNote,
+            total: savedRec.total,
+            timestamp: savedRec.timestamp,
+            items: savedRec.items,
+          });
+          saveHospitalityState(activeCompanyId, { ...hState, kdsTickets: [kdsTicket, ...hState.kdsTickets] });
+        }
+        // خصم تلقائي من رصيد المتغير (مقاس × لون) + إعادة القطعة المستبدلة للمخزون في قطاع الأزياء
+        if (isFashionSector && (cart.some((r) => r.variantId || r.variantBarcode) || (exchangeVal > 0 && exchangeLabel.trim()))) {
+          const fState = loadFashionState(activeCompanyId);
+          let nextVariants = fState.variants;
+          if (cart.some((r) => r.variantId || r.variantBarcode)) {
+            nextVariants = deductSoldFashionVariants(nextVariants, cart).nextVariants;
+          }
+          if (exchangeVal > 0 && exchangeLabel.trim()) {
+            const exRes = restockExchangedFashionVariant(nextVariants, exchangeLabel);
+            nextVariants = exRes.nextVariants;
+          }
+          saveFashionState(activeCompanyId, { ...fState, variants: nextVariants });
+        }
+        // تسجيل تلقائي للأجهزة المباعة بالسيريال/IMEI + إدخال المستعمل (Trade-in) في سجل الأجهزة
+        if (isTechSerialSector && (cart.some((r) => (r.serialNo ?? "").trim().length > 0) || tradeInVal > 0)) {
+          const tState = loadTechState(activeCompanyId);
+          const addedDevices = buildSoldTechDeviceRecords(cart, tState.devices, {
+            saleDate,
+            entryNo: res.entry.no,
+            customerName: cust?.name ?? "عميل نقدي",
+            customerPhone: cust?.phone,
+          });
+          const tradeInRec = tradeInVal > 0
+            ? buildTradeInUsedDeviceRecord({
+                deviceLabel: tradeInDevice.trim() || "جهاز مستعمل",
+                serialOrImei: tradeInSerial.trim(),
+                tradeInValue: tradeInVal,
+                sellerName: cust?.name ?? "عميل نقدي",
+                sellerPhone: cust?.phone,
+                invoiceNo: res.entry.no,
+              })
+            : null;
+          const allNew = [...(tradeInRec ? [tradeInRec] : []), ...addedDevices];
+          if (allNew.length > 0) {
+            saveTechState(activeCompanyId, { ...tState, devices: [...allNew, ...tState.devices] });
+          }
+        }
+        // إنشاء تلقائي لسجل الضمان والتوصيل للأجهزة الكهربائية في قطاع الأثاث والأجهزة
+        if (isFurnitureSector) {
+          const addedApps = buildSoldApplianceWarrantyRecords(cart, {
+            saleDate,
+            entryNo: res.entry.no,
+            customerName: cust?.name ?? "عميل نقدي",
+            customerPhone: cust?.phone,
+            currency: company.baseCurrency,
+          });
+          if (addedApps.length > 0) {
+            const frState = loadFurnitureState(activeCompanyId);
+            saveFurnitureState(activeCompanyId, { ...frState, appliances: [...addedApps, ...frState.appliances] });
+          }
+        }
+        // قيد مقاصة استبدال مستعمل (Trade-in)
+        if (tradeInVal > 0) {
+          const tiEntry = buildPosTradeInEntry({
+            date: saleDate,
+            invoiceNo: res.entry.no,
+            deviceLabel: tradeInDevice.trim() || "جهاز مستعمل",
+            serialOrImei: tradeInSerial.trim(),
+            tradeInValue: tradeInVal,
+            cur: company.baseCurrency,
+            rate: 1,
+          });
+          if (tiEntry) submitEntry(tiEntry, "post");
+        }
+      }
+      setLastReceipt(savedRec);
+      saveLastPosReceipt(activeCompanyId, savedRec, sectionCfg.activityId);
+      setCart([]);
+      setDiscount("0");
+      setPaidInput("");
+      setTradeInDevice("");
+      setTradeInSerial("");
+      setTradeInAmount("");
+      setExchangeLabel("");
+      setExchangeCredit("");
+      setOverrideLimit(false);
+      patchOrderCtx({ orderRef: "", cartNote: "" });
+      const fundsHint = allocatedFundNames.length ? ` · ${allocatedFundNames.join("، ")}` : "";
+      toast(
+        "success",
+        paymentMode === "cash" ? "تم تسجيل البيع النقدي في الحركة اليومية" : "تم إتمام البيع وترحيل القيد",
+        `${res.entry.no} بمبلغ ${money(res.total ?? total)}${fundsHint}`,
+      );
   }, [
-    accounts, activeCompanyId, activeShift?.cashAccount, activeShift?.id, addAccountsBatch, cart, categoryFundMap,
-    checkoutPos, company.baseCurrency, company.name, company.taxNumber, custBalances, discVal, itemMeta, items,
-    lineDiscTotal, money, overrideLimit, paidInput, parties, partyId, paymentMode, printPrefs.belowCostRule, saleDate,
-    subtotal, taxAmount, taxPct, toast, total,
+    accounts, activeCompanyId, activeShift?.cashAccount, activeShift?.id, addAccountsBatch, boms,
+    businessProfile.id, cart, categoryFundMap, checkoutPos, company.baseCurrency, company.name,
+    company.taxNumber, custBalances, discVal, effCartNote, effOrderRef, effPriceTier, effOrderType,
+    isAgriOrExpirySector, isFashionSector, isFurnitureSector, isHospitalitySector, isTechSerialSector, itemMeta, items, lineDiscTotal, money, overrideLimit,
+    exchangeLabel, exchangeVal,
+    paidInput, parties, partyId, patchOrderCtx, paymentMode, printPrefs.belowCostRule, saleDate,
+    scopedItems, sectionCfg.activityId, sectionCfg.pos.allowZeroStockSale, sectionCfg.pos.receiptBadge,
+    setCart, submitEntry, subtotal, taxAmount, taxPct, toast, total, tradeInDevice, tradeInSerial, tradeInVal,
   ]);
 
   // اختصارات الكاشير: F2 بحث، F4 تعليق، F8 إعادة طباعة، F9 إتمام البيع
@@ -536,8 +854,21 @@ export function PosManager() {
 
   return (
     <div className="mx-auto max-w-[1460px] space-y-3">
+      <SectionProfileBanner screen="pos" config={sectionCfg} hiddenOtherCount={hiddenOtherCount} />
+
+      {sectionCfg.pos.posNoteBanner && (
+        <div className="no-print rounded-xl border border-amber-300/70 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900">
+          {sectionCfg.pos.posNoteBanner}
+        </div>
+      )}
+
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">الكاشير</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">{sectionCfg.pos.pageTitle}</h1>
+          {sectionCfg.pos.modeChips.slice(0, 4).map((chip) => (
+            <Badge key={chip} tone="blue">{chip}</Badge>
+          ))}
+        </div>
         {activeShift && (
           <div className="flex flex-wrap items-center gap-1.5">
             {openShifts.length > 1 ? (
@@ -562,7 +893,7 @@ export function PosManager() {
       <div
         role="tablist"
         aria-label="أقسام الكاشير"
-        className="no-print grid grid-cols-2 gap-1.5 rounded-xl border border-line bg-surface p-1.5 sm:inline-grid sm:w-auto sm:min-w-[340px]"
+        className="no-print pill-tabs grid w-full grid-cols-2 sm:inline-grid sm:w-auto sm:min-w-[340px]"
       >
         <button
           type="button"
@@ -571,10 +902,10 @@ export function PosManager() {
           aria-controls="pos-panel-main"
           id="pos-tab-main"
           onClick={() => setTab("main")}
-          className={`inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-xs font-bold transition-colors sm:text-[13px] ${
+          className={`inline-flex h-9 items-center justify-center gap-2 rounded-full px-4 text-xs font-bold transition-all sm:text-[13px] ${
             tab === "main"
-              ? "bg-accent text-accent-ink shadow-sm"
-              : "text-muted hover:bg-surface-2 hover:text-ink"
+              ? "pill-tab-active"
+              : "text-sub hover:text-ink"
           }`}
         >
           <ShoppingCart size={16} />
@@ -587,15 +918,25 @@ export function PosManager() {
           aria-controls="pos-panel-more"
           id="pos-tab-more"
           onClick={() => setTab("more")}
-          className={`inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-xs font-bold transition-colors sm:text-[13px] ${
+          className={`inline-flex h-9 items-center justify-center gap-2 rounded-full px-4 text-xs font-bold transition-all sm:text-[13px] ${
             tab === "more"
-              ? "bg-accent text-accent-ink shadow-sm"
-              : "text-muted hover:bg-surface-2 hover:text-ink"
+              ? "pill-tab-active"
+              : "text-sub hover:text-ink"
           }`}
         >
           <Layers size={16} />
           <span>الورديات والأخرى{parked.length > 0 ? ` (${parked.length})` : ""}</span>
         </button>
+        {isHospitalitySector && (
+          <button
+            type="button"
+            onClick={() => setShowKotArchive(true)}
+            className="inline-flex h-10 items-center gap-1.5 rounded-full border border-line bg-white px-3.5 text-xs font-bold text-navy-900 transition hover:border-blue-400"
+          >
+            <Printer size={14} />
+            <span>أرشيف المطبخ</span>
+          </button>
+        )}
       </div>
 
       <ErrorList errors={errors} />
@@ -624,12 +965,12 @@ export function PosManager() {
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1.65fr_1fr]">
           {/* الأصناف */}
-          <Panel title={`الأصناف (${filteredItems.length})`} icon={<Search size={15} className="text-blue-mid" />} bodyClass="p-2.5 sm:p-3 space-y-2.5">
+          <Panel title={`${businessProfile.labels.items} (${filteredItems.length})`} icon={<Search size={15} className="text-blue-mid" />} bodyClass="p-2.5 sm:p-3 space-y-2.5">
             <div className="space-y-2">
               <div className="flex min-w-0 items-center gap-1.5">
                 <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && handleBarcodeSubmit(query)}
-                  placeholder="بحث أو باركود…" aria-label="بحث أو باركود" className={`${inputCls} h-9 flex-1`} autoFocus />
+                  placeholder={sectionCfg.pos.searchPlaceholder} aria-label="بحث أو باركود" className={`${inputCls} h-9 flex-1`} autoFocus />
                 <VoiceInputButton
                   onText={handleVoiceCommand}
                   title="بحث أو إضافة بالصوت"
@@ -639,11 +980,138 @@ export function PosManager() {
                 <button type="button" onClick={() => openModal({ kind: "quick-item", initialBarcode: query.trim() })} title="إضافة صنف سريع" aria-label="إضافة صنف سريع"
                   className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-accent text-accent-ink hover:bg-accent-hover"><Plus size={16} /></button>
               </div>
+              {sectionCfg.pos.showPriceTierSwitch && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]" aria-label="شريحة التسعير">
+                  <span className="font-bold text-muted">التسعير:</span>
+                  {sectionCfg.pos.priceTiers.map((tier) => (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() => patchOrderCtx({ priceTier: tier })}
+                      className={`rounded-full border px-2.5 py-0.5 font-bold transition ${
+                        effPriceTier === tier
+                          ? "border-accent bg-accent text-accent-ink"
+                          : "border-line bg-white text-navy-800 hover:bg-surface-2"
+                      }`}
+                    >
+                      {tier}
+                    </button>
+                  ))}
+                  {cart.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCart((prev) =>
+                          prev.map((row) => {
+                            if (row.unitFactor !== 1) return row;
+                            const it = scopedItems.find((i) => i.code === row.itemCode);
+                            if (!it) return row;
+                            return { ...row, unitPrice: computeTierUnitPrice(it, itemMeta[it.code], effPriceTier) };
+                          }),
+                        );
+                        toast("info", `تم تحديث أسعار السلة حسب شريحة «${effPriceTier}»`);
+                      }}
+                      className="rounded-full border border-blue-mid/40 bg-blue-soft px-2 py-0.5 font-bold text-blue-mid hover:bg-blue-soft/80"
+                    >
+                      تطبيق على السلة
+                    </button>
+                  )}
+                </div>
+              )}
+              {(() => {
+                const pinnedItems = quickPinnedCodes
+                  .map((c) => scopedItems.find((i) => i.code === c && i.active !== false))
+                  .filter((i): i is Item => Boolean(i));
+                const stripItems = pinnedItems.length > 0
+                  ? pinnedItems
+                  : (sectionCfg.pos.showQuickStrip ? scopedItems.filter((i) => i.active !== false).slice(0, 6) : []);
+                if (stripItems.length === 0) return null;
+                return (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scroll-thin" aria-label="أصناف سريعة باللمس">
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-1 text-[10px] font-extrabold text-amber-700">
+                      <Zap size={11} /> {sectionCfg.pos.quickStripLabel}
+                    </span>
+                    {stripItems.map((it) => {
+                      const tiered = computeTierUnitPrice(it, itemMeta[it.code], effPriceTier);
+                      return (
+                        <button
+                          key={it.code}
+                          type="button"
+                          onClick={() => addToCart(it.code)}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface-2/80 px-2.5 py-1 text-[11px] font-bold text-navy-900 shadow-2xs transition hover:border-accent hover:bg-accent-soft"
+                        >
+                          <span className="max-w-[110px] truncate">{it.name}</span>
+                          <span className="num text-[10px] font-extrabold text-accent">{money(tiered)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               <CategoryFilterChips
                 categories={categories}
                 selected={activeCatFilter}
                 onSelect={setCatFilter}
               />
+              {isPharmacySector && (
+                <PendingRxDispatchBar
+                  companyId={activeCompanyId}
+                  onPickDrug={(drug, note) => {
+                    setQuery(drug);
+                    patchOrderCtx({ cartNote: note });
+                    toast("info", "تم جلب دواء الروشتة في البحث", drug);
+                  }}
+                />
+              )}
+              {isAutoSector && (
+                <AutoCompatibilityBar
+                  companyId={activeCompanyId}
+                  money={money}
+                  onPickQuery={(val) => {
+                    setQuery(val);
+                    toast("info", "تم جلب القطعة في البحث", val);
+                  }}
+                />
+              )}
+              {isFashionSector && (
+                <FashionVariantPickerBar
+                  companyId={activeCompanyId}
+                  money={money}
+                  onSelectVariant={(v) => {
+                    const matched = scopedItems.find((i) => i.barcode === v.barcode || i.code === v.barcode || i.code === v.modelCode);
+                    if (!activeShift) return;
+                    if (!matched && scopedItems.length === 0) {
+                      toast("warn", "لا يوجد صنف مرتبط", `أضف صنفاً بالباركود ${v.barcode} في المخزون أولاً.`);
+                      return;
+                    }
+                    const targetCode = matched?.code ?? scopedItems[0].code;
+                    setCart((prev) => {
+                      const existing = prev.find((r) => r.variantId === v.id);
+                      if (existing) {
+                        return prev.map((r) =>
+                          r.variantId === v.id ? { ...r, quantity: round2(r.quantity + 1), available: v.qty } : r,
+                        );
+                      }
+                      return [
+                        ...prev,
+                        {
+                          itemCode: targetCode,
+                          name: `${v.modelName} (${v.size} / ${v.color})`,
+                          unit: matched?.unit ?? "قطعة",
+                          unitFactor: 1,
+                          unitPrice: v.price,
+                          quantity: 1,
+                          lineDiscount: 0,
+                          available: v.qty,
+                          variantId: v.id,
+                          variantBarcode: v.barcode,
+                        },
+                      ];
+                    });
+                    toast("success", `أُضيف متغير ${v.size}/${v.color}`, `باركود: ${v.barcode} · رصيد: ${v.qty}`);
+                  }}
+                />
+              )}
             </div>
 
             <div
@@ -654,26 +1122,56 @@ export function PosManager() {
                   setRenderLimitState({ key: filterKey, limit: Math.min(filteredItems.length, visibleLimit + 80) });
                 }
               }}
-              className="scroll-thin grid max-h-[545px] min-h-[260px] touch-pan-y grid-cols-4 content-start gap-1.5 overflow-y-auto overscroll-contain pe-0.5 sm:max-h-[580px]"
+              className="scroll-thin grid max-h-[545px] min-h-[260px] touch-pan-y grid-cols-2 content-start gap-1.5 overflow-y-auto overscroll-contain pe-0.5 sm:max-h-[580px] sm:grid-cols-3 lg:grid-cols-4"
             >
               {visibleItems.map((it) => {
                 const avail = shiftBalances.get(it.code) ?? 0;
                 const meta = itemMeta[it.code] ?? {};
+                const tieredPrice = computeTierUnitPrice(it, meta, effPriceTier);
+                const specBadge = sectionCfg.pos.cardSpecKey ? meta.specs?.[sectionCfg.pos.cardSpecKey] : undefined;
+                const shelfBadge = sectionCfg.pos.showShelfOnCard && meta.shelfLocation ? meta.shelfLocation : undefined;
+                const expiryLevel = meta.expiryDate ? classifyPosExpiryDays(meta.expiryDate, localISODate()) : "ok";
+                const expiryBadge =
+                  sectionCfg.pos.showExpiryWarning && meta.expiryDate
+                    ? expiryLevel === "expired"
+                      ? `منتهي! ${fmtDate(meta.expiryDate)}`
+                      : expiryLevel === "soon"
+                        ? `قريب: ${fmtDate(meta.expiryDate)}`
+                        : fmtDate(meta.expiryDate)
+                    : undefined;
+                const altUnitsCount = sectionCfg.pos.showAltUnitsHint ? getEffectiveAltUnits(it, meta).length : 0;
                 return (
                   <PosItemCard
                     key={it.code}
                     item={it}
                     avail={avail}
-                    priceLabel={money(it.price)}
+                    priceLabel={money(tieredPrice)}
                     imageDataUrl={meta.imageDataUrl}
+                    specBadge={specBadge}
+                    shelfBadge={shelfBadge}
+                    expiryBadge={expiryBadge}
+                    altUnitsCount={altUnitsCount}
+                    allowZeroStock={sectionCfg.pos.allowZeroStockSale}
                     onAdd={() => addToCart(it.code)}
                     onLongPressEdit={() => setEditingItem({ item: { ...it }, meta: { ...meta } })}
                   />
                 );
               })}
               {filteredItems.length === 0 && (
-                <div className="col-span-full rounded-lg border border-dashed border-line p-8 text-center text-xs text-muted">
-                  لا توجد أصناف مطابقة.
+                <div className="col-span-full space-y-2 rounded-lg border border-dashed border-line p-8 text-center text-xs text-muted">
+                  {scopedItems.length === 0 ? (
+                    <>
+                      <div className="font-bold text-navy-900">لا توجد {businessProfile.labels.items} مسجلة لنشاط «{sectionCfg.activityName}» بعد</div>
+                      <div>أصناف الأنشطة الأخرى معزولة تماماً ولا تظهر هنا{hiddenOtherCount > 0 ? ` (${hiddenOtherCount} صنف مخفي من أنشطة أخرى)` : ""}.</div>
+                      <div className="pt-1">
+                        <Btn size="sm" variant="primary" onClick={() => openModal({ kind: "quick-item" })}>
+                          <Plus size={13} /> إضافة أول {businessProfile.labels.item} لهذا النشاط
+                        </Btn>
+                      </div>
+                    </>
+                  ) : (
+                    <>لا توجد {businessProfile.labels.items} مطابقة.</>
+                  )}
                 </div>
               )}
             </div>
@@ -685,7 +1183,7 @@ export function PosManager() {
             bodyClass="p-3 space-y-2.5">
             <div className="scroll-thin max-h-72 space-y-2 overflow-y-auto">
               {cart.map((r, idx) => {
-                const it = items.find((i) => i.code === r.itemCode);
+                const it = scopedItems.find((i) => i.code === r.itemCode);
                 const altUnits = getEffectiveAltUnits(it, itemMeta[r.itemCode]);
                 const lineNet = round2(r.quantity * r.unitPrice - r.lineDiscount);
                 return (
@@ -697,11 +1195,11 @@ export function PosManager() {
                     </div>
                     <div className="grid grid-cols-4 gap-1.5">
                       <div className="flex items-center gap-0.5">
-                        <button type="button" onClick={() => updateRow(idx, { quantity: Math.max(0.1, round2(r.quantity - 1)) })} className="grid h-7 w-6 place-items-center rounded border border-line"><Minus size={11} /></button>
-                        <input type="number" step="any" min="0.01" aria-label="الكمية" value={r.quantity}
+                        <button type="button" onClick={() => updateRow(idx, { quantity: Math.max(0.01, round2(r.quantity - (sectionCfg.pos.allowDecimalQty ? Number(sectionCfg.pos.qtyStep) || 0.5 : 1))) })} className="grid h-7 w-6 place-items-center rounded border border-line"><Minus size={11} /></button>
+                        <input type="number" step={sectionCfg.pos.qtyStep} min="0.01" aria-label={sectionCfg.pos.qtyLabel} title={sectionCfg.pos.qtyLabel} value={r.quantity}
                           onChange={(e) => updateRow(idx, { quantity: Math.max(0.01, Number(e.target.value) || 0) })}
                           className="num h-7 w-full rounded border border-line px-1 text-center text-xs font-bold" />
-                        <button type="button" onClick={() => updateRow(idx, { quantity: round2(r.quantity + 1) })} className="grid h-7 w-6 place-items-center rounded border border-line"><Plus size={11} /></button>
+                        <button type="button" onClick={() => updateRow(idx, { quantity: round2(r.quantity + (sectionCfg.pos.allowDecimalQty ? Number(sectionCfg.pos.qtyStep) || 0.5 : 1)) })} className="grid h-7 w-6 place-items-center rounded border border-line"><Plus size={11} /></button>
                       </div>
                       <input type="number" step="any" min="0" aria-label="السعر" title="سعر الوحدة" value={r.unitPrice}
                         onChange={(e) => updateRow(idx, { unitPrice: Math.max(0, Number(e.target.value) || 0) })}
@@ -711,7 +1209,7 @@ export function PosManager() {
                         className="num h-7 rounded border border-line px-1.5 text-xs" />
                       {altUnits.length > 0 && it ? (
                         <select value={r.unit} onChange={(e) => {
-                          if (e.target.value === it.unit) updateRow(idx, { unit: it.unit, unitFactor: 1, unitPrice: it.price });
+                          if (e.target.value === it.unit) updateRow(idx, { unit: it.unit, unitFactor: 1, unitPrice: computeTierUnitPrice(it, itemMeta[it.code], effPriceTier) });
                           else {
                             const u = altUnits.find((a) => a.name === e.target.value);
                             if (u) updateRow(idx, { unit: u.name, unitFactor: u.factor, unitPrice: u.price });
@@ -722,11 +1220,126 @@ export function PosManager() {
                         </select>
                       ) : <span className="self-center text-center text-[11px] text-muted">{r.unit}</span>}
                     </div>
+                    {sectionCfg.pos.showAmountToQtyCalc && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (amountCalcIdx === idx) {
+                              setAmountCalcIdx(null);
+                              setAmountCalcVal("");
+                            } else {
+                              setAmountCalcIdx(idx);
+                              setAmountCalcVal(String(round2(r.quantity * r.unitPrice)));
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10px] font-bold text-accent hover:border-accent"
+                        >
+                          <Calculator size={11} /> مبلغ ← وزن
+                        </button>
+                        {amountCalcIdx === idx && (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min="1"
+                              value={amountCalcVal}
+                              onChange={(e) => setAmountCalcVal(e.target.value)}
+                              placeholder="المبلغ"
+                              aria-label="المبلغ لحساب الوزن"
+                              className="num h-6 w-20 rounded border border-accent bg-surface px-1.5 text-[11px] font-bold"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const w = computeWeightFromAmount(Number(amountCalcVal) || 0, r.unitPrice);
+                                if (w > 0) {
+                                  updateRow(idx, { quantity: w });
+                                  toast("info", "تم ضبط الوزن حسب المبلغ", `${amountCalcVal} ← ${w} ${r.unit}`);
+                                }
+                                setAmountCalcIdx(null);
+                                setAmountCalcVal("");
+                              }}
+                              className="h-6 rounded bg-accent px-2 text-[10px] font-bold text-white"
+                            >
+                              تطبيق
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {businessProfile.features.scaleBarcode && (
+                      <ScaleGramQuickButtons
+                        unitPrice={r.unitPrice}
+                        money={money}
+                        onSetWeight={(kg) => updateRow(idx, { quantity: kg })}
+                      />
+                    )}
+                    {showSerialInput && (
+                      <input
+                        value={r.serialNo ?? ""}
+                        onChange={(e) => updateRow(idx, { serialNo: e.target.value })}
+                        placeholder={isTechSerialSector ? "أدخل IMEI / الرقم التسلسلي (إلزامي قبل الدفع)" : "الرقم التسلسلي / ضمان الجهاز (اختياري)"}
+                        dir="ltr"
+                        className="h-7 w-full rounded border border-amber-300 bg-amber-50/70 px-2 font-mono text-[11px] font-bold text-slate-900 placeholder:text-right placeholder:font-sans placeholder:font-normal"
+                      />
+                    )}
+                    {isAgriOrExpirySector && (() => {
+                      const alert = getAgriSafetyAlert(itemMeta[r.itemCode], saleDate);
+                      if (!alert) return null;
+                      return (
+                        <div className={`rounded px-2 py-1 text-[10.5px] font-bold ${alert.level === "danger" ? "bg-bad-soft text-bad" : "bg-amber-50 text-amber-900 border border-amber-200"}`}>
+                          {alert.title} — {alert.detail}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
               {cart.length === 0 && <div className="rounded-lg border border-dashed border-line p-5 text-center text-xs text-muted">السلة فارغة</div>}
             </div>
+
+            {(sectionCfg.pos.showOrderTypeToggle || sectionCfg.pos.showOrderRefInput || sectionCfg.pos.showCartNote) && (
+              <div className="space-y-2 rounded-lg border border-blue-mid/20 bg-blue-soft/25 p-2.5 text-xs">
+                {sectionCfg.pos.showOrderTypeToggle && (
+                  <div className="flex flex-wrap gap-1">
+                    {sectionCfg.pos.orderTypes.map((ot) => (
+                      <button
+                        key={ot}
+                        type="button"
+                        onClick={() => patchOrderCtx({ orderType: ot })}
+                        className={`rounded-md border px-2 py-1 text-[11px] font-bold transition ${
+                          effOrderType === ot
+                            ? "border-accent bg-accent text-accent-ink"
+                            : "border-line bg-white text-navy-800 hover:bg-surface-2"
+                        }`}
+                      >
+                        {ot}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {sectionCfg.pos.showOrderRefInput && (
+                  <Field label={sectionCfg.pos.orderRefLabel}>
+                    <input
+                      value={effOrderRef}
+                      onChange={(e) => patchOrderCtx({ orderRef: e.target.value })}
+                      placeholder={sectionCfg.pos.orderRefPlaceholder}
+                      className={`${inputCls} h-8 text-xs`}
+                    />
+                  </Field>
+                )}
+                {sectionCfg.pos.showCartNote && (
+                  <Field label={sectionCfg.pos.cartNoteLabel}>
+                    <input
+                      value={effCartNote}
+                      onChange={(e) => patchOrderCtx({ cartNote: e.target.value })}
+                      placeholder={sectionCfg.pos.cartNotePlaceholder}
+                      className={`${inputCls} h-8 text-xs`}
+                    />
+                  </Field>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2 border-t border-line pt-2.5">
               <Field label="التاريخ"><input type="date" value={saleDate} onChange={(e) => setSaleDate(e.target.value)} className={inputCls} /></Field>
@@ -743,13 +1356,13 @@ export function PosManager() {
 
               {paymentMode === "credit" && (
                 <>
-                  <Field label="العميل" className="col-span-2">
+                  <Field label={sectionCfg.pos.partyLabel} className="col-span-2">
                     <div className="flex gap-1.5">
                       <select value={partyId} onChange={(e) => { setPartyId(e.target.value); setOverrideLimit(false); }} className={inputCls}>
-                        <option value="">اختر العميل…</option>
+                        <option value="">اختر {sectionCfg.pos.partyLabel}…</option>
                         {activeCustomers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </select>
-                      <button type="button" title="إضافة عميل جديد" onClick={() => openModal({ kind: "quick-account", defaultKind: "customer" })}
+                      <button type="button" title={`إضافة ${sectionCfg.pos.partyLabel} جديد`} onClick={() => openModal({ kind: "quick-account", defaultKind: "customer" })}
                         className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-surface-2"><UserPlus size={16} /></button>
                     </div>
                     {partyId && (() => {
@@ -789,12 +1402,34 @@ export function PosManager() {
               <Field label="ضريبة %"><input type="number" min="0" max="100" step="any" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} className={`${inputCls} num`} /></Field>
             </div>
 
+            <TradeInAndExchangeFooter
+              showTradeIn={isTechSerialSector}
+              showExchange={isFashionSector}
+              tradeInDevice={tradeInDevice}
+              setTradeInDevice={setTradeInDevice}
+              tradeInSerial={tradeInSerial}
+              setTradeInSerial={setTradeInSerial}
+              tradeInAmount={tradeInAmount}
+              setTradeInAmount={setTradeInAmount}
+              exchangeLabel={exchangeLabel}
+              setExchangeLabel={setExchangeLabel}
+              exchangeCredit={exchangeCredit}
+              setExchangeCredit={setExchangeCredit}
+            />
+
             <div className="space-y-1 rounded-lg bg-navy-50/70 p-2.5 text-sm">
               {(discVal + lineDiscTotal) > 0 && <div className="flex justify-between text-xs text-bad"><span>الخصم:</span><b className="num">−{money(discVal + lineDiscTotal)}</b></div>}
+              {tradeInVal > 0 && <div className="flex justify-between text-xs text-amber-700"><span>خصم مستعمل (Trade-in):</span><b className="num">−{money(tradeInVal)}</b></div>}
+              {exchangeVal > 0 && <div className="flex justify-between text-xs text-purple-700"><span>قيمة الاستبدال ({exchangeLabel || "مرتجع"}):</span><b className="num">−{money(exchangeVal)}</b></div>}
               {taxAmount > 0 && <div className="flex justify-between text-xs text-muted"><span>ضريبة ({taxPct}%):</span><b className="num">{money(taxAmount)}</b></div>}
               <div className="flex justify-between text-base font-extrabold text-navy-900">
                 <span>الإجمالي</span><span className="num">{money(total)}</span>
               </div>
+              {exNet.refundToCustomer > 0 && (
+                <div className="flex justify-between text-xs font-extrabold text-purple-700">
+                  <span>المبلغ المستحق للعميل (فارق الاستبدال):</span><span className="num">{money(exNet.refundToCustomer)}</span>
+                </div>
+              )}
               {paymentMode === "credit" && (() => {
                 const paidVal = round2(Math.max(0, Number(paidInput) || 0));
                 const remVal = round2(Math.max(0, total - paidVal));
@@ -812,7 +1447,7 @@ export function PosManager() {
             </div>
 
             <Btn variant="success" size="lg" className="w-full" disabled={cart.length === 0} onClick={handleCheckout}>
-              <Receipt size={17} /> إتمام البيع
+              <Receipt size={17} /> {sectionCfg.pos.checkoutLabel}
             </Btn>
           </Panel>
         </div>
@@ -822,7 +1457,7 @@ export function PosManager() {
       <DailyCashLogPanel
         entries={entries}
         accounts={accounts}
-        items={items}
+        items={scopedItems}
         itemMeta={itemMeta}
         categoryFundMap={categoryFundMap}
         categories={categories}
@@ -1003,7 +1638,7 @@ export function PosManager() {
                 </div>
                 <div className="flex gap-1">
                   <Btn size="sm" variant="primary" onClick={() => resumeCart(pk)}><PlayCircle size={13} /> استرجاع</Btn>
-                  <button type="button" onClick={() => { const n = parked.filter((x) => x.id !== pk.id); setParked(n); saveParkedCarts(activeCompanyId, n); }} className="rounded p-1.5 text-bad hover:bg-bad-soft"><Trash2 size={14} /></button>
+                  <button type="button" onClick={() => { const n = parked.filter((x) => x.id !== pk.id); setParked(n); saveParkedCarts(activeCompanyId, n, sectionCfg.activityId); }} className="rounded p-1.5 text-bad hover:bg-bad-soft"><Trash2 size={14} /></button>
                 </div>
               </div>
             ))}
@@ -1094,10 +1729,15 @@ export function PosManager() {
       {receipt && (
         <Modal title={`إيصال بيع #${receipt.entryNo}`} subtitle={`${fmtDate(receipt.date)} · ${receipt.timestamp} · مقاس ${printPrefs.paperSize}`} onClose={() => setReceipt(null)} size="sm"
           headerExtra={
-            <div className="flex gap-1">
+            <div className="flex flex-wrap gap-1">
               <Btn size="sm" onClick={() => printModal(printPrefs.paperSize !== "A4")}><Printer size={14} /> طباعة</Btn>
+              {isHospitalitySector && (
+                <Btn size="sm" onClick={() => setKotPayload(buildKitchenTicketPayload(receipt))}>
+                  <Printer size={14} /> تذكرة مطبخ
+                </Btn>
+              )}
               <a target="_blank" rel="noopener noreferrer"
-                href={buildWhatsAppUrl(receipt.customerPhone || "", `فاتورة رقم ${receipt.entryNo}\nالعميل: ${receipt.customerName}\nالإجمالي: ${money(receipt.total)}\n${company.name}`, printPrefs.whatsappCountryCode)}
+                href={buildWhatsAppUrl(receipt.customerPhone || "", `${receipt.contextSummary ? `${receipt.contextSummary}\n` : ""}فاتورة رقم ${receipt.entryNo}\n${sectionCfg.pos.partyLabel}: ${receipt.customerName}\n${receipt.items.some((x) => x.serialNo) ? `الأجهزة/السيريال:\n${receipt.items.filter((x) => x.serialNo).map((x) => `- ${x.name}: ${x.serialNo}`).join("\n")}\n` : ""}${receipt.safetyWarnings?.length ? `⚠️ تنبيه فترة الأمان:\n${receipt.safetyWarnings.map((w) => `- ${w}`).join("\n")}\n` : ""}الإجمالي: ${money(receipt.total)}${receipt.orderNote ? `\nملاحظة: ${receipt.orderNote}` : ""}\n${company.name}`, printPrefs.whatsappCountryCode)}
                 className="inline-flex h-8 items-center gap-1 rounded-md border border-ok-border bg-ok-soft px-2.5 text-xs font-bold text-ok hover:bg-ok-soft">
                 <Share2 size={13} /> واتساب
               </a>
@@ -1107,12 +1747,35 @@ export function PosManager() {
           <div className={`mx-auto space-y-2 text-xs ${printPrefs.paperSize === "58mm" ? "max-w-[210px]" : "max-w-[300px]"}`}>
             <div className="text-center font-extrabold text-navy-900">{company.name}</div>
             <div className="text-center text-muted">{company.branch} · {receipt.entryNo}</div>
-            <div className="flex justify-between text-[11px] font-bold text-navy-800"><span>العميل: {receipt.customerName}</span><span>{receipt.paymentSummary}</span></div>
+            {receipt.contextSummary && (
+              <div className="rounded bg-blue-soft/60 px-2 py-1 text-center text-[10.5px] font-bold text-blue-mid">
+                {receipt.contextSummary}
+              </div>
+            )}
+            <div className="flex justify-between text-[11px] font-bold text-navy-800"><span>{sectionCfg.pos.partyLabel}: {receipt.customerName}</span><span>{receipt.paymentSummary}</span></div>
+            {receipt.orderNote && (
+              <div className="rounded bg-slate-100 px-2 py-1 text-[10.5px] text-navy-800">{receipt.orderNote}</div>
+            )}
+            {receipt.safetyWarnings && receipt.safetyWarnings.length > 0 && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[10.5px] font-bold text-amber-900">
+                <div>⚠️ تنبيه فترة الأمان (PHI)</div>
+                {receipt.safetyWarnings.map((w, idx) => (
+                  <div key={idx} className="mt-0.5 font-semibold">{w}</div>
+                ))}
+              </div>
+            )}
             <div className="divide-y divide-line border-y border-line py-1">
               {receipt.items.map((it, i) => (
-                <div key={`${it.itemCode}-${i}`} className="flex justify-between py-1">
-                  <span>{it.name} × {it.quantity} {it.unit}</span>
-                  <span className="num font-bold">{money(it.lineTotal)}</span>
+                <div key={`${it.itemCode}-${i}`} className="py-1">
+                  <div className="flex justify-between">
+                    <span>{it.name} × {it.quantity} {it.unit}</span>
+                    <span className="num font-bold">{money(it.lineTotal)}</span>
+                  </div>
+                  {it.serialNo && (
+                    <div className="mt-0.5 font-mono text-[10px] font-bold text-slate-600" dir="ltr">
+                      IMEI/SN: {it.serialNo}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1149,11 +1812,32 @@ export function PosManager() {
           }}
           onCategoriesChange={(next) => {
             setCategoryCatalog(next);
-            if (catFilter && !next.includes(catFilter) && !items.some((it) => itemMeta[it.code]?.category === catFilter)) {
+            if (catFilter && !next.includes(catFilter) && !scopedItems.some((it) => itemMeta[it.code]?.category === catFilter)) {
               setCatFilter("");
             }
           }}
         />
+      )}
+      <KitchenTicketModal
+        payload={kotPayload}
+        onClose={() => setKotPayload(null)}
+        companyId={activeCompanyId}
+        companyName={company.name}
+      />
+      {showKotArchive && (
+        <Modal
+          onClose={() => setShowKotArchive(false)}
+          title="أرشيف تذاكر المطبخ (KOT) — بدون أسعار"
+          size="md"
+          footer={<Btn onClick={() => setShowKotArchive(false)}>إغلاق</Btn>}
+        >
+          <PrintArchiveSection
+            companyId={activeCompanyId}
+            allowedKinds={["kot"]}
+            compact
+            emptyHint="كل تذكرة مطبخ تُطبع من نقطة البيع أو شاشة المطبخ تُحفظ هنا لإعادة طباعتها."
+          />
+        </Modal>
       )}
     </div>
   );

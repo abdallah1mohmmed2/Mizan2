@@ -1,3 +1,4 @@
+import { activityStorageKey, resolveItemActivityId } from "./activity-isolation";
 import type { Item, ItemAltUnit, JEntry, Warehouse } from "./demo-data";
 import { round2 } from "./format";
 
@@ -17,6 +18,7 @@ export const UNIT_PRESETS: { name: string; factor: number }[] = [
 ];
 
 export interface ItemExtendedMeta {
+  activityId?: string;
   category?: string;
   wholesalePrice?: number;
   minPrice?: number;
@@ -25,6 +27,7 @@ export interface ItemExtendedMeta {
   expiryDate?: string;
   imageDataUrl?: string;
   altUnits?: AltUnit[];
+  specs?: Record<string, string>;
 }
 
 export interface PosParkedItem {
@@ -67,7 +70,10 @@ export interface SavedPosReceipt {
   bankPaid?: number;
   creditAmount?: number;
   tlvQr?: string;
-  items: { itemCode: string; name: string; unit: string; quantity: number; unitPrice: number; lineTotal: number }[];
+  safetyWarnings?: string[];
+  contextSummary?: string;
+  orderNote?: string;
+  items: { itemCode: string; name: string; unit: string; quantity: number; unitPrice: number; lineTotal: number; serialNo?: string }[];
 }
 
 export interface ItemMovementRow {
@@ -193,24 +199,40 @@ export function getAllowedCategoryOptions(catalog: string[], currentValue?: stri
   return base;
 }
 
-export const loadCategoryCatalog = (companyId: string): string[] => {
-  if (typeof window === "undefined") return [...DEFAULT_ITEM_CATEGORIES];
+export const loadCategoryCatalog = (
+  companyId: string,
+  activityId?: string,
+  fallbackCategories?: string[],
+): string[] => {
+  const defaults = fallbackCategories && fallbackCategories.length > 0
+    ? normalizeCategoryList(fallbackCategories)
+    : [...DEFAULT_ITEM_CATEGORIES];
+  if (typeof window === "undefined") return defaults;
   try {
-    const raw = window.localStorage.getItem(`mizan-item-categories:${companyId}`);
-    if (!raw) return [...DEFAULT_ITEM_CATEGORIES];
+    const key = activityStorageKey("mizan-item-categories", companyId, activityId);
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return defaults;
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [...DEFAULT_ITEM_CATEGORIES];
+    if (!Array.isArray(parsed)) return defaults;
     const clean = normalizeCategoryList(parsed.filter((v): v is string => typeof v === "string"));
-    return clean.length > 0 ? clean : [...DEFAULT_ITEM_CATEGORIES];
+    return clean.length > 0 ? clean : defaults;
   } catch {
-    return [...DEFAULT_ITEM_CATEGORIES];
+    return defaults;
   }
 };
 
-export const saveCategoryCatalog = (companyId: string, list: string[]): string[] => {
+export const saveCategoryCatalog = (
+  companyId: string,
+  list: string[],
+  activityId?: string,
+  fallbackCategories?: string[],
+): string[] => {
+  const defaults = fallbackCategories && fallbackCategories.length > 0
+    ? normalizeCategoryList(fallbackCategories)
+    : [...DEFAULT_ITEM_CATEGORIES];
   const clean = normalizeCategoryList(list);
-  const finalList = clean.length > 0 ? clean : [...DEFAULT_ITEM_CATEGORIES];
-  writeJson(`mizan-item-categories:${companyId}`, finalList);
+  const finalList = clean.length > 0 ? clean : defaults;
+  writeJson(activityStorageKey("mizan-item-categories", companyId, activityId), finalList);
   emitLocalEvent("mizan-categories-updated", companyId);
   return finalList;
 };
@@ -218,67 +240,93 @@ export const saveCategoryCatalog = (companyId: string, list: string[]): string[]
 export const addCategoryToCatalog = (
   companyId: string,
   name: string,
+  activityId?: string,
+  fallbackCategories?: string[],
 ): { ok: true; list: string[]; added: string } | { ok: false; error: string } => {
-  const current = loadCategoryCatalog(companyId);
+  const current = loadCategoryCatalog(companyId, activityId, fallbackCategories);
   const check = validateNewCategory(name, current);
   if (!check.ok) return check;
-  const list = saveCategoryCatalog(companyId, [...current, check.clean]);
+  const list = saveCategoryCatalog(companyId, [...current, check.clean], activityId, fallbackCategories);
   return { ok: true, list, added: check.clean };
 };
 
 export const removeCategoryFromCatalog = (
   companyId: string,
   name: string,
+  activityId?: string,
+  fallbackCategories?: string[],
 ): { ok: true; list: string[] } | { ok: false; error: string } => {
-  const current = loadCategoryCatalog(companyId);
+  const current = loadCategoryCatalog(companyId, activityId, fallbackCategories);
   const check = validateRemoveCategory(name, current);
   if (!check.ok) return check;
-  const list = saveCategoryCatalog(companyId, check.next);
+  const list = saveCategoryCatalog(companyId, check.next, activityId, fallbackCategories);
   return { ok: true, list };
 };
 
-export const loadCategoryFunds = (companyId: string): Record<string, string> =>
-  readJson<Record<string, string>>(`mizan-category-funds:${companyId}`, {});
+export const loadCategoryFunds = (companyId: string, activityId?: string): Record<string, string> =>
+  readJson<Record<string, string>>(activityStorageKey("mizan-category-funds", companyId, activityId), {});
 
-export const saveCategoryFunds = (companyId: string, map: Record<string, string>): Record<string, string> => {
-  writeJson(`mizan-category-funds:${companyId}`, map);
+export const saveCategoryFunds = (
+  companyId: string,
+  map: Record<string, string>,
+  activityId?: string,
+): Record<string, string> => {
+  writeJson(activityStorageKey("mizan-category-funds", companyId, activityId), map);
   emitLocalEvent("mizan-categories-updated", companyId);
   return map;
 };
 
-export const setCategoryFund = (companyId: string, category: string, accountCode: string): Record<string, string> => {
-  const current = loadCategoryFunds(companyId);
+export const setCategoryFund = (
+  companyId: string,
+  category: string,
+  accountCode: string,
+  activityId?: string,
+): Record<string, string> => {
+  const current = loadCategoryFunds(companyId, activityId);
   const key = category.trim();
   if (!key) return current;
   const next = { ...current };
   if (accountCode.trim()) next[key] = accountCode.trim();
   else delete next[key];
-  return saveCategoryFunds(companyId, next);
+  return saveCategoryFunds(companyId, next, activityId);
 };
 
-export const loadParkedCarts = (companyId: string) =>
-  readJson<ParkedCart[]>(`mizan-pos-parked:${companyId}`, []);
+export const loadParkedCarts = (companyId: string, activityId?: string) =>
+  readJson<ParkedCart[]>(activityStorageKey("mizan-pos-parked", companyId, activityId), []);
 
-export const saveParkedCarts = (companyId: string, list: ParkedCart[]) =>
-  writeJson(`mizan-pos-parked:${companyId}`, list);
+export const saveParkedCarts = (companyId: string, list: ParkedCart[], activityId?: string) =>
+  writeJson(activityStorageKey("mizan-pos-parked", companyId, activityId), list);
 
-export const loadLastPosReceipt = (companyId: string) =>
-  readJson<SavedPosReceipt | null>(`mizan-pos-last-receipt:${companyId}`, null);
+export const loadLastPosReceipt = (companyId: string, activityId?: string) =>
+  readJson<SavedPosReceipt | null>(activityStorageKey("mizan-pos-last-receipt", companyId, activityId), null);
 
-export const saveLastPosReceipt = (companyId: string, receipt: SavedPosReceipt) =>
-  writeJson(`mizan-pos-last-receipt:${companyId}`, receipt);
+export const saveLastPosReceipt = (companyId: string, receipt: SavedPosReceipt, activityId?: string) =>
+  writeJson(activityStorageKey("mizan-pos-last-receipt", companyId, activityId), receipt);
 
-export const loadUnitCatalog = (companyId: string): string[] => {
-  const custom = readJson<string[]>(`mizan-unit-catalog:${companyId}`, []);
-  return Array.from(new Set([...DEFAULT_UNIT_CATALOG, ...custom.map((u) => u.trim()).filter(Boolean)]));
+export const loadUnitCatalog = (
+  companyId: string,
+  activityId?: string,
+  suggestedUnits?: string[],
+): string[] => {
+  const custom = readJson<string[]>(activityStorageKey("mizan-unit-catalog", companyId, activityId), []);
+  const base = suggestedUnits && suggestedUnits.length > 0
+    ? suggestedUnits
+    : DEFAULT_UNIT_CATALOG;
+  return Array.from(new Set([...base, ...custom.map((u) => u.trim()).filter(Boolean)]));
 };
 
-export const addUnitToCatalog = (companyId: string, unitName: string): string[] => {
+export const addUnitToCatalog = (
+  companyId: string,
+  unitName: string,
+  activityId?: string,
+  suggestedUnits?: string[],
+): string[] => {
   const clean = unitName.trim();
-  const current = loadUnitCatalog(companyId);
+  const current = loadUnitCatalog(companyId, activityId, suggestedUnits);
   if (!clean || current.some((u) => u.toLowerCase() === clean.toLowerCase())) return current;
-  const custom = readJson<string[]>(`mizan-unit-catalog:${companyId}`, []);
-  writeJson(`mizan-unit-catalog:${companyId}`, [...custom, clean]);
+  const key = activityStorageKey("mizan-unit-catalog", companyId, activityId);
+  const custom = readJson<string[]>(key, []);
+  writeJson(key, [...custom, clean]);
   return [...current, clean];
 };
 
@@ -517,17 +565,20 @@ export function exportItemsCsv(
     const s = String(v ?? "");
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const header = ["الرمز", "الباركود", "الاسم", "القسم", "الوحدة", "وحدات إضافية", "التكلفة", "سعر البيع", "سعر الجملة", "الحد الأدنى", "الرف", "الرصيد", "حد الطلب"];
+  const header = ["الرمز", "الباركود", "الاسم", "القسم", "النشاط", "الوحدة", "وحدات إضافية", "التكلفة", "سعر البيع", "سعر الجملة", "الحد الأدنى", "الرف", "الرصيد", "حد الطلب", "مواصفات القسم"];
   const lines = [header.map(esc).join(",")];
   for (const it of items) {
     const m = meta[it.code] ?? {};
     const alts = getEffectiveAltUnits(it, m)
       .map((u) => `${u.name}×${u.factor}@${u.price}${u.barcode ? `[${u.barcode}]` : ""}`)
       .join(" | ");
+    const specsText = m.specs
+      ? Object.entries(m.specs).filter(([, v]) => v && v.trim()).map(([k, v]) => `${k}: ${v.trim()}`).join(" | ")
+      : "";
     lines.push([
-      it.code, it.barcode, it.name, m.category ?? "", it.unit, alts,
+      it.code, it.barcode, it.name, m.category ?? "", resolveItemActivityId(it, m), it.unit, alts,
       it.cost, it.price, m.wholesalePrice ?? "", m.minPrice ?? "",
-      m.shelfLocation ?? "", balances[it.code] ?? 0, it.reorder,
+      m.shelfLocation ?? "", balances[it.code] ?? 0, it.reorder, specsText,
     ].map(esc).join(","));
   }
   return `\uFEFF${lines.join("\r\n")}`;

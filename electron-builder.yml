@@ -1,0 +1,37 @@
+appId: com.mizan.smart
+productName: Mizan Smart ERP
+copyright: Copyright © 2026 Mizan Smart ERP
+asar: true
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - out/**/*
+  - electron/**/*
+  - build/icon.png
+  - package.json
+  - "!**/*.map"
+
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ميزان الذكي
+  artifactName: Mizan-Smart-ERP-Setup-${version}-x64.exe
+
+portable:
+  artifactName: Mizan-Smart-ERP-Portable-${version}-x64.exe

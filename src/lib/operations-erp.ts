@@ -94,50 +94,49 @@ export function buildCostCenterReport(
   };
 }
 
-export interface CostCenterRollup extends CostCenterReportRow {
-  childrenCount: number;
+export interface CostCenterRollupRow extends CostCenterReportRow {
   rolledRevenue: number;
   rolledExpenses: number;
-  rolledBudget: number;
   rolledNetProfit: number;
+  childrenCount: number;
 }
 
-export function buildCostCenterRollup(costCenters: CostCenter[], rows: CostCenterReportRow[]): CostCenterRollup[] {
-  const rowMap = new Map(rows.map((r) => [r.id, r]));
-  const childrenMap = new Map<string, string[]>();
+export function buildCostCenterRollup(
+  costCenters: CostCenter[],
+  rows: CostCenterReportRow[],
+): CostCenterRollupRow[] {
+  const rowById = new Map(rows.map((r) => [r.id, r]));
+  const childrenByParent = new Map<string, string[]>();
   for (const cc of costCenters) {
-    if (cc.parent) {
-      const list = childrenMap.get(cc.parent) ?? [];
-      list.push(cc.id);
-      childrenMap.set(cc.parent, list);
-    }
+    if (!cc.parent) continue;
+    const list = childrenByParent.get(cc.parent) ?? [];
+    list.push(cc.id);
+    childrenByParent.set(cc.parent, list);
   }
-  const sumSubtree = (id: string, visited = new Set<string>()): { rev: number; exp: number; bud: number; count: number } => {
-    if (visited.has(id)) return { rev: 0, exp: 0, bud: 0, count: 0 };
+
+  const collectDescendants = (id: string, visited = new Set<string>()): string[] => {
+    if (visited.has(id)) return [];
     visited.add(id);
-    const self = rowMap.get(id);
-    let rev = self?.revenue ?? 0;
-    let exp = self?.expenses ?? 0;
-    let bud = self?.budget ?? 0;
-    let count = 0;
-    for (const childId of childrenMap.get(id) ?? []) {
-      const sub = sumSubtree(childId, visited);
-      rev = round2(rev + sub.rev);
-      exp = round2(exp + sub.exp);
-      bud = round2(bud + sub.bud);
-      count += 1 + sub.count;
+    const direct = childrenByParent.get(id) ?? [];
+    const out: string[] = [];
+    for (const childId of direct) {
+      out.push(childId, ...collectDescendants(childId, visited));
     }
-    return { rev, exp, bud, count };
+    return out;
   };
-  return rows.map((r) => {
-    const agg = sumSubtree(r.id);
+
+  return rows.map((row) => {
+    const desc = collectDescendants(row.id);
+    const descRev = desc.reduce((s, cid) => s + (rowById.get(cid)?.revenue ?? 0), 0);
+    const descExp = desc.reduce((s, cid) => s + (rowById.get(cid)?.expenses ?? 0), 0);
+    const rolledRevenue = round2(row.revenue + descRev);
+    const rolledExpenses = round2(row.expenses + descExp);
     return {
-      ...r,
-      childrenCount: agg.count,
-      rolledRevenue: agg.rev,
-      rolledExpenses: agg.exp,
-      rolledBudget: agg.bud,
-      rolledNetProfit: round2(agg.rev - agg.exp),
+      ...row,
+      rolledRevenue,
+      rolledExpenses,
+      rolledNetProfit: round2(rolledRevenue - rolledExpenses),
+      childrenCount: desc.length,
     };
   });
 }
@@ -163,26 +162,93 @@ export function hasActiveDepreciationForPeriod(asset: FixedAsset, entries: JEntr
   return (asset.depreciationHistory ?? []).some((h) => h.period === period && activeIds.has(h.entryId));
 }
 
-function monthIndex(period: string): number {
-  const [year, month] = period.split("-").map(Number);
-  return year * 12 + month - 1;
+function addMonthsToPeriod(period: string, offset: number): string {
+  const [y, m] = period.split("-").map(Number);
+  const total = (y * 12 + (m - 1)) + offset;
+  const ny = Math.floor(total / 12);
+  const nm = (total % 12) + 1;
+  return `${ny}-${String(nm).padStart(2, "0")}`;
 }
 
-function depreciationAmountForPeriod(asset: FixedAsset, accumulated: number, period: string): number {
-  const depreciable = round2(asset.cost - asset.salvageValue);
-  const remaining = round2(depreciable - accumulated);
-  if (remaining <= 0.005 || asset.usefulLifeMonths <= 0) return 0;
+export interface DepreciationScheduleRow {
+  period: string;
+  amount: number;
+  accumulated: number;
+  nbv: number;
+}
 
-  if (asset.method === "decliningBalance") {
-    const elapsedMonths = Math.max(1, monthIndex(period) - monthIndex(asset.purchaseDate.slice(0, 7)) + 1);
-    const remainingLife = Math.max(1, asset.usefulLifeMonths - elapsedMonths + 1);
-    const declining = round2((asset.cost - accumulated) * Math.min(1, 2 / asset.usefulLifeMonths));
-    const straightLineRemaining = round2(remaining / remainingLife);
-    return round2(Math.min(Math.max(0.01, declining, straightLineRemaining), remaining));
+export function buildAssetDepreciationSchedule(
+  asset: FixedAsset,
+  entries: JEntry[],
+  maxMonths = asset.usefulLifeMonths,
+): DepreciationScheduleRow[] {
+  if (asset.status !== "active" || asset.usefulLifeMonths <= 0 || maxMonths <= 0) return [];
+  const activeIds = new Set(posted(entries).filter((e) => !e.reversedBy).map((e) => e.id));
+  const postedByPeriod = new Map<string, number>();
+  let totalPostedHistory = 0;
+  for (const h of asset.depreciationHistory ?? []) {
+    if (!activeIds.has(h.entryId)) continue;
+    postedByPeriod.set(h.period, round2((postedByPeriod.get(h.period) ?? 0) + h.amount));
+    totalPostedHistory = round2(totalPostedHistory + h.amount);
   }
+  const startPeriod = asset.purchaseDate.slice(0, 7);
+  const depreciable = round2(Math.max(0, asset.cost - asset.salvageValue));
+  if (depreciable <= 0) return [];
 
-  const monthly = round2(depreciable / asset.usefulLifeMonths);
-  return round2(Math.min(monthly, remaining));
+  const totalRemainingTarget = round2(Math.max(0, depreciable - (asset.accumulatedOpening + totalPostedHistory)));
+  if (totalRemainingTarget <= 0.005) return [];
+
+  const lifePeriods: string[] = [];
+  for (let i = 0; i < asset.usefulLifeMonths; i++) {
+    lifePeriods.push(addMonthsToPeriod(startPeriod, i));
+  }
+  const totalUnpostedInLife = lifePeriods.filter((p) => !postedByPeriod.has(p)).length;
+
+  const rows: DepreciationScheduleRow[] = [];
+  const slMonthly = round2(depreciable / asset.usefulLifeMonths);
+  const ddbRate = asset.usefulLifeMonths > 0 ? 2 / asset.usefulLifeMonths : 0;
+
+  let simulatedAccumulated = round2(Math.min(depreciable, asset.accumulatedOpening));
+  let emittedSum = 0;
+  let unpostedSeen = 0;
+
+  for (let i = 0; i < lifePeriods.length && rows.length < maxMonths; i++) {
+    const period = lifePeriods[i];
+    const postedAmt = postedByPeriod.get(period);
+    if (postedAmt !== undefined) {
+      simulatedAccumulated = round2(Math.min(depreciable, simulatedAccumulated + postedAmt));
+      continue;
+    }
+
+    const remainingTarget = round2(Math.max(0, totalRemainingTarget - emittedSum));
+    if (remainingTarget <= 0.005) break;
+
+    const monthsLeftFromStart = Math.max(1, asset.usefulLifeMonths - i);
+    const isLastUnposted = unpostedSeen + 1 >= totalUnpostedInLife;
+    let amount = 0;
+
+    if (isLastUnposted) {
+      amount = remainingTarget;
+    } else if (asset.method === "decliningBalance") {
+      const nbvBefore = round2(asset.cost - simulatedAccumulated);
+      const ddb = round2(nbvBefore * ddbRate);
+      const slRemaining = round2(Math.max(0, depreciable - simulatedAccumulated) / monthsLeftFromStart);
+      amount = round2(Math.min(remainingTarget, Math.max(ddb, slRemaining)));
+    } else {
+      amount = round2(Math.min(remainingTarget, slMonthly));
+    }
+
+    simulatedAccumulated = round2(simulatedAccumulated + amount);
+    emittedSum = round2(emittedSum + amount);
+    unpostedSeen++;
+    rows.push({
+      period,
+      amount,
+      accumulated: simulatedAccumulated,
+      nbv: round2(Math.max(0, asset.cost - simulatedAccumulated)),
+    });
+  }
+  return rows;
 }
 
 export function calculateMonthlyDepreciation(asset: FixedAsset, entries: JEntry[], period: string): number {
@@ -190,63 +256,18 @@ export function calculateMonthlyDepreciation(asset: FixedAsset, entries: JEntry[
   if (!/^\d{4}-\d{2}$/.test(period)) return 0;
   if (period < asset.purchaseDate.slice(0, 7)) return 0;
   if (hasActiveDepreciationForPeriod(asset, entries, period)) return 0;
-  const activeIds = new Set(posted(entries).filter((entry) => !entry.reversedBy).map((entry) => entry.id));
-  const accumulatedBeforePeriod = round2(Math.min(
-    Math.max(0, asset.cost - asset.salvageValue),
-    asset.accumulatedOpening + (asset.depreciationHistory ?? [])
-      .filter((history) => history.period < period && activeIds.has(history.entryId))
-      .reduce((sum, history) => sum + history.amount, 0),
-  ));
-  return depreciationAmountForPeriod(asset, accumulatedBeforePeriod, period);
-}
-
-export interface AssetScheduleRow {
-  monthIndex: number;
-  period: string;
-  amount: number;
-  accumulated: number;
-  nbv: number;
-}
-
-export function buildAssetDepreciationSchedule(asset: FixedAsset, entries: JEntry[], maxMonths = 120): AssetScheduleRow[] {
-  const rows: AssetScheduleRow[] = [];
   const depreciable = round2(asset.cost - asset.salvageValue);
-  if (depreciable <= 0 || asset.usefulLifeMonths <= 0) return rows;
-
-  const activeIds = new Set(posted(entries).filter((entry) => !entry.reversedBy).map((entry) => entry.id));
-  const postedByPeriod = new Map<string, number>();
-  for (const history of asset.depreciationHistory ?? []) {
-    if (!activeIds.has(history.entryId)) continue;
-    postedByPeriod.set(history.period, round2((postedByPeriod.get(history.period) ?? 0) + history.amount));
+  if (depreciable <= 0 || asset.usefulLifeMonths <= 0) return 0;
+  const accumulated = assetAccumulatedDepreciation(asset, entries);
+  const remaining = round2(depreciable - accumulated);
+  if (remaining <= 0.005) return 0;
+  if (asset.method === "decliningBalance") {
+    const schedule = buildAssetDepreciationSchedule(asset, entries, asset.usefulLifeMonths);
+    const hit = schedule.find((row) => row.period === period);
+    return hit ? hit.amount : round2(Math.min(remaining, round2((asset.cost - accumulated) * (2 / asset.usefulLifeMonths))));
   }
-  let accum = round2(Math.min(depreciable, Math.max(0, asset.accumulatedOpening)));
-  const [startY, startM] = asset.purchaseDate.slice(0, 7).split("-").map(Number);
-  const limit = Math.max(0, Math.min(maxMonths, Math.max(asset.usefulLifeMonths, 12)));
-  let curY = startY || new Date().getFullYear();
-  let curM = startM || 1;
-
-  for (let idx = 0; idx < limit && accum < depreciable - 0.005; idx += 1) {
-    const period = `${String(curY).padStart(4, "0")}-${String(curM).padStart(2, "0")}`;
-    const alreadyPosted = postedByPeriod.get(period);
-    if (alreadyPosted !== undefined) {
-      accum = round2(Math.min(depreciable, accum + alreadyPosted));
-    } else {
-      const amount = depreciationAmountForPeriod(asset, accum, period);
-      if (amount > 0) {
-        accum = round2(accum + amount);
-        rows.push({
-          monthIndex: rows.length + 1,
-          period,
-          amount,
-          accumulated: accum,
-          nbv: round2(Math.max(asset.salvageValue, asset.cost - accum)),
-        });
-      }
-    }
-    curM += 1;
-    if (curM > 12) { curM = 1; curY += 1; }
-  }
-  return rows;
+  const monthly = round2(depreciable / asset.usefulLifeMonths);
+  return round2(Math.min(monthly, remaining));
 }
 
 export interface DepreciationPlanItem {
@@ -354,18 +375,11 @@ export function buildDisposalPlan(
 
 /* ------------------------- الموظفون والرواتب ------------------------- */
 
-export function computePayrollLine(
-  employee: Employee,
-  adj?: { overtime?: number; bonus?: number; absenceDeduction?: number; advanceDeduction?: number; note?: string },
-): PayrollLine {
+export function computePayrollLine(employee: Employee): PayrollLine {
   const baseSalary = round2(employee.baseSalary);
   const allowances = round2(employee.allowances);
-  const overtime = round2(Math.max(0, adj?.overtime ?? 0));
-  const bonus = round2(Math.max(0, adj?.bonus ?? 0));
-  const gross = round2(baseSalary + allowances + overtime + bonus);
-  const absenceDeduction = round2(Math.max(0, adj?.absenceDeduction ?? 0));
-  const advanceDeduction = round2(Math.max(0, adj?.advanceDeduction ?? 0));
-  const deductions = round2(employee.deductions + absenceDeduction + advanceDeduction);
+  const gross = round2(baseSalary + allowances);
+  const deductions = round2(employee.deductions);
   const net = round2(gross - deductions);
   return {
     employeeId: employee.id,
@@ -373,14 +387,9 @@ export function computePayrollLine(
     name: employee.name,
     baseSalary,
     allowances,
-    ...(overtime > 0 ? { overtime } : {}),
-    ...(bonus > 0 ? { bonus } : {}),
     gross,
     deductions,
-    ...(absenceDeduction > 0 ? { absenceDeduction } : {}),
-    ...(advanceDeduction > 0 ? { advanceDeduction } : {}),
     net,
-    ...(adj?.note?.trim() ? { note: adj.note.trim() } : {}),
     ...(employee.costCenter ? { costCenter: employee.costCenter } : {}),
   };
 }
@@ -391,31 +400,24 @@ export function validatePayrollLines(lines: PayrollLine[]): string[] {
     errs.push("لا يوجد موظفون نشطون لإنشاء مسيّر الرواتب.");
     return errs;
   }
-  const seenEmployees = new Set<string>();
+  const seen = new Set<string>();
   for (const line of lines) {
-    if (!line.employeeId || seenEmployees.has(line.employeeId)) {
+    if (seen.has(line.employeeId)) {
       errs.push(`الموظف «${line.name}» مكرر في مسيّر الرواتب.`);
-      continue;
     }
-    seenEmployees.add(line.employeeId);
-    const overtime = line.overtime ?? 0;
-    const bonus = line.bonus ?? 0;
-    const absence = line.absenceDeduction ?? 0;
-    const advance = line.advanceDeduction ?? 0;
-    const values = [line.baseSalary, line.allowances, overtime, bonus, line.gross, line.deductions, absence, advance, line.net];
-    if (values.some((value) => !Number.isFinite(value) || value < 0)) {
-      errs.push(`توجد قيمة راتب أو استقطاع غير صالحة للموظف «${line.name}».`);
-      continue;
+    seen.add(line.employeeId);
+    const expectedGross = round2(
+      line.baseSalary + line.allowances + (line.overtime ?? 0) + (line.bonus ?? 0),
+    );
+    if (Math.abs(round2(line.gross) - expectedGross) > 0.01) {
+      errs.push(`إجمالي مستحقات الموظف «${line.name}» غير مطابق لمجموع البنود.`);
     }
-    const expectedGross = round2(line.baseSalary + line.allowances + overtime + bonus);
-    if (Math.abs(expectedGross - line.gross) > 0.01) {
-      errs.push(`إجمالي المستحقات للموظف «${line.name}» لا يطابق مكوناته.`);
+    const expectedNet = round2(line.gross - line.deductions);
+    if (Math.abs(round2(line.net) - expectedNet) > 0.01) {
+      errs.push(`صافي راتب الموظف «${line.name}» غير مطابق لمعادلة (الإجمالي − الاستقطاعات).`);
     }
-    if (line.deductions + 0.005 < absence + advance) {
-      errs.push(`تفاصيل الاستقطاعات للموظف «${line.name}» تتجاوز إجمالي الاستقطاعات.`);
-    }
-    if (Math.abs(round2(line.gross - line.deductions) - line.net) > 0.01) {
-      errs.push(`صافي راتب الموظف «${line.name}» لا يطابق المستحقات بعد الاستقطاعات.`);
+    if (!Number.isFinite(line.net) || line.net < 0) {
+      errs.push(`صافي راتب الموظف «${line.name}» سالب أو غير صالح.`);
     }
   }
   const totalNet = round2(lines.reduce((s, l) => s + l.net, 0));

@@ -28,12 +28,11 @@ export interface CompanyProfile {
   closedThrough?: string;
   defaultTaxRate?: number;
   taxNumber?: string;
-  logoDataUrl?: string;
-  stampDataUrl?: string;
-  invoiceFooter?: string;
   branch: string;
   user: string;
   role: string;
+  logoDataUrl?: string;
+  invoiceFooter?: string;
 }
 
 export interface Branch {
@@ -190,8 +189,8 @@ export interface SourceDocument {
   targetAccountCode?: string;
   targetAccountName?: string;
   allocations?: { entryId: string; entryNo: string; amount: number }[];
-  costCenter?: string;
   salesRep?: string;
+  costCenter?: string;
   attachment?: string;
   lines: SourceDocumentLine[];
 }
@@ -250,6 +249,8 @@ export interface Item {
   prevSold: number;
   active?: boolean;
   altUnits?: ItemAltUnit[];
+  /** Owning business activity ID for strict per-activity isolation. */
+  activityId?: string;
 }
 
 export interface Warehouse {
@@ -328,7 +329,6 @@ export interface PayrollLine {
   absenceDeduction?: number;
   advanceDeduction?: number;
   net: number;
-  note?: string;
   costCenter?: string;
   paid?: boolean;
   paidAt?: string;
@@ -347,7 +347,6 @@ export interface PayrollRun {
   paidAmount?: number;
   accrualEntryId: string;
   paymentEntryId?: string;
-  reversedEntryId?: string;
   paidFromAccount?: string;
   paidAt?: string;
 }

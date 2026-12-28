@@ -1,16 +1,39 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Download, Factory, Play, Plus, Power, Printer, Search, Trash2 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, ErrorList, Field, Panel, inputCls } from "@/components/ui/ui";
+import {
+  countHiddenOtherActivityItems,
+  filterItemsByActivity,
+} from "@/lib/activity-isolation";
+import { loadAllItemMeta } from "@/lib/items-pos-store";
 import { downloadCsv } from "@/lib/reports";
 import { CURRENCIES, fmtDate, localISODate } from "@/lib/format";
 
 interface CompDraft { itemCode: string; quantity: string }
 
 export function ManufacturingManager() {
-  const { items, warehouses, boms, productionOrders, company, money, addBom, setBomActive, executeProductionOrder, openModal, toast } = useApp();
+  const { activeCompanyId, businessProfile, items, warehouses, boms, productionOrders, company, money, addBom, setBomActive, executeProductionOrder, openModal, toast } = useApp();
+  const [metaRev, setMetaRev] = useState(0);
+  useEffect(() => {
+    const sync = () => setMetaRev((v) => v + 1);
+    window.addEventListener("mizan-item-meta-updated", sync);
+    return () => window.removeEventListener("mizan-item-meta-updated", sync);
+  }, []);
+  const itemMeta = useMemo(() => {
+    void metaRev;
+    return loadAllItemMeta(activeCompanyId);
+  }, [activeCompanyId, metaRev]);
+  const scopedItems = useMemo(
+    () => filterItemsByActivity(items, itemMeta, businessProfile.id),
+    [items, itemMeta, businessProfile.id],
+  );
+  const hiddenOtherCount = useMemo(
+    () => countHiddenOtherActivityItems(items, itemMeta, businessProfile.id),
+    [items, itemMeta, businessProfile.id],
+  );
   const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -87,7 +110,12 @@ export function ManufacturingManager() {
         </div>
       </header>
 
-      <Panel className="no-print" title="إنشاء قائمة مواد (BOM)" icon={<Plus size={16} className="text-blue-mid" />} bodyClass="p-4 space-y-3">
+      <Panel
+        className="no-print"
+        title={hiddenOtherCount > 0 ? `إنشاء قائمة مواد (BOM) · معزول (${hiddenOtherCount} مخفي)` : "إنشاء قائمة مواد (BOM)"}
+        icon={<Plus size={16} className="text-blue-mid" />}
+        bodyClass="p-4 space-y-3"
+      >
         <ErrorList errors={errors} />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <Field label="رمز القائمة"><input value={code} onChange={(e) => setCode(e.target.value)} className={`${inputCls} num`} placeholder="BOM-01" /></Field>
@@ -95,7 +123,7 @@ export function ManufacturingManager() {
           <Field label="الصنف النهائي">
             <select value={finishedItemCode} onChange={(e) => setFinishedItemCode(e.target.value)} className={inputCls}>
               <option value="">اختر المنتج النهائي…</option>
-              {items.map((it) => <option key={it.code} value={it.code}>{it.code} – {it.name}</option>)}
+              {scopedItems.map((it) => <option key={it.code} value={it.code}>{it.code} – {it.name}</option>)}
             </select>
           </Field>
           <Field label="الكمية الناتجة لكل دفعة"><input type="number" min="0" step="any" value={outputQty} onChange={(e) => setOutputQty(e.target.value)} className={`${inputCls} num`} /></Field>
@@ -108,7 +136,7 @@ export function ManufacturingManager() {
             <div key={idx} className="flex flex-wrap items-center gap-2">
               <select value={comp.itemCode} onChange={(e) => setComponents((prev) => prev.map((c, i) => i === idx ? { ...c, itemCode: e.target.value } : c))} className={`${inputCls} min-w-[220px] flex-1`}>
                 <option value="">اختر مادة خام…</option>
-                {items.filter((it) => it.code !== finishedItemCode).map((it) => <option key={it.code} value={it.code}>{it.code} – {it.name} ({money(it.cost)})</option>)}
+                {scopedItems.filter((it) => it.code !== finishedItemCode).map((it) => <option key={it.code} value={it.code}>{it.code} – {it.name} ({money(it.cost)})</option>)}
               </select>
               <input type="number" min="0" step="any" value={comp.quantity} onChange={(e) => setComponents((prev) => prev.map((c, i) => i === idx ? { ...c, quantity: e.target.value } : c))} className={`${inputCls} num w-28`} placeholder="الكمية" />
               <Btn size="sm" variant="ghost" disabled={components.length <= 1} onClick={() => setComponents((prev) => prev.filter((_, i) => i !== idx))}><Trash2 size={14} className="text-bad" /></Btn>

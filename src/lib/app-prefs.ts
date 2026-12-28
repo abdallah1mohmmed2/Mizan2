@@ -8,24 +8,24 @@ export interface QuickActionDef {
 }
 
 export const QUICK_ACTION_CATALOG: QuickActionDef[] = [
-  { id: "simple-entry", label: "قيد بسيط / حوالة", category: "مالية", href: "/transfers", color: "bg-surface-2 text-ink border border-line hover:border-accent/50" },
-  { id: "journal-modal", label: "قيد مركب", category: "مالية", modal: "journal", color: "bg-surface-2 text-ink border border-line hover:border-accent/50" },
-  { id: "sale-modal", label: "فاتورة بيع", category: "مبيعات ومخزون", modal: "sale", color: "bg-ok-soft text-ok border border-ok-border hover:brightness-110" },
-  { id: "purchase-modal", label: "فاتورة شراء", category: "مبيعات ومخزون", modal: "purchase", color: "bg-blue-soft text-blue-mid border border-accent/30 hover:brightness-110" },
-  { id: "receipt-modal", label: "سند قبض", category: "مالية", modal: "receipt", color: "bg-ok-soft text-ok border border-ok-border hover:brightness-110" },
-  { id: "payment-modal", label: "سند صرف", category: "مالية", modal: "payment", color: "bg-bad-soft text-bad border border-bad-border hover:brightness-110" },
-  { id: "pos", label: "الكاشير (POS)", category: "مبيعات ومخزون", href: "/pos", color: "bg-accent text-accent-ink border border-accent hover:bg-accent-hover" },
-  { id: "metering", label: "مقاس / تمتير جديد", category: "مبيعات ومخزون", href: "/metering", color: "bg-blue-soft text-blue-mid border border-accent/30 hover:brightness-110" },
-  { id: "quotes", label: "عرض سعر / طلبية", category: "مبيعات ومخزون", href: "/quotes", color: "bg-surface-2 text-ink border border-line hover:border-accent/50" },
-  { id: "fx-exchange", label: "صرف عملات", category: "مالية", href: "/transfers?tab=fx", color: "bg-surface-2 text-ink border border-line hover:border-accent/50" },
-  { id: "remittance", label: "حوالة جديدة", category: "مالية", href: "/transfers?tab=remittance", color: "bg-surface-2 text-ink border border-line hover:border-accent/50" },
-  { id: "cash-banks", label: "الصناديق والبنوك", category: "مالية", href: "/cash-banks", color: "bg-ok-soft text-ok border border-ok-border hover:brightness-110" },
-  { id: "parties", label: "العملاء والموردون", category: "مالية", href: "/parties", color: "bg-blue-soft text-blue-mid border border-accent/30 hover:brightness-110" },
-  { id: "reports", label: "التقارير المالية", category: "تقارير", href: "/reports", color: "bg-surface-2 text-ink border border-line hover:border-accent/50" },
-  { id: "inventory", label: "المخزون والجرد", category: "مبيعات ومخزون", href: "/inventory", color: "bg-warn-soft text-warn border border-warn-border hover:brightness-110" },
-  { id: "audit-tools", label: "تحديث الأسعار والتدقيق", category: "أدوات", href: "/audit-tools", color: "bg-bad-soft text-bad border border-bad-border hover:brightness-110" },
-  { id: "payroll", label: "الموظفون والرواتب", category: "أدوات", href: "/payroll", color: "bg-surface-2 text-ink border border-line hover:border-accent/50" },
-  { id: "trash", label: "سلة المحذوفات", category: "أدوات", href: "/trash", color: "bg-surface-2 text-muted border border-line hover:text-ink" },
+  { id: "simple-entry", label: "قيد بسيط وحوالة", category: "مالية", href: "/transfers", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "journal-modal", label: "قيد مركب", category: "مالية", modal: "journal", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "sale-modal", label: "فاتورة بيع جديدة", category: "مبيعات ومخزون", modal: "sale", color: "bg-surface text-ink border border-line hover:border-accent/60 hover:bg-surface-2" },
+  { id: "purchase-modal", label: "فاتورة شراء جديدة", category: "مبيعات ومخزون", modal: "purchase", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "receipt-modal", label: "سند قبض", category: "مالية", modal: "receipt", color: "bg-surface text-ink border border-line hover:border-ok-border hover:bg-surface-2" },
+  { id: "payment-modal", label: "سند صرف", category: "مالية", modal: "payment", color: "bg-surface text-ink border border-line hover:border-bad-border hover:bg-surface-2" },
+  { id: "pos", label: "نقطة البيع (POS)", category: "مبيعات ومخزون", href: "/pos", color: "bg-accent text-accent-ink border border-accent hover:bg-accent-hover" },
+  { id: "metering", label: "مقاس / تمتير جديد", category: "مبيعات ومخزون", href: "/metering", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "quotes", label: "عرض سعر / طلبية", category: "مبيعات ومخزون", href: "/quotes", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "fx-exchange", label: "صرف عملات", category: "مالية", href: "/transfers?tab=fx", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "remittance", label: "حوالة جديدة", category: "مالية", href: "/transfers?tab=remittance", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "cash-banks", label: "الصناديق والبنوك", category: "مالية", href: "/cash-banks", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "parties", label: "العملاء والموردون", category: "مالية", href: "/parties", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "reports", label: "التقارير المالية", category: "تقارير", href: "/reports", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "inventory", label: "المخزون والجرد", category: "مبيعات ومخزون", href: "/inventory", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "audit-tools", label: "تحديث الأسعار والتدقيق", category: "أدوات", href: "/audit-tools", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "payroll", label: "الموظفون والرواتب", category: "أدوات", href: "/payroll", color: "bg-surface text-ink border border-line hover:border-line-strong hover:bg-surface-2" },
+  { id: "trash", label: "سلة المحذوفات", category: "أدوات", href: "/trash", color: "bg-surface text-muted border border-line hover:text-ink hover:bg-surface-2" },
 ];
 
 export const DEFAULT_QUICK_ACTION_IDS: string[] = [
@@ -96,15 +96,15 @@ export const DEFAULT_PRINT_SETTINGS: PrintAndBehaviorSettings = {
 
 export interface ThemeSettings {
   mode: "light" | "dark";
-  font: "Cairo" | "Tajawal" | "Segoe UI" | "system-ui";
+  font: "IBM Plex Sans Arabic" | "Cairo" | "Tajawal" | "Segoe UI" | "system-ui";
   accent: string;
   compact: boolean;
 }
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
-  mode: "dark",
-  font: "Cairo",
-  accent: "#82b4ff",
+  mode: "light",
+  font: "IBM Plex Sans Arabic",
+  accent: "#2563eb",
   compact: false,
 };
 
@@ -123,10 +123,13 @@ export function loadQuickActionIds(): string[] {
   }
 }
 
+export const QUICK_ACTIONS_EVENT = "mizan-quick-actions-changed";
+
 export function saveQuickActionIds(ids: string[]): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem("mizan-quick-actions-9", JSON.stringify(ids.slice(0, 9)));
+    window.dispatchEvent(new Event(QUICK_ACTIONS_EVENT));
   } catch {
     // Ignore storage quota.
   }
@@ -220,17 +223,17 @@ function contrastInkForHex(hex: string): string {
 export function applyThemeToDocument(t: ThemeSettings): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  const isDark = t.mode !== "light";
+  const isDark = t.mode === "dark";
   root.classList.toggle("dark", isDark);
   root.classList.toggle("mizan-dark", isDark);
   root.classList.toggle("mizan-light", !isDark);
   root.dataset.theme = isDark ? "dark" : "light";
-  root.style.setProperty("--font-sans", `"${t.font}", "Cairo", "Tajawal", system-ui, sans-serif`);
-  const accent = isDark && t.accent === "#0b2554" ? "#82b4ff" : t.accent;
-  if (accent && accent !== (isDark ? "#82b4ff" : "#1e56a8")) {
-    root.style.setProperty("--c-accent", accent);
-    root.style.setProperty("--c-accent-hover", accent);
-    root.style.setProperty("--c-accent-ink", contrastInkForHex(accent));
+  root.style.setProperty("--font-sans", `"${t.font}", "IBM Plex Sans Arabic", "Cairo", system-ui, sans-serif`);
+  const isDefaultAccent = !t.accent || t.accent === "#82b4ff" || t.accent === "#60a5fa" || t.accent === "#0b2554" || t.accent === "#1e56a8" || t.accent === "#1d4ed8" || t.accent === "#2563eb";
+  if (!isDefaultAccent) {
+    root.style.setProperty("--c-accent", t.accent);
+    root.style.setProperty("--c-accent-hover", t.accent);
+    root.style.setProperty("--c-accent-ink", contrastInkForHex(t.accent));
   } else {
     root.style.removeProperty("--c-accent");
     root.style.removeProperty("--c-accent-hover");

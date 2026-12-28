@@ -18,6 +18,7 @@ import { Toasts } from "../ui/ui";
 import { OfflineIndicator, ServiceWorkerRegistrar } from "./PwaControls";
 import { CloudAuthProvider } from "../cloud/CloudAuthProvider";
 import { applyThemeToDocument, loadThemeSettings } from "@/lib/app-prefs";
+import { OnboardingWizard } from "../onboarding/OnboardingWizard";
 
 function BottomNav() {
   const path = usePathname();
@@ -27,7 +28,7 @@ function BottomNav() {
   return (
     <nav
       aria-label="التنقل السريع"
-      className="no-print fixed inset-x-0 bottom-0 z-40 flex items-end border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden"
+      className="no-print glass-surface fixed inset-x-0 bottom-0 z-40 flex items-end border-t pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_28px_-12px_rgba(15,23,42,0.14)] lg:hidden"
     >
       <Link href="/" className={tab(path === "/")}><LayoutDashboard size={20} />لوحة التحكم</Link>
       <Link href="/journal" className={tab(path === "/journal")}><BookOpen size={20} />القيود</Link>
@@ -35,9 +36,9 @@ function BottomNav() {
         <button
           onClick={() => setQuickSheet(true)}
           aria-label="عملية جديدة"
-          className="-mt-5 grid h-13 w-13 place-items-center rounded-full bg-accent text-accent-ink shadow-lg ring-4 ring-paper transition-transform active:scale-95"
+          className="btn-3d-primary -mt-5 grid h-14 w-14 place-items-center rounded-full ring-4 ring-paper"
         >
-          <Plus size={25} strokeWidth={2.4} />
+          <Plus size={25} strokeWidth={2.5} />
         </button>
       </div>
       <button onClick={() => setAssistant(true)} className={tab(false)}><Bot size={20} />المساعد</button>
@@ -70,18 +71,18 @@ function QuickSheet() {
     { k: "new-metering", l: "مقاس جديد", i: <Ruler size={20} /> },
   ] as const;
   return (
-    <div className="no-print fixed inset-0 z-[55] flex items-end bg-black/65 backdrop-blur-[2px] lg:hidden" onMouseDown={(e) => e.target === e.currentTarget && setQuickSheet(false)}>
-      <div className="anim-sheet scroll-thin max-h-[82dvh] w-full overflow-y-auto rounded-t-2xl border-t border-line bg-surface p-4 pb-8 shadow-2xl">
+    <div className="no-print fixed inset-0 z-[55] flex items-end bg-[var(--c-overlay)] backdrop-blur-md lg:hidden" onMouseDown={(e) => e.target === e.currentTarget && setQuickSheet(false)}>
+      <div className="anim-sheet glass-modal scroll-thin max-h-[82dvh] w-full overflow-y-auto rounded-t-[26px] p-4 pb-8">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-base font-extrabold text-ink">الإدخال السريع</h2>
-          <button onClick={() => setQuickSheet(false)} aria-label="إغلاق" className="rounded-md p-1.5 text-muted hover:bg-surface-2 hover:text-ink"><X size={18} /></button>
+          <button onClick={() => setQuickSheet(false)} aria-label="إغلاق" className="rounded-xl p-1.5 text-muted hover:bg-surface-2 hover:text-ink"><X size={18} /></button>
         </div>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-2.5">
           {items.map((it) => (
             <button
               key={it.k}
               onClick={() => openModal({ kind: it.k })}
-              className="flex flex-col items-center gap-1.5 rounded-xl border border-line bg-surface-2 px-1.5 py-3 text-center text-[11px] font-bold text-ink transition-colors hover:border-accent/50 active:bg-blue-soft"
+              className="surface-card flex flex-col items-center gap-1.5 rounded-2xl px-1.5 py-3.5 text-center text-[11px] font-bold text-ink transition-all hover:border-accent/40 active:scale-[0.96]"
             >
               <span className="text-accent">{it.i}</span>
               <span className="leading-tight">{it.l}</span>
@@ -94,22 +95,23 @@ function QuickSheet() {
 }
 
 function Frame({ children }: { children: ReactNode }) {
+  const path = usePathname();
   const { storageReady, storageError } = useApp();
   useEffect(() => {
     applyThemeToDocument(loadThemeSettings());
   }, []);
   if (!storageReady || storageError) {
     return (
-      <main dir="rtl" className="grid min-h-dvh place-items-center bg-paper p-6 text-center">
-        <section className="w-full max-w-lg rounded-xl border border-line bg-surface p-6 shadow-xl">
+      <main dir="rtl" className="app-backdrop grid min-h-dvh place-items-center p-6 text-center">
+        <section className="glass-modal w-full max-w-lg rounded-[24px] p-7">
           <h1 className="text-xl font-extrabold text-ink">ميزان الذكي</h1>
           {!storageReady ? (
-            <div className="mt-4 space-y-2">
+            <div className="mt-4 space-y-2.5">
               <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-line border-t-accent" aria-hidden="true" />
               <p className="text-sm text-muted">جارٍ استعادة بياناتك من التخزين المحلي…</p>
             </div>
           ) : (
-            <div role="alert" className="mt-4 rounded-lg border border-bad-border bg-bad-soft p-4 text-sm leading-7 text-bad">
+            <div role="alert" className="mt-4 rounded-2xl border border-bad-border bg-bad-soft p-4 text-sm leading-7 text-bad">
               <strong className="block">تعذر الوصول الآمن إلى البيانات المحلية</strong>
               <span>{storageError}</span>
               <p className="mt-2 text-ink/90">أوقفنا شاشة العمليات حتى لا تُدخل بيانات قد لا تُحفظ. لا تمسح بيانات المتصفح قبل أخذ نسخة احتياطية أو مراجعة المشكلة.</p>
@@ -121,16 +123,11 @@ function Frame({ children }: { children: ReactNode }) {
   }
   return (
     <>
-      <div id="app-root" className="flex min-h-dvh bg-paper text-ink">
+      <div id="app-root" className="app-backdrop flex min-h-dvh text-ink">
         <Sidebar />
         <div className="flex min-w-0 flex-1 flex-col">
           <Topbar />
-          <div className="no-print flex flex-wrap items-center justify-center gap-x-4 gap-y-0.5 border-b border-line/70 bg-surface/60 px-3 py-1 text-center text-[11px] font-semibold">
-            <span className="text-warn">نسخة تطوير – راجع البيانات قبل استخدامها محاسبياً</span>
-            <span className="text-line-strong" aria-hidden="true">·</span>
-            <span role="status" aria-live="polite" className="text-ok">التخزين المحلي نشط – تُحفظ التغييرات على هذا الجهاز</span>
-          </div>
-          <main className="flex-1 px-3 pb-28 pt-4 md:px-6 lg:pb-8">{children}</main>
+          <main key={path} className="anim-page-in flex-1 px-4 pb-28 pt-5 md:px-7 lg:pb-12 lg:pt-6">{children}</main>
         </div>
         <BottomNav />
       </div>
@@ -138,6 +135,7 @@ function Frame({ children }: { children: ReactNode }) {
       <CommandPalette />
       <AssistantDrawer />
       <ModalHost />
+      <OnboardingWizard />
       <Toasts />
       <OfflineIndicator />
       <ServiceWorkerRegistrar />

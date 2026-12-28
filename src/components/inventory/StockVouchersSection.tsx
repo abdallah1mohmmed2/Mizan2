@@ -7,6 +7,7 @@ import { Badge, Btn, Field, Modal, inputCls } from "@/components/ui/ui";
 import type { JEntry, SourceDocumentLine } from "@/lib/demo-data";
 import { fmtDate, fmtMoney, localISODate, round2 } from "@/lib/format";
 import { itemWarehouseBalance } from "@/lib/inventory";
+import { filterItemsByActivity } from "@/lib/activity-isolation";
 import { getEffectiveAltUnits, type ItemExtendedMeta } from "@/lib/items-pos-store";
 import { consumePendingPreAction } from "@/lib/quick-forms-store";
 import { downloadCsv } from "@/lib/reports";
@@ -15,9 +16,12 @@ type VoucherRow = { itemCode: string; unit: string; qty: string };
 const emptyRow = (): VoucherRow => ({ itemCode: "", unit: "", qty: "1" });
 
 export function StockVouchersSection({ itemMeta }: { itemMeta: Record<string, ItemExtendedMeta> }) {
-  const { items, warehouses, entries, accounts, company, submitEntry, reverseEntry, openModal, toast } = useApp();
+  const { items, warehouses, entries, accounts, company, businessProfile, submitEntry, reverseEntry, openModal, toast } = useApp();
   const activeWh = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
-  const activeItems = useMemo(() => items.filter((i) => i.active !== false), [items]);
+  const activeItems = useMemo(
+    () => filterItemsByActivity(items, itemMeta, businessProfile.id).filter((i) => i.active !== false),
+    [items, itemMeta, businessProfile.id],
+  );
 
   // Voucher state
   const [stockAction, setStockAction] = useState<"stockIn" | "stockOut">("stockIn");

@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle, ArrowLeftRight, Bell, BookOpen, Bot, Building2, ChevronDown, ClipboardCheck, Cloud, Coins,
-  FileSpreadsheet, GitBranch, Info, Keyboard, Landmark, Menu, Moon, PackageCheck, PackagePlus, Plus, Receipt,
+  FileSpreadsheet, GitBranch, Info, Keyboard, Landmark, LogOut, Menu, Moon, PackageCheck, PackagePlus, Plus, Receipt,
   RotateCcw, Ruler, Search, Send, Settings, ShieldCheck, ShoppingCart, Sun, UserPlus, WalletCards, XCircle,
 } from "lucide-react";
 import { useApp } from "../AppProvider";
@@ -127,9 +128,9 @@ function NewMenu() {
         onClick={() => setOpen(!open)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-accent px-3.5 text-sm font-bold text-accent-ink transition-colors hover:bg-accent-hover"
+        className="btn-3d-primary inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-sm font-bold"
       >
-        <Plus size={16} strokeWidth={2.4} /> جديد <ChevronDown size={14} />
+        <Plus size={16} strokeWidth={2.5} /> جديد <ChevronDown size={14} />
       </button>
       {open && (
         <div role="menu" className="scroll-thin anim-pop absolute end-0 top-full z-50 mt-2 max-h-[80dvh] w-72 overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-2xl">
@@ -264,8 +265,9 @@ function Notifications() {
 }
 
 function ProfileMenu() {
+  const router = useRouter();
   const { open, setOpen, ref } = usePopover();
-  const { openModal, company } = useApp();
+  const { openModal, company, openOnboardingWizard } = useApp();
   const initials = (company.user || "م").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join(" ");
   return (
     <div ref={ref} className="md:relative">
@@ -302,6 +304,19 @@ function ProfileMenu() {
             <button onClick={() => { setOpen(false); openModal({ kind: "shortcuts" }); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-semibold text-ink hover:bg-surface-2">
               <span className="text-accent"><Keyboard size={15} /></span>اختصارات لوحة المفاتيح
             </button>
+            <div className="my-1 border-t border-line" />
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                router.push("/");
+                openOnboardingWizard();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-bold text-bad transition-colors hover:bg-bad-soft"
+            >
+              <LogOut size={15} />
+              <span>تسجيل الخروج (اختيار قسم)</span>
+            </button>
           </div>
         </div>
       )}
@@ -311,7 +326,7 @@ function ProfileMenu() {
 
 function CompanyChip() {
   const { open, setOpen, ref } = usePopover();
-  const { company, companies, activeCompanyId, switchCompanyWorkspace, toast } = useApp();
+  const { company, companies, workspaceCompanyId: activeCompanyId, switchCompanyWorkspace, toast } = useApp();
   return (
     <div ref={ref} className="relative hidden xl:block">
       <button onClick={() => setOpen(!open)} className="flex h-9 items-center gap-2 rounded-lg border border-line bg-surface-2 px-2.5 text-start transition-colors hover:border-line-strong hover:bg-surface-3">
@@ -361,38 +376,53 @@ function CompanyChip() {
 }
 
 export function Topbar() {
-  const { setMobileNav, setPalette, setAssistant } = useApp();
+  const router = useRouter();
+  const { setMobileNav, setPalette, setAssistant, openOnboardingWizard } = useApp();
   const { user } = useCloudAuth();
   return (
-    <header className="no-print sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface/95 px-3 backdrop-blur md:px-5">
+    <header className="no-print glass-surface sticky top-0 z-40 flex h-16 shrink-0 items-center gap-3 border-b px-4 md:px-6">
       <IconBtn label="فتح القائمة" onClick={() => setMobileNav(true)} className="lg:hidden"><Menu size={20} /></IconBtn>
-      <div className="lg:hidden"><Logo compact dark={false} /></div>
+      <div className="lg:hidden"><Logo compact /></div>
       <CompanyChip />
       <button
         onClick={() => setPalette(true)}
         aria-label="بحث شامل"
-        className="mx-1 flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-line bg-surface-2 px-3 text-start text-sm text-muted transition-colors hover:border-line-strong md:max-w-md"
+        className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full border border-line bg-surface/80 px-4 text-start text-[13px] text-muted shadow-[0_2px_10px_-4px_rgba(15,23,42,0.06)] transition-all hover:border-accent/40 hover:bg-surface md:max-w-sm"
       >
-        <Search size={15} className="shrink-0" />
-        <span className="truncate">بحث شامل: قيد، عميل، حساب، صنف…</span>
-        <kbd dir="ltr" className="ms-auto hidden rounded border border-line bg-surface px-1.5 text-[10px] text-muted md:block">Ctrl K</kbd>
+        <Search size={14} className="shrink-0 text-accent/80" />
+        <span className="truncate">ابحث عن قيد أو عميل أو صنف…</span>
+        <kbd dir="ltr" className="ms-auto hidden rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-muted md:block">Ctrl K</kbd>
       </button>
-      <div className="ms-auto flex items-center gap-1">
+      <div className="ms-auto flex items-center gap-1.5">
         <PWAInstallButton />
         <NewMenu />
         <CurrencyMenu />
+        <div className="mx-0.5 hidden h-5 w-px bg-line sm:block" aria-hidden="true" />
         <ThemeToggle />
         <Link
           href="/cloud"
           aria-label="المزامنة السحابية"
           title={user ? `متصل سحابياً: ${user.email || user.displayName}` : "المزامنة السحابية (اختيارية)"}
-          className="relative grid h-9 w-9 place-items-center rounded-lg text-sub transition-colors hover:bg-surface-2 hover:text-ink"
+          className="relative grid h-9 w-9 place-items-center rounded-xl text-sub transition-colors hover:bg-surface-2 hover:text-ink"
         >
-          <Cloud size={18} className={user ? "text-ok" : "text-muted"} />
+          <Cloud size={17} className={user ? "text-ok" : "text-muted"} />
           {user && <span className="absolute bottom-1.5 end-1.5 h-2 w-2 rounded-full bg-ok ring-2 ring-surface" />}
         </Link>
-        <IconBtn label="المساعد المحاسبي الذكي (Alt+A)" onClick={() => setAssistant(true)}><Bot size={19} className="text-accent" /></IconBtn>
+        <IconBtn label="المساعد المحاسبي (Alt+A)" onClick={() => setAssistant(true)}><Bot size={18} className="text-muted hover:text-ink" /></IconBtn>
         <Notifications />
+        <button
+          type="button"
+          onClick={() => {
+            router.push("/");
+            openOnboardingWizard();
+          }}
+          title="تسجيل الخروج والرجوع إلى قائمة اختيار الأقسام"
+          aria-label="تسجيل الخروج"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-bad-border/70 bg-bad-soft/80 px-2.5 text-xs font-bold text-bad transition-all hover:bg-bad-soft hover:shadow-xs sm:px-3"
+        >
+          <LogOut size={15} className="shrink-0" />
+          <span className="hidden sm:inline">تسجيل الخروج</span>
+        </button>
         <ProfileMenu />
       </div>
     </header>

@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, Field, Modal, inputCls } from "@/components/ui/ui";
-import { buildStockOpeningEntry, buildTotalBalanceMap, buildWarehouseBalanceMap, lowStockItems } from "@/lib/inventory";
+import { buildStockOpeningEntry, buildTotalBalanceMap, buildWarehouseBalanceMap, itemWarehouseBalance, lowStockItems } from "@/lib/inventory";
 import { CURRENCIES, fmtDate, fmtMoney, localISODate } from "@/lib/format";
 import {
   exportItemsCsv, formatStockInAltUnits, generateBarcode, getEffectiveAltUnits, getItemMovements,
@@ -19,7 +19,18 @@ import { CategoryManagerModal } from "./CategoryManagerModal";
 import { EditItemModal } from "./EditItemModal";
 import { LongPressCard, LongPressTableRow } from "./LongPressItemEntries";
 import { QuickUnitModal } from "./QuickUnitModal";
+import {
+  countHiddenOtherActivityItems,
+  filterItemsByActivity,
+} from "@/lib/activity-isolation";
+import { SectionProfileBanner } from "./SectionProfileBanner";
 import { StockVouchersSection } from "./StockVouchersSection";
+import {
+  formatItemSpecsSummary,
+  getSectionUiConfig,
+  type ItemsExtraColumnKey,
+  type ItemsOptionalSectionFlags,
+} from "@/lib/section-ui-config";
 
 type Mode = "items" | "inventory";
 type ItemFilter = "all" | "low" | "out" | "loss" | "inactive";
@@ -33,17 +44,22 @@ function readImageAsDataUrl(file: File, onLoad: (url: string) => void) {
 export function InventoryManager({ mode }: { mode: Mode }) {
   const {
     activeCompanyId, items, warehouses, entries, company,
-    addItem, updateItem, addWarehouse, openModal, toast, storageReady, storageError,
+    addItem, updateItem, addWarehouse, openModal, toast, storageReady, storageError, businessProfile,
   } = useApp();
 
+  const sectionCfg = useMemo(() => getSectionUiConfig(businessProfile), [businessProfile]);
   const [itemMeta, setItemMeta] = useState<Record<string, ItemExtendedMeta>>(() => loadAllItemMeta(activeCompanyId));
-  const [unitCatalog, setUnitCatalog] = useState<string[]>(() => loadUnitCatalog(activeCompanyId));
-  const [categoryCatalog, setCategoryCatalog] = useState<string[]>(() => loadCategoryCatalog(activeCompanyId));
+  const [unitCatalog, setUnitCatalog] = useState<string[]>(() =>
+    loadUnitCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedUnits),
+  );
+  const [categoryCatalog, setCategoryCatalog] = useState<string[]>(() =>
+    loadCategoryCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories),
+  );
   useEffect(() => {
     const sync = () => {
       setItemMeta(loadAllItemMeta(activeCompanyId));
-      setUnitCatalog(loadUnitCatalog(activeCompanyId));
-      setCategoryCatalog(loadCategoryCatalog(activeCompanyId));
+      setUnitCatalog(loadUnitCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedUnits));
+      setCategoryCatalog(loadCategoryCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories));
     };
     const t = window.setTimeout(sync, 0);
     window.addEventListener("mizan-categories-updated", sync);
@@ -53,7 +69,17 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       window.removeEventListener("mizan-categories-updated", sync);
       window.removeEventListener("mizan-item-meta-updated", sync);
     };
-  }, [activeCompanyId]);
+  }, [activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories, sectionCfg.items.suggestedUnits]);
+
+  // Strict per-activity isolation: items from other activities are NEVER shown here.
+  const scopedItems = useMemo(
+    () => filterItemsByActivity(items, itemMeta, sectionCfg.activityId),
+    [items, itemMeta, sectionCfg.activityId],
+  );
+  const hiddenOtherCount = useMemo(
+    () => countHiddenOtherActivityItems(items, itemMeta, sectionCfg.activityId),
+    [items, itemMeta, sectionCfg.activityId],
+  );
 
   const activeWh = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
 
@@ -61,8 +87,20 @@ export function InventoryManager({ mode }: { mode: Mode }) {
   const [code, setCode] = useState("");
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
-  const [category, setCategory] = useState(() => loadCategoryCatalog(activeCompanyId)[0] ?? "عام");
-  const [unit, setUnit] = useState("قطعة");
+  const [categoryState, setCategoryState] = useState<{ activityId: string; value: string }>(() => ({
+    activityId: sectionCfg.activityId,
+    value: loadCategoryCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories)[0] ?? "عام",
+  }));
+  const category = categoryState.activityId === sectionCfg.activityId
+    ? categoryState.value
+    : (categoryCatalog[0] ?? "عام");
+  const setCategory = (value: string) => setCategoryState({ activityId: sectionCfg.activityId, value });
+  const [unitState, setUnitState] = useState<{ activityId: string; value: string }>(() => ({
+    activityId: sectionCfg.activityId,
+    value: sectionCfg.items.defaultUnit,
+  }));
+  const unit = unitState.activityId === sectionCfg.activityId ? unitState.value : sectionCfg.items.defaultUnit;
+  const setUnit = (value: string) => setUnitState({ activityId: sectionCfg.activityId, value });
   const [cost, setCost] = useState("0");
   const [price, setPrice] = useState("0");
   const [wholesalePrice, setWholesalePrice] = useState("");
@@ -70,6 +108,19 @@ export function InventoryManager({ mode }: { mode: Mode }) {
   const [shelfLocation, setShelfLocation] = useState("");
   const [batchNo, setBatchNo] = useState("");
   const [expiryDate, setExpiryDate] = useState("");
+  const [specsState, setSpecsState] = useState<{ activityId: string; values: Record<string, string> }>({
+    activityId: sectionCfg.activityId,
+    values: {},
+  });
+  const specs = useMemo(
+    () => (specsState.activityId === sectionCfg.activityId ? specsState.values : {}),
+    [specsState, sectionCfg.activityId],
+  );
+  const setSpecField = (key: string, val: string) =>
+    setSpecsState((prev) => ({
+      activityId: sectionCfg.activityId,
+      values: { ...(prev.activityId === sectionCfg.activityId ? prev.values : {}), [key]: val },
+    }));
   const [imageDataUrl, setImageDataUrl] = useState("");
   const [opening, setOpening] = useState("0");
   const [openingWhId, setOpeningWhId] = useState(activeWh[0]?.id ?? "");
@@ -93,46 +144,76 @@ export function InventoryManager({ mode }: { mode: Mode }) {
   const [unitModal, setUnitModal] = useState<{ initialUnit?: AltUnit; editingIndex?: number } | null>(null);
   const [showCatManager, setShowCatManager] = useState(false);
 
-  // Show/Hide toggles for the Quick Add-Item Form (non-essential sections hidden by default)
+  // Show/Hide toggles for the Quick Add-Item Form (defaults adapt automatically per section)
   const [showAddForm, setShowAddForm] = useState(mode === "items");
-  const [secIdentity, setSecIdentity] = useState(false); // الرمز + الصورة
-  const [secPrices, setSecPrices] = useState(false);     // سعر الجملة + الحد الأدنى
-  const [secOpening, setSecOpening] = useState(false);   // الرصيد الافتتاحي + المستودع + حد الطلب
-  const [secShelf, setSecShelf] = useState(false);       // الرف + الدفعة + الصلاحية
-  const [secUnits, setSecUnits] = useState(false);       // وحدات إضافية
-  const allOptionalOpen = secIdentity && secPrices && secOpening && secShelf && secUnits;
+  const [secOverrides, setSecOverrides] = useState<{ activityId: string; flags: Partial<ItemsOptionalSectionFlags> }>({
+    activityId: sectionCfg.activityId,
+    flags: {},
+  });
+  const effSections: ItemsOptionalSectionFlags =
+    secOverrides.activityId === sectionCfg.activityId
+      ? { ...sectionCfg.items.defaultOpenSections, ...secOverrides.flags }
+      : sectionCfg.items.defaultOpenSections;
+  const secIdentity = effSections.identity;
+  const secPrices = effSections.prices;
+  const secOpening = effSections.opening;
+  const secShelf = effSections.shelf;
+  const secUnits = effSections.units;
+  const secSpecs = effSections.specs;
+  const toggleSection = (key: keyof ItemsOptionalSectionFlags) => {
+    setSecOverrides((prev) => {
+      const base = prev.activityId === sectionCfg.activityId ? prev.flags : {};
+      const currentVal = base[key] ?? sectionCfg.items.defaultOpenSections[key];
+      return { activityId: sectionCfg.activityId, flags: { ...base, [key]: !currentVal } };
+    });
+  };
+  const allOptionalOpen =
+    secIdentity &&
+    secPrices &&
+    secOpening &&
+    secShelf &&
+    secUnits &&
+    (sectionCfg.items.customFields.length === 0 || secSpecs);
   const toggleAllOptional = () => {
     const next = !allOptionalOpen;
-    setSecIdentity(next); setSecPrices(next); setSecOpening(next); setSecShelf(next); setSecUnits(next);
+    setSecOverrides({
+      activityId: sectionCfg.activityId,
+      flags: { identity: next, prices: next, opening: next, shelf: next, units: next, specs: next },
+    });
   };
-
-  const categories = useMemo(
-    () => Array.from(new Set([...categoryCatalog, ...items.map((i) => itemMeta[i.code]?.category).filter(Boolean)])) as string[],
-    [categoryCatalog, items, itemMeta],
+  const mergedUnitOptions = useMemo(
+    () => Array.from(new Set([...sectionCfg.items.suggestedUnits, ...unitCatalog])),
+    [sectionCfg.items.suggestedUnits, unitCatalog],
   );
 
+  const categories = useMemo(
+    () => Array.from(new Set([...categoryCatalog, ...scopedItems.map((i) => itemMeta[i.code]?.category).filter(Boolean)])) as string[],
+    [categoryCatalog, scopedItems, itemMeta],
+  );
+  const effCatFilter = catFilter && categories.includes(catFilter) ? catFilter : "";
+
   const balancesMap = useMemo(() => {
-    const totals = buildTotalBalanceMap(entries, items, warehouses);
+    const totals = buildTotalBalanceMap(entries, scopedItems, warehouses);
     const map: Record<string, number> = {};
     for (const [code, bal] of totals) map[code] = bal;
     return map;
-  }, [entries, items, warehouses]);
+  }, [entries, scopedItems, warehouses]);
 
   const whBalancesMaps = useMemo(() => {
     const maps: Record<string, Map<string, number>> = {};
     if (mode === "inventory") {
-      for (const w of activeWh) maps[w.id] = buildWarehouseBalanceMap(entries, items, warehouses, w.id);
+      for (const w of activeWh) maps[w.id] = buildWarehouseBalanceMap(entries, scopedItems, warehouses, w.id);
     }
     return maps;
-  }, [activeWh, entries, items, mode, warehouses]);
+  }, [activeWh, entries, scopedItems, mode, warehouses]);
 
   const [visibleState, setVisibleState] = useState<{ key: string; limit: number }>({ key: "", limit: 60 });
-  const invFilterKey = `${search}|${itemFilter}|${catFilter}`;
+  const invFilterKey = `${sectionCfg.activityId}|${search}|${itemFilter}|${effCatFilter}`;
   const visibleLimit = visibleState.key === invFilterKey ? visibleState.limit : 60;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
+    return scopedItems.filter((item) => {
       const bal = balancesMap[item.code] ?? 0;
       const meta = itemMeta[item.code];
       if (itemFilter === "inactive") { if (item.active !== false) return false; }
@@ -140,17 +221,18 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       if (itemFilter === "low" && !(bal > 0 && bal <= item.reorder)) return false;
       if (itemFilter === "out" && bal > 0) return false;
       if (itemFilter === "loss" && !(item.price < item.cost)) return false;
-      if (catFilter && (meta?.category ?? "") !== catFilter) return false;
+      if (effCatFilter && (meta?.category ?? "") !== effCatFilter) return false;
       if (!q) return true;
       const unitBarcodes = getEffectiveAltUnits(item, meta).map((u) => u.barcode ?? "");
-      return [item.code, item.name, item.barcode, meta?.category ?? "", meta?.shelfLocation ?? "", ...unitBarcodes].some((v) => v.toLowerCase().includes(q));
+      const specVals = meta?.specs ? Object.values(meta.specs) : [];
+      return [item.code, item.name, item.barcode, meta?.category ?? "", meta?.shelfLocation ?? "", meta?.batchNo ?? "", ...unitBarcodes, ...specVals].some((v) => v.toLowerCase().includes(q));
     });
-  }, [items, search, itemFilter, catFilter, balancesMap, itemMeta]);
+  }, [scopedItems, search, itemFilter, effCatFilter, balancesMap, itemMeta]);
 
   const visibleFiltered = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit]);
   const remainingCount = Math.max(0, filtered.length - visibleFiltered.length);
 
-  const lowStock = useMemo(() => lowStockItems(entries, items, warehouses), [entries, items, warehouses]);
+  const lowStock = useMemo(() => lowStockItems(entries, scopedItems, warehouses), [entries, scopedItems, warehouses]);
 
   const saveItem = () => {
     const openingQuantity = Number(opening);
@@ -170,6 +252,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       : undefined;
     const cleanAltUnits = altUnits.filter((u) => u.name.trim() && u.factor > 0);
     const result = addItem({
+      activityId: sectionCfg.activityId,
       code: cleanCode, barcode, name, unit, cost: unitCost, price: Number(price),
       stock: 0, reorder: Number(reorder),
       ...(cleanAltUnits.length ? { altUnits: cleanAltUnits } : {}),
@@ -177,7 +260,12 @@ export function InventoryManager({ mode }: { mode: Mode }) {
     if (!result.ok) { toast("error", "تعذر حفظ الصنف", result.error); return; }
 
     const chosenCategory = category.trim() || categoryCatalog[0] || "عام";
+    const cleanSpecs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(specs)) {
+      if (v && v.trim()) cleanSpecs[k] = v.trim();
+    }
     const nextMeta = saveItemMeta(activeCompanyId, cleanCode, {
+      activityId: sectionCfg.activityId,
       category: chosenCategory,
       wholesalePrice: wholesalePrice ? Number(wholesalePrice) : undefined,
       minPrice: minPrice ? Number(minPrice) : undefined,
@@ -186,11 +274,13 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       expiryDate: expiryDate || undefined,
       imageDataUrl: imageDataUrl || undefined,
       altUnits: cleanAltUnits,
+      ...(Object.keys(cleanSpecs).length > 0 ? { specs: cleanSpecs } : {}),
     });
     setItemMeta(nextMeta);
-    toast("success", "تمت إضافة الصنف", openingQuantity > 0 ? `${name} — رُحّل رصيده الافتتاحي في ${targetWh?.name}` : name);
+    toast("success", `تمت إضافة ${businessProfile.labels.item}`, openingQuantity > 0 ? `${name} — رُحّل رصيده الافتتاحي في ${targetWh?.name}` : name);
     setCode(""); setBarcode(""); setName(""); setCost("0"); setPrice("0"); setWholesalePrice(""); setMinPrice("");
     setShelfLocation(""); setBatchNo(""); setExpiryDate(""); setImageDataUrl(""); setOpening("0"); setReorder("0"); setAltUnits([]);
+    setSpecsState({ activityId: sectionCfg.activityId, values: {} });
   };
 
   const toggleActive = (it: Item) => {
@@ -230,14 +320,30 @@ export function InventoryManager({ mode }: { mode: Mode }) {
   if (storageError) return <div className="rounded-xl border border-bad/30 bg-bad-soft p-5 text-sm text-bad">{storageError}</div>;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5">
+    <div className="mx-auto max-w-6xl space-y-4">
+      <SectionProfileBanner
+        screen="items"
+        config={sectionCfg}
+        hiddenOtherCount={hiddenOtherCount}
+        onCatalogApplied={(nextCats) => {
+          setCategoryCatalog(nextCats);
+          setUnitCatalog(loadUnitCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedUnits));
+          if (nextCats[0]) setCategory(nextCats[0]);
+        }}
+      />
+
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-extrabold text-navy-900">{mode === "items" ? "الأصناف والباركود" : "المخزون والمستودعات"}</h1>
-          <p className="mt-1 text-sm text-muted">بطاقات أصناف كاملة (تعديل، أرشفة، أقسام، وحدات متعددة، أسعار جملة، صلاحية، ملصقات باركود، وكارت حركة الصنف).</p>
+          <h1 className="text-2xl font-extrabold text-navy-900">{mode === "items" ? sectionCfg.items.pageTitle : businessProfile.labels.warehouses}</h1>
+          <p className="mt-1 text-sm text-muted">
+            {sectionCfg.items.subtitle} · الوحدات المقترحة: ({sectionCfg.items.suggestedUnits.slice(0, 4).join("، ")})
+            {sectionCfg.items.allowNonStock ? " · بنود خدمية غير مخزنية" : ""}
+          </p>
         </div>
         <div className="no-print flex flex-wrap gap-2">
-          <Btn size="sm" onClick={() => setShowLabels(true)} disabled={filtered.length === 0}><Printer size={14} /> طباعة ملصقات باركود</Btn>
+          {sectionCfg.items.showLabelsButton && (
+            <Btn size="sm" onClick={() => setShowLabels(true)} disabled={filtered.length === 0}><Printer size={14} /> {sectionCfg.items.labelsButtonText}</Btn>
+          )}
           <Btn size="sm" onClick={handleExportCsv} disabled={filtered.length === 0}><Download size={14} /> تصدير CSV</Btn>
         </div>
       </header>
@@ -245,13 +351,13 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       {mode === "inventory" && (
         <>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">عدد الأصناف النشطة</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{items.filter((i) => i.active !== false).length}</div></div>
-            <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">عدد المستودعات</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{activeWh.length}</div></div>
-            <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">أصناف عند حد إعادة الطلب أو أقل</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{lowStock.length}</div></div>
+            <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">عدد {businessProfile.labels.items} النشطة</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{scopedItems.filter((i) => i.active !== false).length}</div></div>
+            <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">عدد {businessProfile.labels.warehouses}</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{activeWh.length}</div></div>
+            <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">{businessProfile.labels.items} عند حد إعادة الطلب</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{lowStock.length}</div></div>
           </div>
           <StockVouchersSection itemMeta={itemMeta} />
           <section className="rounded-xl border border-line bg-white p-4 space-y-3">
-            <h2 className="font-bold text-navy-900">إدارة المستودعات ({warehouses.length})</h2>
+            <h2 className="font-bold text-navy-900">إدارة {businessProfile.labels.warehouses} ({warehouses.length})</h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_auto]">
               <input value={warehouseName} onChange={(e) => setWarehouseName(e.target.value)} placeholder="اسم المستودع" className={inputCls} />
               <input value={warehouseLocation} onChange={(e) => setWarehouseLocation(e.target.value)} placeholder="الموقع (اختياري)" className={inputCls} />
@@ -276,7 +382,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       <section className="rounded-xl border border-line bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button type="button" onClick={() => setShowAddForm((v) => !v)} className="flex items-center gap-2 text-start">
-            <h2 className="font-bold text-navy-900">إضافة صنف جديد (فورم سريع)</h2>
+            <h2 className="font-bold text-navy-900">{sectionCfg.items.addFormTitle}</h2>
             <span className="inline-flex h-6 items-center gap-1 rounded border border-line bg-navy-50 px-2 text-[11px] font-bold text-navy-800">
               {showAddForm ? <><ChevronUp size={13} /> إخفاء</> : <><ChevronDown size={13} /> إظهار</>}
             </span>
@@ -291,10 +397,10 @@ export function InventoryManager({ mode }: { mode: Mode }) {
 
         {showAddForm && (
           <div className="mt-3 space-y-3">
-            {/* الحقول الأساسية السريعة (دائمة الظهور) */}
+            {/* الحقول الأساسية السريعة (مهيأة تلقائياً حسب القسم النشط) */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1.2fr_.8fr_.8fr_.8fr]">
-              <Field label="اسم الصنف *">
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="مثال: سكر الأسرة 5 كجم" className={inputCls} />
+              <Field label={`${sectionCfg.items.nameLabel} *`}>
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder={sectionCfg.items.namePlaceholder} className={inputCls} />
               </Field>
               <Field label="الفئة *">
                 <div className="flex gap-1">
@@ -317,7 +423,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                   </button>
                 </div>
               </Field>
-              <Field label="الباركود (اختياري)">
+              <Field label={sectionCfg.items.barcodeLabel}>
                 <div className="flex gap-1">
                   <input value={barcode} onChange={(e) => setBarcode(e.target.value)} dir="ltr" placeholder="تلقائي أو مسح" className={`${inputCls} num`} />
                   <button type="button" title="توليد باركود EAN-13" onClick={() => setBarcode(generateBarcode(items.map((i) => i.barcode)))}
@@ -326,22 +432,25 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                     className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-surface-2"><ScanBarcode size={15} /></button>
                 </div>
               </Field>
-              <Field label="الوحدة الأساسية">
-                <input value={unit} onChange={(e) => setUnit(e.target.value)} list="mizan-unit-catalog" placeholder="قطعة" className={inputCls} />
-                <datalist id="mizan-unit-catalog">{unitCatalog.map((u) => <option key={u} value={u} />)}</datalist>
+              <Field label={sectionCfg.items.unitLabel}>
+                <input value={unit} onChange={(e) => setUnit(e.target.value)} list="mizan-unit-catalog" placeholder={sectionCfg.items.defaultUnit} className={inputCls} />
+                <datalist id="mizan-unit-catalog">{mergedUnitOptions.map((u) => <option key={u} value={u} />)}</datalist>
               </Field>
-              <Field label={`التكلفة (${CURRENCIES[company.baseCurrency].symbol})`}><input type="number" min="0" step="any" value={cost} onChange={(e) => setCost(e.target.value)} className={`${inputCls} num`} /></Field>
-              <Field label={`سعر البيع (${CURRENCIES[company.baseCurrency].symbol})`}><input type="number" min="0" step="any" value={price} onChange={(e) => setPrice(e.target.value)} className={`${inputCls} num font-bold`} /></Field>
+              <Field label={`${sectionCfg.items.costLabel} (${CURRENCIES[company.baseCurrency].symbol})`}><input type="number" min="0" step="any" value={cost} onChange={(e) => setCost(e.target.value)} className={`${inputCls} num`} /></Field>
+              <Field label={`${sectionCfg.items.priceLabel} (${CURRENCIES[company.baseCurrency].symbol})`}><input type="number" min="0" step="any" value={price} onChange={(e) => setPrice(e.target.value)} className={`${inputCls} num font-bold`} /></Field>
             </div>
 
-            {/* أزرار إظهار وإخفاء الأقسام غير الضرورية */}
+            {/* أزرار إظهار وإخفاء الأقسام المخصصة حسب النشاط */}
             <div className="flex flex-wrap items-center gap-1.5 border-t border-line pt-2.5 text-xs">
               {([
-                [secIdentity, () => setSecIdentity((v) => !v), "الرمز والصورة", Boolean(code || imageDataUrl)],
-                [secPrices, () => setSecPrices((v) => !v), "أسعار إضافية (جملة/أدنى)", Boolean(wholesalePrice || minPrice)],
-                [secOpening, () => setSecOpening((v) => !v), "رصيد افتتاحي وحد الطلب", Boolean(Number(opening) > 0 || Number(reorder) > 0)],
-                [secShelf, () => setSecShelf((v) => !v), "الرف والدفعة والصلاحية", Boolean(shelfLocation || batchNo || expiryDate)],
-                [secUnits, () => setSecUnits((v) => !v), `وحدات إضافية${altUnits.length ? ` (${altUnits.length})` : ""}`, altUnits.length > 0],
+                ...(sectionCfg.items.customFields.length > 0
+                  ? ([[secSpecs, () => toggleSection("specs"), `مواصفات ${sectionCfg.activityName}`, Object.values(specs).some((v) => v.trim())]] as [boolean, () => void, string, boolean][])
+                  : []),
+                [secIdentity, () => toggleSection("identity"), `${sectionCfg.items.codeLabel} والصورة`, Boolean(code || imageDataUrl)],
+                [secPrices, () => toggleSection("prices"), `أسعار إضافية (${sectionCfg.items.wholesaleLabel}/أدنى)`, Boolean(wholesalePrice || minPrice)],
+                [secOpening, () => toggleSection("opening"), "رصيد افتتاحي وحد الطلب", Boolean(Number(opening) > 0 || Number(reorder) > 0)],
+                [secShelf, () => toggleSection("shelf"), `${sectionCfg.items.shelfLabel} / الصلاحية`, Boolean(shelfLocation || batchNo || expiryDate)],
+                [secUnits, () => toggleSection("units"), `وحدات إضافية${altUnits.length ? ` (${altUnits.length})` : ""}`, altUnits.length > 0],
               ] as [boolean, () => void, string, boolean][]).map(([open, toggle, label, hasData]) => (
                 <button key={label} type="button" onClick={toggle}
                   className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 font-bold transition ${
@@ -357,10 +466,41 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               ))}
             </div>
 
+            {/* حقول المواصفات المتخصصة الخاصة بالقسم النشط */}
+            {secSpecs && sectionCfg.items.customFields.length > 0 && (
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-blue-mid/25 bg-blue-soft/30 p-3 sm:grid-cols-2 lg:grid-cols-3">
+                {sectionCfg.items.customFields.map((cf) => (
+                  <Field key={cf.key} label={cf.label}>
+                    {cf.type === "select" && cf.options ? (
+                      <select
+                        value={specs[cf.key] ?? ""}
+                        onChange={(e) => setSpecField(cf.key, e.target.value)}
+                        aria-label={cf.label}
+                        className={inputCls}
+                      >
+                        <option value="">اختر…</option>
+                        {cf.options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                      </select>
+                    ) : (
+                      <input
+                        type={cf.type === "number" ? "number" : cf.type === "date" ? "date" : "text"}
+                        step={cf.type === "number" ? "any" : undefined}
+                        dir={cf.dir}
+                        value={specs[cf.key] ?? ""}
+                        onChange={(e) => setSpecField(cf.key, e.target.value)}
+                        placeholder={cf.placeholder}
+                        className={`${inputCls}${cf.dir === "ltr" || cf.type === "number" ? " num" : ""}`}
+                      />
+                    )}
+                  </Field>
+                ))}
+              </div>
+            )}
+
             {/* الأقسام الاختيارية القابلة للإخفاء */}
             {secIdentity && (
               <div className="grid grid-cols-1 gap-3 rounded-lg border border-line bg-slate-50/70 p-3 sm:grid-cols-2">
-                <Field label="رمز الصنف (تلقائي إذا ترك فارغاً)"><input value={code} onChange={(e) => setCode(e.target.value)} placeholder="مثال: P013" className={inputCls} /></Field>
+                <Field label={sectionCfg.items.codeLabel}><input value={code} onChange={(e) => setCode(e.target.value)} placeholder={sectionCfg.items.codePlaceholder} className={inputCls} /></Field>
                 <Field label="صورة الصنف">
                   <div className="flex items-center gap-2">
                     <input ref={imgRef} type="file" accept="image/*" className="hidden" onChange={(e) => e.target.files?.[0] && readImageAsDataUrl(e.target.files[0], setImageDataUrl)} />
@@ -379,8 +519,8 @@ export function InventoryManager({ mode }: { mode: Mode }) {
 
             {secPrices && (
               <div className="grid grid-cols-1 gap-3 rounded-lg border border-line bg-slate-50/70 p-3 sm:grid-cols-2">
-                <Field label={`سعر الجملة (${CURRENCIES[company.baseCurrency].symbol})`}><input type="number" min="0" step="any" value={wholesalePrice} onChange={(e) => setWholesalePrice(e.target.value)} className={`${inputCls} num`} /></Field>
-                <Field label={`الحد الأدنى للبيع (${CURRENCIES[company.baseCurrency].symbol})`}><input type="number" min="0" step="any" value={minPrice} onChange={(e) => setMinPrice(e.target.value)} className={`${inputCls} num`} /></Field>
+                <Field label={`${sectionCfg.items.wholesaleLabel} (${CURRENCIES[company.baseCurrency].symbol})`}><input type="number" min="0" step="any" value={wholesalePrice} onChange={(e) => setWholesalePrice(e.target.value)} className={`${inputCls} num`} /></Field>
+                <Field label={`${sectionCfg.items.minPriceLabel} (${CURRENCIES[company.baseCurrency].symbol})`}><input type="number" min="0" step="any" value={minPrice} onChange={(e) => setMinPrice(e.target.value)} className={`${inputCls} num`} /></Field>
               </div>
             )}
 
@@ -398,9 +538,9 @@ export function InventoryManager({ mode }: { mode: Mode }) {
 
             {secShelf && (
               <div className="grid grid-cols-1 gap-3 rounded-lg border border-line bg-slate-50/70 p-3 sm:grid-cols-3">
-                <Field label="موقع الرف / التخزين"><input value={shelfLocation} onChange={(e) => setShelfLocation(e.target.value)} placeholder="مثال: رف A-3" className={inputCls} /></Field>
-                <Field label="رقم الدفعة (Batch)"><input value={batchNo} onChange={(e) => setBatchNo(e.target.value)} className={inputCls} /></Field>
-                <Field label="تاريخ الصلاحية"><input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className={inputCls} /></Field>
+                <Field label={sectionCfg.items.shelfLabel}><input value={shelfLocation} onChange={(e) => setShelfLocation(e.target.value)} placeholder={sectionCfg.items.shelfPlaceholder} className={inputCls} /></Field>
+                <Field label={sectionCfg.items.batchLabel}><input value={batchNo} onChange={(e) => setBatchNo(e.target.value)} className={inputCls} /></Field>
+                <Field label={sectionCfg.items.expiryLabel}><input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} className={inputCls} /></Field>
               </div>
             )}
 
@@ -452,11 +592,11 @@ export function InventoryManager({ mode }: { mode: Mode }) {
         <div className="space-y-2.5 border-b border-line p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-bold text-navy-900">{mode === "items" ? "بطاقات الأصناف" : "أرصدة المخزون حسب المستودع"} ({filtered.length})</h2>
+              <h2 className="font-bold text-navy-900">{mode === "items" ? sectionCfg.items.tableTitle : "أرصدة المخزون حسب المستودع"} ({filtered.length})</h2>
               <span className="text-[11px] text-muted">· اضغط مطولاً على أي صنف لتعديله</span>
             </div>
             <div className="flex w-full gap-1.5 sm:w-auto">
-              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="بحث بالاسم أو الرمز أو الباركود أو الرف…" className={`${inputCls} sm:w-72`} />
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={sectionCfg.items.searchPlaceholder} className={`${inputCls} sm:w-72`} />
               <button type="button" title="مسح بالكاميرا للبحث" onClick={() => setShowScanner("search")}
                 className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-surface-2"><ScanBarcode size={16} /></button>
             </div>
@@ -491,13 +631,15 @@ export function InventoryManager({ mode }: { mode: Mode }) {
           <table className="w-full min-w-[900px] text-right text-sm">
             <thead className="bg-navy-50 text-xs text-navy-800">
               <tr>
-                <th className="px-3 py-3">الصنف</th>
-                <th className="px-3 py-3">الرمز / الباركود</th>
-                <th className="px-3 py-3">القسم / الرف</th>
-                <th className="px-3 py-3">التكلفة</th>
-                <th className="px-3 py-3">البيع / الجملة</th>
-                {mode === "items" ? <th className="px-3 py-3">الصلاحية</th> : activeWh.map((w) => <th key={w.id} className="px-3 py-3">{w.name}</th>)}
-                <th className="px-3 py-3">الرصيد</th>
+                <th className="px-3 py-3">{sectionCfg.items.nameLabel}</th>
+                <th className="px-3 py-3">{sectionCfg.items.codeLabel} / الباركود</th>
+                <th className="px-3 py-3">الفئة / {sectionCfg.items.shelfLabel}</th>
+                <th className="px-3 py-3">{sectionCfg.items.costLabel}</th>
+                <th className="px-3 py-3">{sectionCfg.items.priceLabel}</th>
+                {mode === "items"
+                  ? sectionCfg.items.extraColumns.map((col) => <th key={col.key} className="px-3 py-3">{col.label}</th>)
+                  : activeWh.map((w) => <th key={w.id} className="px-3 py-3">{w.name}</th>)}
+                <th className="px-3 py-3">{sectionCfg.items.allowNonStock ? "النوع / الرصيد" : "الرصيد"}</th>
                 <th className="no-print px-3 py-3 text-center">إجراءات</th>
               </tr>
             </thead>
@@ -506,6 +648,17 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                 const meta = itemMeta[item.code] ?? {};
                 const total = balancesMap[item.code] ?? 0;
                 const loss = item.price < item.cost;
+                const spec1Key = sectionCfg.items.customFields[0]?.key;
+                const spec2Key = sectionCfg.items.customFields[1]?.key;
+                const renderExtraCell = (key: ItemsExtraColumnKey) => {
+                  if (key === "expiry") return meta.expiryDate ? fmtDate(meta.expiryDate) : "—";
+                  if (key === "batch") return meta.batchNo || "—";
+                  if (key === "shelf") return meta.shelfLocation || "—";
+                  if (key === "wholesale") return meta.wholesalePrice ? fmtMoney(meta.wholesalePrice, company.baseCurrency) : "—";
+                  if (key === "spec1") return (spec1Key && meta.specs?.[spec1Key]) || "—";
+                  if (key === "spec2") return (spec2Key && meta.specs?.[spec2Key]) || "—";
+                  return "—";
+                };
                 return (
                   <LongPressTableRow
                     key={item.code}
@@ -539,15 +692,21 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                     <td className="num px-3 py-2.5 text-xs">{fmtMoney(item.cost, company.baseCurrency)}</td>
                     <td className="num px-3 py-2.5 text-xs">
                       <div className={loss ? "font-extrabold text-bad" : "font-bold text-navy-900"}>{fmtMoney(item.price, company.baseCurrency)}</div>
-                      {meta.wholesalePrice ? <div className="text-[10.5px] text-muted">جملة: {fmtMoney(meta.wholesalePrice, company.baseCurrency)}</div> : null}
+                      {meta.wholesalePrice ? <div className="text-[10.5px] text-muted">{sectionCfg.items.wholesaleLabel}: {fmtMoney(meta.wholesalePrice, company.baseCurrency)}</div> : null}
                     </td>
                     {mode === "items" ? (
-                      <td className="px-3 py-2.5 text-xs">{meta.expiryDate ? fmtDate(meta.expiryDate) : "—"}</td>
+                      sectionCfg.items.extraColumns.map((col) => (
+                        <td key={col.key} className="px-3 py-2.5 text-xs text-navy-800">{renderExtraCell(col.key)}</td>
+                      ))
                     ) : (
                       activeWh.map((w) => <td key={w.id} className="num px-3 py-2.5 text-xs">{whBalancesMaps[w.id]?.get(item.code) ?? 0} {item.unit}</td>)
                     )}
                     <td className="num px-3 py-2.5">
-                      <Badge tone={total <= 0 ? "red" : total <= item.reorder ? "amber" : "green"}>{total} {item.unit}</Badge>
+                      {sectionCfg.items.allowNonStock && total <= 0 ? (
+                        <Badge tone="blue">خدمة / متاح</Badge>
+                      ) : (
+                        <Badge tone={total <= 0 ? "red" : total <= item.reorder ? "amber" : "green"}>{total} {item.unit}</Badge>
+                      )}
                     </td>
                     <td className="no-print px-3 py-2.5">
                       <div className="flex items-center justify-center gap-1">
@@ -564,7 +723,18 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                   </LongPressTableRow>
                 );
               })}
-              {filtered.length === 0 && <tr><td colSpan={8 + activeWh.length} className="p-8 text-center text-muted">لا توجد أصناف مطابقة للفلتر المحدد.</td></tr>}
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={8 + activeWh.length} className="p-8 text-center text-muted">
+                    {scopedItems.length === 0 ? (
+                      <div className="space-y-2">
+                        <div className="font-bold text-navy-900">لا توجد أصناف مسجلة لنشاط «{sectionCfg.activityName}» بعد</div>
+                        <div className="text-xs">أصناف الأنشطة الأخرى معزولة تماماً ولا تظهر هنا{hiddenOtherCount > 0 ? ` (${hiddenOtherCount} صنف مخفي من أنشطة أخرى)` : ""}.</div>
+                      </div>
+                    ) : "لا توجد أصناف مطابقة للفلتر المحدد."}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -587,11 +757,20 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                     <div className="font-bold text-navy-900">{item.name}</div>
                     <div className="font-mono text-[11px] text-blue-mid" dir="ltr">{item.code}{item.barcode ? ` · ${item.barcode}` : ""}</div>
                   </div>
-                  <Badge tone={total <= 0 ? "red" : total <= item.reorder ? "amber" : "green"}>{total} {item.unit}</Badge>
+                  {sectionCfg.items.allowNonStock && total <= 0 ? (
+                    <Badge tone="blue">خدمة</Badge>
+                  ) : (
+                    <Badge tone={total <= 0 ? "red" : total <= item.reorder ? "amber" : "green"}>{total} {item.unit}</Badge>
+                  )}
                 </div>
+                {formatItemSpecsSummary(meta, sectionCfg) && (
+                  <div className="rounded-md bg-blue-soft/45 px-2 py-1 text-[10.5px] font-bold text-blue-mid">
+                    {formatItemSpecsSummary(meta, sectionCfg)}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2 rounded-lg bg-paper px-2.5 py-2 text-[11px]">
-                  <div><span className="text-muted">التكلفة:</span> <b className="num">{fmtMoney(item.cost, company.baseCurrency)}</b></div>
-                  <div><span className="text-muted">البيع:</span> <b className={`num ${loss ? "text-bad" : "text-navy-900"}`}>{fmtMoney(item.price, company.baseCurrency)}</b></div>
+                  <div><span className="text-muted">{sectionCfg.items.costLabel}:</span> <b className="num">{fmtMoney(item.cost, company.baseCurrency)}</b></div>
+                  <div><span className="text-muted">{sectionCfg.items.priceLabel}:</span> <b className={`num ${loss ? "text-bad" : "text-navy-900"}`}>{fmtMoney(item.price, company.baseCurrency)}</b></div>
                 </div>
                 {mode === "inventory" && activeWh.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 text-[10.5px] text-muted">
@@ -608,7 +787,16 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               </LongPressCard>
             );
           })}
-          {filtered.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد أصناف مطابقة للفلتر المحدد.</div>}
+          {filtered.length === 0 && (
+            <div className="space-y-1 p-8 text-center text-xs text-muted">
+              {scopedItems.length === 0 ? (
+                <>
+                  <div className="font-bold text-navy-900">لا توجد أصناف لنشاط «{sectionCfg.activityName}» بعد</div>
+                  <div>أصناف الأنشطة الأخرى معزولة تماماً ولا تظهر هنا{hiddenOtherCount > 0 ? ` (${hiddenOtherCount} مخفي)` : ""}.</div>
+                </>
+              ) : "لا توجد أصناف مطابقة للفلتر المحدد."}
+            </div>
+          )}
         </div>
 
         {remainingCount > 0 && (
@@ -724,6 +912,8 @@ export function InventoryManager({ mode }: { mode: Mode }) {
         return (
           <QuickUnitModal
             companyId={activeCompanyId}
+            activityId={sectionCfg.activityId}
+            suggestedUnits={sectionCfg.items.suggestedUnits}
             baseUnit={unit}
             basePrice={Number(price) || 0}
             baseCost={Number(cost) || 0}
@@ -743,13 +933,15 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       {showCatManager && (
         <CategoryManagerModal
           companyId={activeCompanyId}
+          activityId={sectionCfg.activityId}
+          fallbackCategories={sectionCfg.items.suggestedCategories}
           categories={categoryCatalog}
-          items={items}
+          items={scopedItems}
           itemMeta={itemMeta}
           onChange={(next) => {
             setCategoryCatalog(next);
             if (!next.includes(category)) setCategory(next[0] ?? "عام");
-            if (catFilter && !next.includes(catFilter) && !items.some((it) => itemMeta[it.code]?.category === catFilter)) {
+            if (effCatFilter && !next.includes(effCatFilter) && !scopedItems.some((it) => itemMeta[it.code]?.category === effCatFilter)) {
               setCatFilter("");
             }
           }}

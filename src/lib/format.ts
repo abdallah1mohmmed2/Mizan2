@@ -16,6 +16,14 @@ export const AR_MONTHS = [
 const LRI = "\u2066";
 const PDI = "\u2069";
 
+/** Returns YYYY-MM-DD using the device's local calendar date. */
+export function localISODate(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 /** يعزل الأرقام اتجاهياً حتى لا ينقلب علامة السالب في الواجهة العربية */
 export function fmtNum(n: number, dec = 0): string {
   const v = Math.abs(n) < 0.005 ? 0 : n;
@@ -58,3 +66,4 @@ export function plain(s: string): string {
 export function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
+

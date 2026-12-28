@@ -85,7 +85,7 @@ export function DataTable<T>({
   };
 
   const al = (a?: string) => (a === "end" ? "text-end" : a === "center" ? "text-center" : "text-start");
-  const pad = dense ? "px-3 py-2" : "px-3.5 py-2.5";
+  const pad = dense ? "px-4 py-2.5" : "px-4 py-3";
 
   return (
     <div>
@@ -96,16 +96,16 @@ export function DataTable<T>({
         </div>
       )}
       {toolbar && (searchText || filters || exportName || printTitle || extra) && (
-        <div className="no-print flex flex-wrap items-center gap-2 border-b border-line bg-surface-2/60 px-3 py-2.5">
+        <div className="no-print flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
           {searchText && (
             <div className="relative min-w-[160px] flex-1 md:max-w-xs">
-              <Search size={14} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-muted" />
+              <Search size={14} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-muted" />
               <input
                 value={q}
                 onChange={(e) => { setQ(e.target.value); setPage(0); }}
                 placeholder="بحث في الجدول…"
                 aria-label="بحث في الجدول"
-                className="h-8 w-full rounded-lg border border-line bg-surface ps-8 pe-2.5 text-xs text-ink placeholder:text-muted focus:border-accent"
+                className="h-9 w-full rounded-full border border-line bg-surface-2/70 ps-9 pe-3 text-xs text-ink placeholder:text-muted transition-all focus:border-accent focus:bg-surface focus:shadow-[0_0_0_3px_rgba(37,99,235,0.10)]"
               />
             </div>
           )}
@@ -115,7 +115,7 @@ export function DataTable<T>({
               aria-label={f.label}
               value={fv[i] ?? ""}
               onChange={(e) => { setFv((s) => ({ ...s, [i]: e.target.value })); setPage(0); }}
-              className="h-8 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink focus:border-accent"
+              className="h-9 rounded-full border border-line bg-surface-2/70 px-3 text-xs text-ink transition-all focus:border-accent focus:bg-surface"
             >
               <option value="">{f.label}: الكل</option>
               {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -123,55 +123,55 @@ export function DataTable<T>({
           ))}
           <div className="ms-auto flex items-center gap-2">
             {extra}
-            <span className="num hidden text-xs text-muted sm:inline">{data.length} سجل</span>
+            <span className="num hidden text-[11.5px] font-medium text-muted sm:inline">{data.length} سجل</span>
             {printTitle && <Btn size="sm" onClick={() => window.print()} title="طباعة"><Printer size={13} /> طباعة</Btn>}
             {exportName && <Btn size="sm" onClick={exportCsv} title="تصدير إلى ملف CSV (يفتح في Excel)"><Download size={13} /> تصدير</Btn>}
           </div>
         </div>
       )}
       {mobileCard && (
-        <div className="divide-y divide-line md:hidden">
+        <div className="divide-y divide-line/80 md:hidden">
           {view.map((r) => (
             <div
               key={rowKey(r)}
               onClick={onRowClick ? () => onRowClick(r) : undefined}
-              className={`p-3.5 transition-colors ${onRowClick ? "cursor-pointer active:bg-surface-2" : ""}`}
+              className={`p-4 transition-colors ${onRowClick ? "cursor-pointer active:bg-surface-2" : ""}`}
             >
               {mobileCard(r)}
             </div>
           ))}
-          {!view.length && <div className="px-3 py-8 text-center text-sm text-muted">{emptyText}</div>}
+          {!view.length && <div className="px-4 py-10 text-center text-sm text-muted">{emptyText}</div>}
         </div>
       )}
       <div className={`scroll-thin overflow-x-auto ${stickyHeader ? "max-h-[70dvh] overflow-y-auto print:max-h-none print:overflow-visible" : ""} ${mobileCard ? "hidden md:block print:block" : ""}`}>
         <table className="w-full border-collapse text-[13px]">
           <thead className={stickyHeader ? "sticky top-0 z-10" : ""}>
-            <tr className="bg-surface-2 text-sub">
+            <tr className="bg-surface-2/55 text-muted">
               {cols.map((c) => (
                 <th
                   key={c.key}
                   scope="col"
-                  className={`whitespace-nowrap border-b border-line ${pad} text-xs font-bold ${al(c.align)} ${c.hideMobile ? "hidden md:table-cell" : ""} ${c.sort ? "cursor-pointer select-none transition-colors hover:bg-surface-3 hover:text-ink" : ""}`}
+                  className={`whitespace-nowrap border-b border-line ${pad} text-[11.5px] font-semibold ${al(c.align)} ${c.hideMobile ? "hidden md:table-cell" : ""} ${c.sort ? "cursor-pointer select-none transition-colors hover:text-ink" : ""}`}
                   onClick={() => toggleSort(c)}
                   aria-sort={sort?.key === c.key ? (sort.dir === "asc" ? "ascending" : "descending") : undefined}
                 >
                   <span className="inline-flex items-center gap-1">
                     {c.header}
-                    {c.sort && (sort?.key === c.key ? (sort.dir === "asc" ? <ArrowUp size={12} className="text-accent" /> : <ArrowDown size={12} className="text-accent" />) : <ArrowUpDown size={11} className="opacity-40" />)}
+                    {c.sort && (sort?.key === c.key ? (sort.dir === "asc" ? <ArrowUp size={12} className="text-accent" /> : <ArrowDown size={12} className="text-accent" />) : <ArrowUpDown size={11} className="opacity-35" />)}
                   </span>
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody>
+          <tbody className="divide-y divide-line/70">
             {view.map((r) => (
               <tr
                 key={rowKey(r)}
                 onClick={onRowClick ? () => onRowClick(r) : undefined}
                 onKeyDown={onRowClick ? (e) => e.key === "Enter" && onRowClick(r) : undefined}
                 tabIndex={onRowClick ? 0 : undefined}
-                className={`border-b border-line/70 transition-colors odd:bg-surface even:bg-surface-2/35 ${
-                  onRowClick ? "cursor-pointer hover:bg-blue-soft/75 focus-visible:bg-blue-soft" : "hover:bg-surface-2/60"
+                className={`bg-surface transition-colors ${
+                  onRowClick ? "cursor-pointer hover:bg-blue-soft/45 focus-visible:bg-blue-soft" : "hover:bg-surface-2/40"
                 }`}
               >
                 {cols.map((c) => (
@@ -181,14 +181,14 @@ export function DataTable<T>({
                 ))}
               </tr>
             ))}
-            {!view.length && <tr><td colSpan={cols.length} className="px-3 py-10 text-center text-sm text-muted">{emptyText}</td></tr>}
+            {!view.length && <tr><td colSpan={cols.length} className="px-4 py-12 text-center text-sm text-muted">{emptyText}</td></tr>}
           </tbody>
-          {footer && <tfoot className="border-t-2 border-line-strong bg-surface-2 font-bold text-ink">{footer}</tfoot>}
+          {footer && <tfoot className="border-t border-line-strong bg-surface-2/60 font-bold text-ink">{footer}</tfoot>}
         </table>
       </div>
       {pageSize && pages > 1 && (
-        <div className="no-print flex items-center justify-between border-t border-line bg-surface-2/40 px-3 py-2 text-xs text-muted">
-          <span className="num">صفحة {cur + 1} من {pages}</span>
+        <div className="no-print flex items-center justify-between border-t border-line px-4 py-3 text-xs text-muted">
+          <span className="num font-medium">صفحة {cur + 1} من {pages}</span>
           <div className="flex gap-1.5">
             <Btn size="sm" disabled={cur === 0} onClick={() => setPage(cur - 1)} aria-label="السابق"><ChevronRight size={14} /> السابق</Btn>
             <Btn size="sm" disabled={cur >= pages - 1} onClick={() => setPage(cur + 1)} aria-label="التالي">التالي <ChevronLeft size={14} /></Btn>

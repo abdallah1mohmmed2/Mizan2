@@ -11,6 +11,7 @@ import { CURRENCIES, CUR_CODES, localISODate, round2, type CurCode } from "@/lib
 import { loadCategoryCatalog, loadUnitCatalog, saveItemMeta, type AltUnit } from "@/lib/items-pos-store";
 import { savePartyExtra, savePendingPreAction } from "@/lib/quick-forms-store";
 import { QuickUnitModal } from "@/components/inventory/QuickUnitModal";
+import { getSectionUiConfig } from "@/lib/section-ui-config";
 
 type AccKind = "customer" | "supplier" | "employee" | "expense" | "other";
 
@@ -237,18 +238,27 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
   initialBarcode?: string;
   onCreated?: (code: string) => void;
 }) {
-  const { activeCompanyId, company, items, addItem, closeModal, toast } = useApp();
-  const [categoryCatalog] = useState<string[]>(() => loadCategoryCatalog(activeCompanyId));
+  const { activeCompanyId, company, items, addItem, closeModal, toast, businessProfile } = useApp();
+  const sectionCfg = getSectionUiConfig(businessProfile);
+  const [categoryCatalog] = useState<string[]>(() =>
+    loadCategoryCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories),
+  );
   const [barcode, setBarcode] = useState(initialBarcode);
   const [name, setName] = useState("");
-  const [category, setCategory] = useState(() => loadCategoryCatalog(activeCompanyId)[0] ?? "عام");
-  const [unit, setUnit] = useState("قطعة");
+  const [category, setCategory] = useState(() =>
+    loadCategoryCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories)[0] ?? "عام",
+  );
+  const [unit, setUnit] = useState(() => sectionCfg.items.defaultUnit);
   const [cost, setCost] = useState("0");
   const [price, setPrice] = useState("0");
+  const [specs, setSpecs] = useState<Record<string, string>>({});
   const [altUnits, setAltUnits] = useState<AltUnit[]>([]);
-  const [unitCatalog, setUnitCatalog] = useState<string[]>(() => loadUnitCatalog(activeCompanyId));
+  const [unitCatalog, setUnitCatalog] = useState<string[]>(() =>
+    loadUnitCatalog(activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedUnits),
+  );
   const [unitModal, setUnitModal] = useState<{ initialUnit?: AltUnit; editingIndex?: number } | null>(null);
-  const [showBarcode, setShowBarcode] = useState(Boolean(initialBarcode));
+  const [showBarcode, setShowBarcode] = useState(Boolean(initialBarcode) || sectionCfg.items.showBarcode);
+  const [showSpecs, setShowSpecs] = useState(sectionCfg.items.customFields.length > 0 && sectionCfg.items.defaultOpenSections.specs);
   const [showUnits, setShowUnits] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
 
@@ -264,10 +274,11 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
 
     const chosenCategory = category.trim() || categoryCatalog[0] || "عام";
     const res = addItem({
+      activityId: sectionCfg.activityId,
       code,
       barcode: barcode.trim(),
       name: name.trim(),
-      unit: unit.trim() || "قطعة",
+      unit: unit.trim() || sectionCfg.items.defaultUnit,
       cost: costNum,
       price: priceNum,
       stock: 0,
@@ -275,23 +286,29 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
       ...(altUnits.length ? { altUnits } : {}),
     });
     if (!res.ok) { setErrors([res.error ?? "تعذر حفظ الصنف."]); return; }
+    const cleanSpecs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(specs)) {
+      if (v && v.trim()) cleanSpecs[k] = v.trim();
+    }
     saveItemMeta(activeCompanyId, code, {
+      activityId: sectionCfg.activityId,
       category: chosenCategory,
       ...(altUnits.length ? { altUnits } : {}),
+      ...(Object.keys(cleanSpecs).length ? { specs: cleanSpecs } : {}),
     });
-    toast("success", "تم إضافة الصنف السريع", `${code} – ${name.trim()}`);
+    toast("success", `تم إضافة ${businessProfile.labels.item}`, `${code} – ${name.trim()}`);
     if (onCreated) onCreated(code);
     closeModal();
   };
 
   return (
     <>
-      <Modal title="إضافة صنف سريع" subtitle="أضف الصنف دون مغادرة الفاتورة أو الكاشير" size="sm" onClose={closeModal}
+      <Modal title={`إضافة ${businessProfile.labels.item} سريع`} subtitle={`مهيأ حسب قسم: ${sectionCfg.activityName}`} size="sm" onClose={closeModal}
         footer={<div className="ms-auto flex gap-2"><Btn onClick={closeModal}>إلغاء</Btn><Btn variant="primary" onClick={save}><PackagePlus size={15} /> حفظ وإضافة للفاتورة فوراً</Btn></div>}>
         <ErrorList errors={errors} />
         <div className="space-y-3">
-          <Field label="اسم الصنف *">
-            <input value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="مثال: سكر الأسرة 5 كجم" className={inputCls} />
+          <Field label={`${sectionCfg.items.nameLabel} *`}>
+            <input value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder={sectionCfg.items.namePlaceholder} className={inputCls} />
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="الفئة *">
@@ -304,27 +321,62 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
                 {categoryCatalog.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </Field>
-            <Field label="الوحدة الأساسية">
-              <input value={unit} onChange={(e) => setUnit(e.target.value)} list="mizan-quick-item-units" className={inputCls} />
-              <datalist id="mizan-quick-item-units">{unitCatalog.map((u) => <option key={u} value={u} />)}</datalist>
+            <Field label={sectionCfg.items.unitLabel}>
+              <input value={unit} onChange={(e) => setUnit(e.target.value)} list="mizan-quick-item-units" placeholder={sectionCfg.items.defaultUnit} className={inputCls} />
+              <datalist id="mizan-quick-item-units">{Array.from(new Set([...sectionCfg.items.suggestedUnits, ...unitCatalog])).map((u) => <option key={u} value={u} />)}</datalist>
             </Field>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="سعر التكلفة"><input type="number" min={0} step="any" value={cost} onChange={(e) => setCost(e.target.value)} className={`${inputCls} num`} /></Field>
-            <Field label="سعر البيع"><input type="number" min={0} step="any" value={price} onChange={(e) => setPrice(e.target.value)} className={`${inputCls} num font-bold`} /></Field>
+            <Field label={sectionCfg.items.costLabel}><input type="number" min={0} step="any" value={cost} onChange={(e) => setCost(e.target.value)} className={`${inputCls} num`} /></Field>
+            <Field label={sectionCfg.items.priceLabel}><input type="number" min={0} step="any" value={price} onChange={(e) => setPrice(e.target.value)} className={`${inputCls} num font-bold`} /></Field>
           </div>
           <div className="flex flex-wrap gap-1.5 text-xs">
+            {sectionCfg.items.customFields.length > 0 && (
+              <button type="button" onClick={() => setShowSpecs((v) => !v)}
+                className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 font-bold ${showSpecs ? "border-accent bg-accent text-accent-ink" : Object.values(specs).some((v) => v.trim()) ? "border-blue-mid bg-blue-soft text-blue-mid" : "border-line bg-slate-50 text-navy-800"}`}>
+                {showSpecs ? <ChevronUp size={13} /> : <ChevronDown size={13} />} المواصفات
+              </button>
+            )}
             <button type="button" onClick={() => setShowBarcode((v) => !v)}
               className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 font-bold ${showBarcode ? "border-accent bg-accent text-accent-ink" : barcode.trim() ? "border-blue-mid bg-blue-soft text-blue-mid" : "border-line bg-slate-50 text-navy-800"}`}>
-              {showBarcode ? <ChevronUp size={13} /> : <ChevronDown size={13} />} الباركود
+              {showBarcode ? <ChevronUp size={13} /> : <ChevronDown size={13} />} {sectionCfg.items.barcodeLabel}
             </button>
             <button type="button" onClick={() => setShowUnits((v) => !v)}
               className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 font-bold ${showUnits ? "border-accent bg-accent text-accent-ink" : altUnits.length ? "border-blue-mid bg-blue-soft text-blue-mid" : "border-line bg-slate-50 text-navy-800"}`}>
               {showUnits ? <ChevronUp size={13} /> : <ChevronDown size={13} />} وحدات إضافية{altUnits.length ? ` (${altUnits.length})` : ""}
             </button>
           </div>
+          {showSpecs && sectionCfg.items.customFields.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 rounded-lg border border-blue-mid/25 bg-blue-soft/30 p-2.5 sm:grid-cols-2">
+              {sectionCfg.items.customFields.slice(0, 4).map((cf) => (
+                <Field key={cf.key} label={cf.label}>
+                  {cf.type === "select" && cf.options ? (
+                    <select
+                      value={specs[cf.key] ?? ""}
+                      onChange={(e) => setSpecs((prev) => ({ ...prev, [cf.key]: e.target.value }))}
+                      aria-label={cf.label}
+                      className={inputCls}
+                    >
+                      <option value="">اختر…</option>
+                      {cf.options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                    </select>
+                  ) : (
+                    <input
+                      type={cf.type === "number" ? "number" : cf.type === "date" ? "date" : "text"}
+                      step={cf.type === "number" ? "any" : undefined}
+                      dir={cf.dir}
+                      value={specs[cf.key] ?? ""}
+                      onChange={(e) => setSpecs((prev) => ({ ...prev, [cf.key]: e.target.value }))}
+                      placeholder={cf.placeholder}
+                      className={inputCls}
+                    />
+                  )}
+                </Field>
+              ))}
+            </div>
+          )}
           {showBarcode && (
-            <Field label="الباركود (اختياري / تلقائي من الماسح)">
+            <Field label={sectionCfg.items.barcodeLabel}>
               <input value={barcode} onChange={(e) => setBarcode(e.target.value)} dir="ltr" placeholder="6281000..." className={`${inputCls} num`} />
             </Field>
           )}
@@ -355,6 +407,8 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
       {unitModal && (
         <QuickUnitModal
           companyId={activeCompanyId}
+          activityId={sectionCfg.activityId}
+          suggestedUnits={sectionCfg.items.suggestedUnits}
           baseUnit={unit}
           basePrice={Number(price) || 0}
           baseCost={Number(cost) || 0}

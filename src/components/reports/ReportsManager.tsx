@@ -162,13 +162,13 @@ export function ReportsManager() {
         </div>
       </header>
 
-      <div className="no-print flex flex-wrap gap-1.5 rounded-lg border border-line bg-white p-1.5">
+      <div className="no-print flex flex-wrap gap-1.5 rounded-[22px] border border-line bg-surface/80 p-1.5 shadow-[0_6px_22px_-10px_rgba(15,23,42,0.08)] backdrop-blur-md">
         {TABS.map((t) => {
           const Icon = t.icon;
           const active = tab === t.key;
           return (
             <button key={t.key} onClick={() => setTab(t.key)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-bold transition ${active ? "bg-accent text-accent-ink" : "text-navy-800 hover:bg-surface-2"}`}>
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold transition-all ${active ? "pill-tab-active" : "text-sub hover:bg-surface-2 hover:text-ink"}`}>
               <Icon size={15} /> {t.label}
             </button>
           );

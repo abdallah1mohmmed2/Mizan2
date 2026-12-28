@@ -1,19 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Calculator, Camera, HelpCircle, Mic, MicOff, X } from "lucide-react";
 import { safeCalcEval } from "@/lib/quick-forms-store";
-import { parseSpokenNumber } from "@/lib/voice-parse";
-import {
-  VOICE_LANG_CANDIDATES,
-  extractSpeechTranscript,
-  getVoicePrecheckError,
-  mapVoiceError,
-  mapVoiceStartError,
-  nextVoiceLang,
-  type SpeechRecognitionEventLike,
-  type VoiceErrorContext,
-} from "@/lib/voice-error";
 import { fmtNum } from "@/lib/format";
 import { useApp } from "../../AppProvider";
 
@@ -24,9 +13,9 @@ export function LiveBalanceBar({ label, amountText, tone = "orange" }: {
   tone?: "orange" | "blue" | "green";
 }) {
   const cls = {
-    orange: "border-warn-border bg-warn-soft text-warn",
-    blue: "border-accent/30 bg-blue-soft text-blue-mid",
-    green: "border-ok-border bg-ok-soft text-ok",
+    orange: "border-amber-300 bg-amber-50 text-amber-900",
+    blue: "border-blue-200 bg-blue-soft text-blue-mid",
+    green: "border-green-200 bg-ok-soft text-ok",
   }[tone];
   return (
     <div className={`mt-1.5 flex items-center justify-between rounded-md border px-2.5 py-1.5 text-[11.5px] font-bold ${cls}`}>
@@ -63,7 +52,7 @@ export function InlineCalcButton({ currentValue, onResult }: {
   return (
     <div className="relative">
       <button type="button" onClick={openCalc} title="حاسبة سريعة" aria-label="حاسبة سريعة"
-        className="grid h-9 w-9 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-surface-2">
+        className="grid h-9 w-9 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-navy-50">
         <Calculator size={16} />
       </button>
       {open && (
@@ -82,12 +71,12 @@ export function InlineCalcButton({ currentValue, onResult }: {
           <div className="grid grid-cols-4 gap-1">
             {keys.map((k) => (
               <button key={k} type="button" onClick={() => setExpr((v) => v + k)}
-                className="h-8 rounded border border-line bg-paper text-xs font-bold text-navy-900 hover:bg-surface-2">{k}</button>
+                className="h-8 rounded border border-line bg-paper text-xs font-bold text-navy-900 hover:bg-navy-50">{k}</button>
             ))}
-            <button type="button" onClick={() => setExpr("")} className="h-8 rounded border border-bad-border bg-bad-soft text-xs font-bold text-bad">C</button>
+            <button type="button" onClick={() => setExpr("")} className="h-8 rounded border border-red-200 bg-bad-soft text-xs font-bold text-bad">C</button>
             <button type="button" onClick={() => setExpr((v) => v.slice(0, -1))} className="h-8 rounded border border-line bg-slate-100 text-xs font-bold text-navy-800">⌫</button>
             <button type="button" onClick={() => setExpr((v) => v + ")")} className="h-8 rounded border border-line bg-paper text-xs font-bold text-navy-900">)</button>
-            <button type="button" onClick={apply} className="h-8 rounded bg-accent text-xs font-bold text-accent-ink hover:bg-accent-hover">=</button>
+            <button type="button" onClick={apply} className="h-8 rounded bg-navy-800 text-xs font-bold text-white hover:bg-navy-700">=</button>
           </div>
         </div>
       )}
@@ -97,184 +86,87 @@ export function InlineCalcButton({ currentValue, onResult }: {
 
 interface SpeechRecognitionLike {
   lang: string;
-  continuous?: boolean;
   interimResults: boolean;
   maxAlternatives: number;
-  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((e?: { error?: string }) => void) | null;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
-  abort?: () => void;
 }
 
-function getVoiceContext(): VoiceErrorContext {
-  let inIframe = false;
-  try {
-    inIframe = window.self !== window.top;
-  } catch {
-    inIframe = true;
-  }
-  return {
-    inIframe,
-    isSecureContext: typeof window.isSecureContext === "boolean" ? window.isSecureContext : true,
-    isOnline: typeof navigator !== "undefined" && typeof navigator.onLine === "boolean" ? navigator.onLine : true,
-  };
-}
-
-/** Browser Web Speech API button for Arabic dictation (amount/description/item commands). */
+/** Browser Web Speech API button for Arabic dictation (amount/description). */
 export function VoiceInputButton({
   onText,
   numericOnly = false,
-  title = "إدخال صوتي",
   label,
-  className = "",
+  title = "إدخال صوتي",
+  className,
 }: {
   onText: (text: string) => void;
   numericOnly?: boolean;
-  title?: string;
   label?: string;
+  title?: string;
   className?: string;
 }) {
   const { toast } = useApp();
   const [listening, setListening] = useState(false);
-  const recRef = useRef<SpeechRecognitionLike | null>(null);
-  const onTextRef = useRef(onText);
-
-  useEffect(() => {
-    onTextRef.current = onText;
-  }, [onText]);
-
-  useEffect(() => () => {
-    const active = recRef.current;
-    recRef.current = null;
-    try {
-      active?.abort?.();
-    } catch { /* ignore */ }
-  }, []);
-
-  const stopListening = () => {
-    const active = recRef.current;
-    recRef.current = null;
-    setListening(false);
-    try {
-      active?.stop();
-    } catch { /* ignore */ }
-  };
 
   const toggle = () => {
-    if (listening) {
-      stopListening();
-      return;
-    }
     if (typeof window === "undefined") return;
     const w = window as unknown as {
       SpeechRecognition?: new () => SpeechRecognitionLike;
       webkitSpeechRecognition?: new () => SpeechRecognitionLike;
     };
     const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    const ctx = getVoiceContext();
-    const precheck = getVoicePrecheckError(Boolean(Ctor), ctx);
-    if (precheck) {
-      toast(precheck.kind, precheck.title, precheck.detail);
+    if (!Ctor) {
+      toast("info", "الإدخال الصوتي غير مدعوم في هذا المتصفح", "يعمل عبر Chrome / Edge أو نسخة الأندرويد.");
       return;
     }
-
-    const startAttempt = (lang: string, triedLangs: Set<string>) => {
-      if (!Ctor) return;
-      triedLangs.add(lang);
-      let rec: SpeechRecognitionLike;
-      try {
-        rec = new Ctor();
-      } catch (err) {
-        recRef.current = null;
-        setListening(false);
-        const fb = mapVoiceStartError(err, getVoiceContext());
-        toast(fb.kind, fb.title, fb.detail);
-        return;
-      }
-
-      rec.lang = lang;
-      rec.continuous = false;
+    try {
+      const rec = new Ctor();
+      rec.lang = "ar-YE";
       rec.interimResults = false;
-      rec.maxAlternatives = 3;
-      recRef.current = rec;
+      rec.maxAlternatives = 1;
       setListening(true);
-
-      let retryingLang = false;
-
       rec.onresult = (event) => {
-        if (recRef.current !== rec) return;
-        const raw = extractSpeechTranscript(event);
+        const raw = event.results?.[0]?.[0]?.transcript ?? "";
         if (!raw) return;
         if (numericOnly) {
-          const parsed = parseSpokenNumber(raw);
-          if (parsed !== null) onTextRef.current(String(parsed));
+          const digits = raw
+            .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+            .replace(/[^\d.]/g, "");
+          if (digits) onText(digits);
           else toast("warn", "لم يتم التقاط رقم واضح", raw);
         } else {
-          onTextRef.current(raw);
+          onText(raw);
         }
       };
-
-      rec.onerror = (ev) => {
-        if (recRef.current !== rec) return;
-        const errCode = (ev?.error || "").trim().toLowerCase();
-        if (errCode === "language-not-supported") {
-          const fallback = nextVoiceLang(lang);
-          if (fallback && !triedLangs.has(fallback)) {
-            retryingLang = true;
-            recRef.current = null;
-            try {
-              rec.abort?.();
-            } catch { /* ignore */ }
-            startAttempt(fallback, triedLangs);
-            return;
-          }
-        }
-        recRef.current = null;
+      rec.onerror = () => {
         setListening(false);
-        const fb = mapVoiceError(errCode, getVoiceContext());
-        if (fb.shouldIgnore) return;
-        toast(fb.kind, fb.title, fb.detail);
+        toast("warn", "تعذر التقاط الصوت", "تأكد من إذن الميكروفون ثم حاول مجدداً.");
       };
-
-      rec.onend = () => {
-        if (retryingLang || recRef.current !== rec) return;
-        recRef.current = null;
-        setListening(false);
-      };
-
-      try {
-        rec.start();
-      } catch (err) {
-        if (recRef.current !== rec) return;
-        recRef.current = null;
-        setListening(false);
-        const fb = mapVoiceStartError(err, getVoiceContext());
-        toast(fb.kind, fb.title, fb.detail);
-      }
-    };
-
-    startAttempt(VOICE_LANG_CANDIDATES[0], new Set());
+      rec.onend = () => setListening(false);
+      rec.start();
+    } catch {
+      setListening(false);
+      toast("warn", "تعذر تشغيل الميكروفون");
+    }
   };
 
   return (
     <button
       type="button"
       onClick={toggle}
-      title={listening ? "إيقاف الاستماع" : title}
-      aria-label={listening ? "إيقاف الاستماع" : title}
-      aria-pressed={listening}
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border text-xs font-bold transition-colors ${
-        label ? "h-9 px-3" : "h-9 w-9"
-      } ${
-        listening
-          ? "animate-pulse border-bad bg-bad-soft text-bad"
-          : "border-line bg-surface text-ink hover:bg-surface-2"
-      } ${className}`}
+      title={title}
+      aria-label={label || title}
+      className={
+        className ??
+        `inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border ${label ? "px-2.5 text-xs font-bold" : "w-9"} ${listening ? "border-bad bg-bad-soft text-bad" : "border-line bg-white text-navy-800 hover:bg-navy-50"}`
+      }
     >
-      {listening ? <MicOff size={15} /> : <Mic size={15} className="text-accent" />}
-      {label && <span>{listening ? "جارٍ الاستماع…" : label}</span>}
+      {listening ? <MicOff size={16} /> : <Mic size={16} />}
+      {label && <span>{label}</span>}
     </button>
   );
 }
@@ -299,7 +191,7 @@ export function ReceiptCameraButton({ imageName, onPick }: {
         onChange={(e) => handleFile(e.target.files?.[0])} />
       <button type="button" onClick={() => ref.current?.click()} title={imageName ? `مرفق: ${imageName}` : "إرفاق صورة سند بالكاميرا"}
         aria-label="إرفاق صورة سند"
-        className={`grid h-9 w-9 shrink-0 place-items-center rounded-md border ${imageName ? "border-ok bg-ok-soft text-ok" : "border-line bg-white text-navy-800 hover:bg-surface-2"}`}>
+        className={`grid h-9 w-9 shrink-0 place-items-center rounded-md border ${imageName ? "border-ok bg-ok-soft text-ok" : "border-line bg-white text-navy-800 hover:bg-navy-50"}`}>
         <Camera size={16} />
       </button>
       {imageName && (
@@ -318,11 +210,11 @@ export function HelpToggle({ text }: { text: string }) {
   return (
     <div className="inline-flex flex-col items-start">
       <button type="button" onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-9 items-center gap-1 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-surface-2">
+        className="inline-flex h-9 items-center gap-1 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-navy-50">
         <HelpCircle size={15} className="text-blue-mid" /> شرح
       </button>
       {open && (
-        <div className="mt-2 w-full rounded-md border border-accent/30 bg-blue-soft px-3 py-2 text-[11.5px] leading-relaxed text-navy-900">
+        <div className="mt-2 w-full rounded-md border border-blue-200 bg-blue-soft px-3 py-2 text-[11.5px] leading-relaxed text-navy-900">
           {text}
         </div>
       )}

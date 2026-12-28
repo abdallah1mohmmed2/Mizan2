@@ -80,6 +80,7 @@ test("buildDailyCashSummary aggregates cash inflows per fund for selected date o
       cur: "YER",
       rate: 1,
       auto: true,
+      user: "test",
       lines: [
         { acc: "1103", dr: 500, cr: 0 },
         { acc: "1104", dr: 1000, cr: 0 },
@@ -111,6 +112,7 @@ test("buildDailyCashSummary aggregates cash inflows per fund for selected date o
       cur: "YER",
       rate: 1,
       auto: true,
+      user: "test",
       lines: [
         { acc: "1103", dr: 999, cr: 0 },
         { acc: "4101", dr: 0, cr: 999 },
@@ -126,6 +128,7 @@ test("buildDailyCashSummary aggregates cash inflows per fund for selected date o
       cur: "YER",
       rate: 1,
       auto: true,
+      user: "test",
       lines: [
         { acc: "1121", dr: 400, cr: 0, party: "p1" },
         { acc: "4101", dr: 0, cr: 400 },

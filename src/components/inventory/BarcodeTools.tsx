@@ -21,7 +21,7 @@ export function QrCodeImg({ value, size = 128, alt = "QR Code" }: { value: strin
 
   if (!src) return null;
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={src} width={size} height={size} alt={alt} className="mx-auto rounded border border-line bg-[#ffffff] p-1" />;
+  return <img src={src} width={size} height={size} alt={alt} className="mx-auto rounded border border-line bg-white p-1" />;
 }
 
 /** Simple deterministic SVG barcode bars visual for printable price/barcode labels. */
@@ -162,7 +162,7 @@ export function BarcodeLabelsModal({ items, companyName, baseCur, onClose }: {
       }>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
         {labels.map(({ item, idx }) => (
-          <div key={`${item.code}-${idx}`} className="print-card print-sheet rounded-lg border border-dashed border-slate-400 p-2.5 text-center">
+          <div key={`${item.code}-${idx}`} className="print-card rounded-lg border border-dashed border-navy-200 bg-white p-2.5 text-center">
             <div className="truncate text-[10px] font-bold text-muted">{companyName}</div>
             <div className="truncate text-xs font-extrabold text-navy-900">{item.name}</div>
             <div className="my-1"><BarcodeSvg value={item.barcode || item.code} /></div>

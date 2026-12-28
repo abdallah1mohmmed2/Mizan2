@@ -17,12 +17,31 @@ import {
 import {
   buildPosCheckoutPlan, buildProductionPlan, buildShiftCloseSummary, ROLE_LABEL, type PosCartItem,
 } from "@/lib/batch3-erp";
-import { buildBatchStockOpeningEntry } from "@/lib/inventory";
-import { loadCategoryCatalog, saveItemsMetaBatch } from "@/lib/items-pos-store";
-import { buildSampleItemsBatch } from "@/lib/sample-items";
+import {
+  activityDbScopeId,
+  normalizeActivityId,
+  registerActivityScope,
+  resolveItemActivityId,
+} from "@/lib/activity-isolation";
+import { loadUiMode, saveUiMode, type UiMode } from "@/lib/ui-visibility";
+import { loadAllItemMeta } from "@/lib/items-pos-store";
 
 import type { InvoicePreset } from "@/lib/quick-forms-store";
 import type { VoucherPreset } from "@/lib/voucher-utils";
+import { saveQuickActionIds } from "@/lib/app-prefs";
+import {
+  BUSINESS_PROFILES,
+  clearStoredBusinessProfile,
+  createStoredProfile,
+  loadStoredBusinessProfile,
+  resolveBusinessProfile,
+  saveStoredBusinessProfile,
+  type BusinessLabels,
+  type BusinessProfileId,
+  type FeatureFlags,
+  type ResolvedBusinessProfile,
+  type StoredBusinessProfile,
+} from "@/lib/business-profiles";
 
 export type ModalState =
   | { kind: "journal"; editId?: string; duplicateFromId?: string; templateId?: string }
@@ -67,6 +86,7 @@ interface Ctx {
   localUsers: LocalUser[];
   branches: Branch[];
   activeCompanyId: string;
+  workspaceCompanyId: string;
   companies: CompanyWorkspaceMeta[];
   addBranch: (branch: { code: string; name: string; city: string; phone: string }) => { ok: boolean; error?: string };
   updateBranch: (id: string, patch: { code?: string; name: string; city: string; phone: string }) => { ok: boolean; error?: string };
@@ -92,7 +112,7 @@ interface Ctx {
   payPayrollRun: (runId: string, date: string, cashAccount: string, employeeIds?: string[]) => { ok: boolean; error?: string; entryNo?: string };
   reversePayrollRun: (runId: string, reason?: string) => { ok: boolean; error?: string };
   openPosShift: (warehouseId: string, cashAccount: string, openingCash: number) => { ok: boolean; error?: string; shift?: PosShift };
-  checkoutPos: (input: { shiftId?: string; cart: PosCartItem[]; discount: number; taxRate: number; paymentMode: "cash" | "credit"; settlementAccount?: string; paidAmount?: number; cashAllocations?: { acc: string; dr: number; memo?: string }[]; partyId?: string; date: string }) => { ok: boolean; error?: string; entry?: JEntry; total?: number; taxAmount?: number; subtotal?: number; discount?: number; paidAmount?: number; dueAmount?: number };
+  checkoutPos: (input: { shiftId?: string; cart: PosCartItem[]; discount: number; taxRate: number; paymentMode: "cash" | "credit"; settlementAccount?: string; paidAmount?: number; cashAllocations?: { acc: string; dr: number; memo?: string }[]; partyId?: string; date: string; allowZeroStock?: boolean; contextDesc?: string }) => { ok: boolean; error?: string; entry?: JEntry; total?: number; taxAmount?: number; subtotal?: number; discount?: number; paidAmount?: number; dueAmount?: number };
   recordShiftCashMovement: (shiftId: string, kind: "in" | "out", amount: number, reason: string, counterAcc: string, date: string) => { ok: boolean; error?: string; entryNo?: string };
   closePosShift: (shiftId: string, countedCash: number, date: string, note?: string) => { ok: boolean; error?: string; variance?: number; adjustmentEntryNo?: string };
   addBom: (bom: Omit<BillOfMaterial, "id" | "active">) => { ok: boolean; error?: string };
@@ -154,6 +174,17 @@ interface Ctx {
   getCurrentSnapshot: () => Omit<LocalSnapshot, "updatedAt">;
   restoreBackup: (snapshot: Omit<LocalSnapshot, "updatedAt">) => Promise<{ ok: boolean; error?: string }>;
   updateClosedThrough: (date: string | undefined) => { ok: boolean; error?: string };
+  businessProfile: ResolvedBusinessProfile;
+  onboardingOpen: boolean;
+  selectBusinessProfile: (id: BusinessProfileId, customFeatures?: Partial<FeatureFlags>) => void;
+  updateBusinessFeatures: (patch: Partial<FeatureFlags>) => void;
+  updateBusinessLabels: (patch: Partial<BusinessLabels>) => void;
+  resetBusinessProfileDefaults: () => void;
+  openOnboardingWizard: () => void;
+  closeOnboardingWizard: () => void;
+  uiMode: UiMode;
+  setUiMode: (mode: UiMode) => void;
+  toggleUiMode: () => void;
 }
 
 const AppCtx = createContext<Ctx | null>(null);
@@ -183,13 +214,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [activeCompanyId, setActiveCompanyId] = useState<string>("primary");
   const activeCompanyIdRef = useRef<string>("primary");
+  const [workspaceCompanyId, setWorkspaceCompanyId] = useState<string>("primary");
+  const workspaceCompanyIdRef = useRef<string>("primary");
   const [companies, setCompanies] = useState<CompanyWorkspaceMeta[]>([]);
+  const [storedProfile, setStoredProfile] = useState<StoredBusinessProfile | null>(null);
+  const activeActivityIdRef = useRef<string>("general_trade");
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [company, setCompany] = useState<CompanyProfile>({ ...COMPANY, activity: "تجارة عامة", phone: "", address: "", baseCurrency: "YER", fiscalYearStart: "2026-01-01" });
   const [rates, setRates] = useState(DEFAULT_RATES);
   const [displayCur, setDisplayCur] = useState<CurCode>("YER");
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [modals, setModals] = useState<ModalState[]>([]);
   const [collapsed, setCollapsed] = useState(false);
+  const [uiModeOverrides, setUiModeOverrides] = useState<Record<string, UiMode>>({});
   const [mobileNav, setMobileNav] = useState(false);
   const [palette, setPalette] = useState(false);
   const [assistant, setAssistant] = useState(false);
@@ -297,16 +334,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void readCompaniesRegistry({ id: "primary", name: COMPANY.name, baseCurrency: "YER", createdAt: new Date().toISOString() })
       .then(async (registry) => {
         if (!active) return;
-        const targetId = registry.activeCompanyId || "primary";
-        const snapshot = await readLocalSnapshot(targetId);
+        const targetWsId = registry.activeCompanyId || "primary";
+        const existingProfile = loadStoredBusinessProfile(targetWsId);
+        const initialActId = normalizeActivityId(existingProfile?.profileId);
+        const initialScope = activityDbScopeId(targetWsId, initialActId);
+        registerActivityScope(targetWsId, initialActId);
+        const snapshot = await readLocalSnapshot(initialScope);
         if (!active) return;
-        activeCompanyIdRef.current = targetId;
-        setActiveCompanyId(targetId);
+        workspaceCompanyIdRef.current = targetWsId;
+        setWorkspaceCompanyId(targetWsId);
+        activeCompanyIdRef.current = initialScope;
+        setActiveCompanyId(initialScope);
         const loadedCompany = hydrateSnapshot(snapshot);
         const normalizedCompanies = registry.companies.map((c) =>
-          c.id === targetId ? { ...c, name: loadedCompany.name, baseCurrency: loadedCompany.baseCurrency } : c
+          c.id === targetWsId ? { ...c, name: loadedCompany.name, baseCurrency: loadedCompany.baseCurrency } : c
         );
         setCompanies(normalizedCompanies);
+        activeActivityIdRef.current = initialActId;
+        setStoredProfile(existingProfile);
+        setOnboardingOpen(!existingProfile?.configured);
         setStorageError(null);
         setStorageReady(true);
       })
@@ -318,60 +364,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => { active = false; };
   }, [hydrateSnapshot]);
 
-  // Seed 1,000 preview items evenly across all categories exactly once per workspace.
-  const demoSeededRef = useRef<Set<string>>(new Set());
+  // Keep activeActivityIdRef aligned with the currently active profile without cross-activity seeding.
   useEffect(() => {
-    if (!storageReady || storageError || migrationLock.current) return;
-    const cid = activeCompanyId;
-    if (demoSeededRef.current.has(cid)) return;
-    const flagKey = `mizan-demo-1000-seeded:${cid}`;
-    try {
-      if (typeof window === "undefined" || window.localStorage.getItem(flagKey) === "1") {
-        demoSeededRef.current.add(cid);
-        return;
-      }
-      window.localStorage.setItem(flagKey, "1");
-    } catch {
-      return;
-    }
-    demoSeededRef.current.add(cid);
-    const t = window.setTimeout(() => {
-      const targetWh = warehouses.find((w) => w.active) ?? warehouses[0];
-      const categories = loadCategoryCatalog(cid);
-      const batch = buildSampleItemsBatch({ count: 1000, categories, existingItems: items });
-      const newItems: Item[] = batch.items.map((it) => ({ ...it, sold: 0, prevSold: 0, active: true }));
-      saveItemsMetaBatch(cid, batch.metaPatch);
-      setItems((current) => {
-        const existing = new Set(current.map((c) => c.code.toUpperCase()));
-        return [...current, ...newItems.filter((it) => !existing.has(it.code.toUpperCase()))];
-      });
-      if (targetWh && batch.stockRows.length > 0) {
-        const opening = buildBatchStockOpeningEntry({
-          date: localISODate(),
-          warehouseId: targetWh.id,
-          currency: company.baseCurrency,
-          counterAccount: "3101",
-          description: `رصيد افتتاحي للأصناف التجريبية (${batch.stockRows.length} صنفاً)`,
-          rows: batch.stockRows,
-        });
-        if (opening.ok) {
-          const entryInput = { ...opening.entry, openingKey: `demo-1000-opening:${cid}` };
-          const built = buildEntry(entryInput, entriesRef.current, "posted", company.user);
-          commitEntries([built, ...entriesRef.current]);
-        }
-      }
-      setToasts((prev) => [
-        ...prev,
-        {
-          id: Math.random().toString(36).slice(2, 9),
-          tone: "success" as const,
-          title: `تم إدخال ${newItems.length} صنف تجريبي لجميع الفئات`,
-          body: `موزعة بالتساوي على ${batch.categoriesUsed.length} فئات مع أرصدة افتتاحية متوازنة.`,
-        },
-      ]);
-    }, 0);
-    return () => window.clearTimeout(t);
-  }, [activeCompanyId, commitEntries, company.baseCurrency, company.user, items, storageError, storageReady, warehouses]);
+    activeActivityIdRef.current = normalizeActivityId(storedProfile?.profileId);
+  }, [storedProfile?.profileId]);
 
   // Persist changes locally for the active isolated company workspace.
   useEffect(() => {
@@ -417,8 +413,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const cleaned = { ...next, name: next.name.trim(), activity: next.activity.trim(), branch: next.branch.trim(), phone: next.phone.trim(), address: next.address.trim(), user: next.user.trim(), role: next.role.trim(), defaultTaxRate: taxRate, ...(next.taxNumber !== undefined ? { taxNumber: next.taxNumber.trim() || undefined } : {}) };
     setCompany(cleaned);
     setCompanies((cur) => {
-      const updated = cur.map((c) => c.id === activeCompanyIdRef.current ? { ...c, name: cleaned.name, baseCurrency: cleaned.baseCurrency } : c);
-      void saveCompaniesRegistry({ activeCompanyId: activeCompanyIdRef.current, companies: updated }).catch(() => {});
+      const updated = cur.map((c) => c.id === workspaceCompanyIdRef.current ? { ...c, name: cleaned.name, baseCurrency: cleaned.baseCurrency } : c);
+      void saveCompaniesRegistry({ activeCompanyId: workspaceCompanyIdRef.current, companies: updated }).catch(() => {});
       return updated;
     });
     return { ok: true };
@@ -496,9 +492,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
     const code = item.code.trim().toUpperCase();
     const barcode = item.barcode.trim();
+    const ownerActivity = normalizeActivityId(item.activityId ?? activeActivityIdRef.current);
+    const allMeta = loadAllItemMeta(activeCompanyId);
     if (!code || !item.name.trim() || !item.unit.trim()) return { ok: false, error: "رمز الصنف والاسم ووحدة القياس مطلوبة." };
     if (items.some((current) => current.code === code)) return { ok: false, error: "رمز الصنف مستخدم مسبقاً." };
-    if (barcode && items.some((current) => current.barcode === barcode)) return { ok: false, error: "الباركود مستخدم لصنف آخر." };
+    if (
+      barcode &&
+      items.some(
+        (current) =>
+          current.barcode === barcode &&
+          resolveItemActivityId(current, allMeta[current.code]) === ownerActivity,
+      )
+    ) {
+      return { ok: false, error: "الباركود مستخدم لصنف آخر ضمن نفس النشاط." };
+    }
     if (![item.cost, item.price, item.stock, item.reorder].every((value) => Number.isFinite(value) && value >= 0)) return { ok: false, error: "التكلفة والسعر والرصيد وحد إعادة الطلب يجب أن تكون أرقاماً غير سالبة." };
 
     let openingJournal: JEntry | undefined;
@@ -527,21 +534,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
     }
 
-    setItems((current) => [...current, { ...item, code, barcode, name: item.name.trim(), unit: item.unit.trim(), sold: 0, prevSold: 0, active: true }]);
+    setItems((current) => [...current, { ...item, activityId: ownerActivity, code, barcode, name: item.name.trim(), unit: item.unit.trim(), sold: 0, prevSold: 0, active: true }]);
     if (openingJournal) commitEntries([...entriesRef.current, openingJournal]);
     return { ok: true };
-  }, [items, company.user, commitEntries]);
+  }, [activeCompanyId, items, company.user, commitEntries]);
 
   const updateItem: Ctx["updateItem"] = useCallback((code, item) => {
     if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
-    if (!items.some((current) => current.code === code)) return { ok: false, error: "الصنف غير موجود." };
+    const existingItem = items.find((current) => current.code === code);
+    if (!existingItem) return { ok: false, error: "الصنف غير موجود." };
     if (!item.name.trim() || !item.unit.trim()) return { ok: false, error: "اسم الصنف ووحدة القياس مطلوبان." };
     if (item.code.trim().toUpperCase() !== code) return { ok: false, error: "لا يمكن تغيير رمز الصنف بعد استخدامه في الحركات." };
-    if (item.barcode && items.some((current) => current.code !== code && current.barcode === item.barcode.trim())) return { ok: false, error: "الباركود مستخدم لصنف آخر." };
+    const trimmedBarcode = item.barcode.trim();
+    const allMeta = loadAllItemMeta(activeCompanyId);
+    const ownerActivity = resolveItemActivityId(existingItem, allMeta[code]);
+    if (
+      trimmedBarcode &&
+      items.some(
+        (current) =>
+          current.code !== code &&
+          current.barcode === trimmedBarcode &&
+          resolveItemActivityId(current, allMeta[current.code]) === ownerActivity,
+      )
+    ) {
+      return { ok: false, error: "الباركود مستخدم لصنف آخر ضمن نفس النشاط." };
+    }
     if (![item.cost, item.price, item.stock, item.reorder].every((value) => Number.isFinite(value) && value >= 0)) return { ok: false, error: "قيم الصنف غير صالحة." };
-    setItems((current) => current.map((existing) => existing.code === code ? { ...existing, ...item, code, barcode: item.barcode.trim(), name: item.name.trim(), unit: item.unit.trim() } : existing));
+    setItems((current) => current.map((existing) => existing.code === code ? { ...existing, ...item, activityId: existing.activityId ?? item.activityId ?? ownerActivity, code, barcode: trimmedBarcode, name: item.name.trim(), unit: item.unit.trim() } : existing));
     return { ok: true };
-  }, [items]);
+  }, [activeCompanyId, items]);
 
   const addWarehouse: Ctx["addWarehouse"] = useCallback((warehouse) => {
     if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
@@ -1110,14 +1131,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       paidAmount: input.paymentMode === "credit" ? input.paidAmount : undefined,
       cashAllocations: input.cashAllocations,
       partyId: input.partyId,
+      allowZeroStock: input.allowZeroStock,
     });
     if (!planned.ok) return planned;
     const party = input.partyId ? parties.find((p) => p.id === input.partyId) : undefined;
     const paidAmt = planned.plan.paidAmount;
     const dueAmt = planned.plan.dueAmount;
+    const contextSuffix = input.contextDesc?.trim() ? ` [${input.contextDesc.trim()}]` : "";
     const res = submitEntry({
       date: input.date,
-      desc: `فاتورة نقطة بيع${party ? ` – ${party.name}` : " – عميل نقدي"}`,
+      desc: `فاتورة نقطة بيع${party ? ` – ${party.name}` : " – عميل نقدي"}${contextSuffix}`,
       type: "sales",
       cur: company.baseCurrency,
       rate: 1,
@@ -1413,10 +1436,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const importItemsBatch: Ctx["importItemsBatch"] = useCallback((rows) => {
     if (migrationLock.current) return { ok: false, imported: 0, error: "عمليات الكتابة موقوفة أثناء ترحيل العملة." };
     if (!rows.length) return { ok: false, imported: 0, error: "لا توجد صفوف صالحة للاستيراد." };
-    const added: Item[] = rows.map((it) => ({ ...it, stock: 0, sold: 0, prevSold: 0, active: true }));
+    const allMeta = loadAllItemMeta(activeCompanyId);
+    const existingCodes = new Set(items.map((it) => it.code.toUpperCase()));
+    const existingBarcodes = new Set(
+      items
+        .filter((it) => Boolean(it.barcode))
+        .map((it) => `${resolveItemActivityId(it, allMeta[it.code])}::${it.barcode}`),
+    );
+    const added: Item[] = [];
+    for (const it of rows) {
+      const code = it.code.trim().toUpperCase();
+      const barcode = it.barcode.trim();
+      const activityId = normalizeActivityId(it.activityId ?? activeActivityIdRef.current);
+      if (!code || existingCodes.has(code)) {
+        return { ok: false, imported: 0, error: `رمز الصنف ${code} مكرر أو غير صالح.` };
+      }
+      if (barcode && existingBarcodes.has(`${activityId}::${barcode}`)) {
+        return { ok: false, imported: 0, error: `الباركود ${barcode} مستخدم لصنف آخر ضمن نفس النشاط (${activityId}).` };
+      }
+      existingCodes.add(code);
+      if (barcode) existingBarcodes.add(`${activityId}::${barcode}`);
+      added.push({ ...it, code, barcode, activityId, stock: 0, sold: 0, prevSold: 0, active: true });
+    }
     setItems((current) => [...current, ...added]);
     return { ok: true, imported: added.length };
-  }, []);
+  }, [activeCompanyId, items]);
 
   const getLedgerBaseCurrency = useCallback((): CurCode => {
     const historicalBasis = entriesRef.current.find((entry) => entry.baseRateCurrency)?.baseRateCurrency;
@@ -1495,8 +1539,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       skipNextAutoSave.current = true;
       setCompany(result.company);
       setCompanies((cur) => {
-        const updated = cur.map((c) => c.id === activeCompanyIdRef.current ? { ...c, name: result.company.name, baseCurrency: result.company.baseCurrency } : c);
-        void saveCompaniesRegistry({ activeCompanyId: activeCompanyIdRef.current, companies: updated }).catch(() => {});
+        const updated = cur.map((c) => c.id === workspaceCompanyIdRef.current ? { ...c, name: result.company.name, baseCurrency: result.company.baseCurrency } : c);
+        void saveCompaniesRegistry({ activeCompanyId: workspaceCompanyIdRef.current, companies: updated }).catch(() => {});
         return updated;
       });
       setRates(result.rates);
@@ -1643,6 +1687,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         baseCurrency: company.baseCurrency,
         createdAt: new Date().toISOString(),
       });
+      clearStoredBusinessProfile(id);
       setCompanies(registry.companies);
       return { ok: true };
     } catch (error) {
@@ -1653,27 +1698,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [company]);
 
   const switchCompanyWorkspace: Ctx["switchCompanyWorkspace"] = useCallback(async (companyId) => {
-    if (companyId === activeCompanyIdRef.current) return { ok: true };
+    if (companyId === workspaceCompanyIdRef.current) return { ok: true };
     if (migrationLock.current) return { ok: false, error: "توجد عملية كتابة جارية؛ انتظر لحظة." };
     migrationLock.current = true;
     try {
       await saveQueueRef.current;
       const targetMeta = companies.find((c) => c.id === companyId);
       if (!targetMeta) return { ok: false, error: "الشركة غير موجودة في السجل المحلي." };
-      const snapshot = await readLocalSnapshot(companyId);
+      const targetProfile = loadStoredBusinessProfile(companyId);
+      const targetActId = normalizeActivityId(targetProfile?.profileId);
+      const targetScope = activityDbScopeId(companyId, targetActId);
+      registerActivityScope(companyId, targetActId);
+      const snapshot = await readLocalSnapshot(targetScope);
       skipNextAutoSave.current = true;
-      activeCompanyIdRef.current = companyId;
-      setActiveCompanyId(companyId);
+      workspaceCompanyIdRef.current = companyId;
+      setWorkspaceCompanyId(companyId);
+      activeCompanyIdRef.current = targetScope;
+      setActiveCompanyId(targetScope);
+      activeActivityIdRef.current = targetActId;
       hydrateSnapshot(snapshot, {
         ...COMPANY,
         name: targetMeta.name,
-        activity: "تجارة عامة",
+        activity: targetProfile?.configured ? resolveBusinessProfile(targetProfile).name : "تجارة عامة",
         phone: "",
         address: "",
         baseCurrency: targetMeta.baseCurrency,
         fiscalYearStart: "2026-01-01",
       });
       await saveCompaniesRegistry({ activeCompanyId: companyId, companies });
+      setStoredProfile(targetProfile);
+      setOnboardingOpen(!targetProfile?.configured);
+      if (targetProfile?.configured) {
+        saveQuickActionIds(resolveBusinessProfile(targetProfile).quickActionIds);
+      }
       setStorageError(null);
       saveFailedRef.current = false;
       return { ok: true };
@@ -1760,8 +1817,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setDisplayCur(snapshot.displayCur);
       commitEntries(snapshot.entries);
       setCompanies((cur) => {
-        const updated = cur.map((c) => c.id === activeCompanyIdRef.current ? { ...c, name: nextCompany.name, baseCurrency: nextCompany.baseCurrency } : c);
-        void saveCompaniesRegistry({ activeCompanyId: activeCompanyIdRef.current, companies: updated }).catch(() => {});
+        const updated = cur.map((c) => c.id === workspaceCompanyIdRef.current ? { ...c, name: nextCompany.name, baseCurrency: nextCompany.baseCurrency } : c);
+        void saveCompaniesRegistry({ activeCompanyId: workspaceCompanyIdRef.current, companies: updated }).catch(() => {});
         return updated;
       });
       setStorageError(null);
@@ -1810,9 +1867,152 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", h);
   }, [palette, modals.length, assistant, mobileNav, openModal, closeModal]);
 
+  const businessProfile = useMemo(() => resolveBusinessProfile(storedProfile), [storedProfile]);
+
+  const selectBusinessProfile = useCallback((id: BusinessProfileId, customFeatures?: Partial<FeatureFlags>) => {
+    const wsId = workspaceCompanyIdRef.current;
+    const next = createStoredProfile(id, {
+      configured: true,
+      featureOverrides: id === "custom" ? customFeatures : undefined,
+      labelOverrides: undefined,
+    });
+    const resolved = resolveBusinessProfile(next);
+    const nextActId = normalizeActivityId(id);
+    const nextScope = activityDbScopeId(wsId, nextActId);
+    const prevScope = activeCompanyIdRef.current;
+    const baseCompanyFallback: CompanyProfile = {
+      ...COMPANY,
+      name: company.name,
+      activity: resolved.name,
+      branch: company.branch,
+      phone: company.phone,
+      address: company.address,
+      baseCurrency: company.baseCurrency,
+      fiscalYearStart: company.fiscalYearStart,
+    };
+
+    registerActivityScope(wsId, nextActId);
+    activeActivityIdRef.current = nextActId;
+    setStoredProfile(next);
+    saveStoredBusinessProfile(wsId, next);
+    saveQuickActionIds(resolved.quickActionIds);
+    setOnboardingOpen(false);
+
+    if (nextScope === prevScope) {
+      setCompany((cur) => ({ ...cur, activity: resolved.name }));
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("mizan-categories-updated", { detail: { companyId: nextScope, activityId: id } }));
+        window.dispatchEvent(new CustomEvent("mizan-item-meta-updated", { detail: { companyId: nextScope, activityId: id } }));
+      }
+      toast("success", `تم تفعيل نشاط: ${resolved.name}`, "تم ربط قاعدة البيانات المعزولة الخاصة بهذا النشاط.");
+      return;
+    }
+
+    // Physically swap to this activity's isolated IndexedDB snapshot so zero records ever mix.
+    migrationLock.current = true;
+    void saveQueueRef.current
+      .then(() => readLocalSnapshot(nextScope))
+      .then((nextSnap) => {
+        skipNextAutoSave.current = true;
+        activeCompanyIdRef.current = nextScope;
+        setActiveCompanyId(nextScope);
+        hydrateSnapshot(nextSnap, baseCompanyFallback);
+        setCompany((cur) => ({ ...cur, activity: resolved.name }));
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("mizan-categories-updated", { detail: { companyId: nextScope, activityId: id } }));
+          window.dispatchEvent(new CustomEvent("mizan-item-meta-updated", { detail: { companyId: nextScope, activityId: id } }));
+        }
+        toast(
+          "success",
+          `تم عزل وفتح قاعدة بيانات: ${resolved.name}`,
+          nextSnap
+            ? "تم استرجاع بيانات هذا النشاط المنفصلة دون أي اختلاط."
+            : "تم فتح قاعدة بيانات جديدة فارغة ومخصصة لهذا النشاط فقط.",
+        );
+      })
+      .catch((err: unknown) => {
+        toast("error", err instanceof Error ? err.message : "تعذر التبديل إلى قاعدة بيانات النشاط.");
+      })
+      .finally(() => {
+        migrationLock.current = false;
+      });
+  }, [company, hydrateSnapshot, toast]);
+
+  const updateBusinessFeatures = useCallback((patch: Partial<FeatureFlags>) => {
+    setStoredProfile((cur) => {
+      const baseId: BusinessProfileId = cur?.profileId ?? "general_trade";
+      const next: StoredBusinessProfile = {
+        profileId: baseId,
+        configured: true,
+        featureOverrides: { ...(cur?.featureOverrides ?? {}), ...patch },
+        labelOverrides: cur?.labelOverrides,
+        updatedAt: new Date().toISOString(),
+      };
+      saveStoredBusinessProfile(workspaceCompanyIdRef.current, next);
+      if (baseId === "custom") {
+        saveQuickActionIds(resolveBusinessProfile(next).quickActionIds);
+      }
+      return next;
+    });
+  }, []);
+
+  const updateBusinessLabels = useCallback((patch: Partial<BusinessLabels>) => {
+    setStoredProfile((cur) => {
+      const baseId: BusinessProfileId = cur?.profileId ?? "general_trade";
+      const nextOverrides: Partial<BusinessLabels> = { ...(cur?.labelOverrides ?? {}) };
+      for (const k of Object.keys(patch) as (keyof BusinessLabels)[]) {
+        const val = patch[k];
+        if (!val || !val.trim()) delete nextOverrides[k];
+        else nextOverrides[k] = val.trim();
+      }
+      const next: StoredBusinessProfile = {
+        profileId: baseId,
+        configured: true,
+        featureOverrides: cur?.featureOverrides,
+        labelOverrides: Object.keys(nextOverrides).length ? nextOverrides : undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      saveStoredBusinessProfile(workspaceCompanyIdRef.current, next);
+      return next;
+    });
+  }, []);
+
+  const resetBusinessProfileDefaults = useCallback(() => {
+    const baseId: BusinessProfileId = storedProfile?.profileId ?? "general_trade";
+    const base = BUSINESS_PROFILES[baseId];
+    const next = createStoredProfile(baseId, { configured: true });
+    setStoredProfile(next);
+    saveStoredBusinessProfile(workspaceCompanyIdRef.current, next);
+    saveQuickActionIds(base.quickActionIds);
+    toast("info", `تمت استعادة الإعدادات الافتراضية لنشاط ${base.name}`);
+  }, [storedProfile?.profileId, toast]);
+
+  const openOnboardingWizard = useCallback(() => setOnboardingOpen(true), []);
+  const closeOnboardingWizard = useCallback(() => {
+    if (!storedProfile?.configured) {
+      selectBusinessProfile("general_trade");
+      return;
+    }
+    setOnboardingOpen(false);
+  }, [storedProfile?.configured, selectBusinessProfile]);
+
+  const uiMode: UiMode = useMemo(
+    () => uiModeOverrides[activeCompanyId] ?? loadUiMode(activeCompanyId, businessProfile.id),
+    [uiModeOverrides, activeCompanyId, businessProfile.id],
+  );
+  const setUiMode = useCallback((mode: UiMode) => {
+    const scope = activeCompanyIdRef.current;
+    saveUiMode(scope, mode);
+    setUiModeOverrides((prev) => ({ ...prev, [scope]: mode }));
+  }, []);
+  const toggleUiMode = useCallback(() => {
+    const next: UiMode = uiMode === "simple" ? "advanced" : "simple";
+    setUiMode(next);
+  }, [uiMode, setUiMode]);
+
   const value: Ctx = {
     entries, accounts, parties, items, warehouses, costCenters, fixedAssets, employees, payrollRuns,
-    posShifts, boms, productionOrders, localUsers, branches, activeCompanyId, companies,
+    posShifts, boms, productionOrders, localUsers, branches, activeCompanyId, workspaceCompanyId, companies,
     addBranch, updateBranch, setBranchActive, switchBranch,
     createCompanyWorkspace, switchCompanyWorkspace, deleteCompanyWorkspace,
     addItem, updateItem, addWarehouse,
@@ -1831,6 +2031,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     mobileNav, setMobileNav, palette, setPalette, assistant, setAssistant, quickSheet, setQuickSheet,
     storageReady, storageError, previewCurrencyMigration, migrateBaseCurrency,
     getCurrentSnapshot, restoreBackup, updateClosedThrough,
+    businessProfile, onboardingOpen, selectBusinessProfile, updateBusinessFeatures,
+    updateBusinessLabels, resetBusinessProfileDefaults, openOnboardingWizard, closeOnboardingWizard,
+    uiMode, setUiMode, toggleUiMode,
   };
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }

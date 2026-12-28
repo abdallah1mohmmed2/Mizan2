@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -121,10 +121,8 @@ function dirBadgeTone(dir: LedgerBalanceDir): "red" | "green" | "gray" {
 }
 
 export function PartyStatement() {
-  const params = useParams<{ id?: string }>();
-  const searchParams = useSearchParams();
-  const rawId = params?.id ?? searchParams.get("id") ?? "";
-  const partyId = rawId ? decodeURIComponent(rawId) : "";
+  const params = useSearchParams();
+  const partyId = decodeURIComponent(params.get("id") ?? "");
   const {
     parties,
     entries,
@@ -440,7 +438,7 @@ export function PartyStatement() {
             <Link
               href="/parties"
               aria-label="العودة للعملاء والموردين"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-paper text-navy-800 hover:bg-surface-2"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-paper text-navy-800 hover:bg-navy-50"
             >
               <ArrowRight size={18} />
             </Link>
@@ -469,7 +467,7 @@ export function PartyStatement() {
                       href={`tel:${party.phone}`}
                       title="اتصال مباشر"
                       aria-label="اتصال مباشر"
-                      className="inline-flex h-6 items-center gap-1 rounded bg-blue-soft px-1.5 text-[11px] font-bold text-blue-mid hover:bg-surface-3"
+                      className="inline-flex h-6 items-center gap-1 rounded bg-blue-soft px-1.5 text-[11px] font-bold text-blue-mid hover:bg-navy-100"
                     >
                       <Phone size={12} /> اتصال
                     </a>
@@ -504,7 +502,7 @@ export function PartyStatement() {
               className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors ${
                 searchOpen || search
                   ? "border-blue-mid bg-blue-soft text-blue-mid"
-                  : "border-line bg-white text-navy-800 hover:bg-surface-2"
+                  : "border-line bg-white text-navy-800 hover:bg-navy-50"
               }`}
             >
               <Search size={16} />
@@ -519,7 +517,7 @@ export function PartyStatement() {
                 onClick={() => setPrintMenuOpen((v) => !v)}
                 aria-label="طباعة وتصدير PDF"
                 title="طباعة / PDF (Ctrl+P)"
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-bold text-accent-ink hover:bg-accent-hover disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-navy-800 px-3 text-xs font-bold text-white hover:bg-navy-700 disabled:opacity-50"
               >
                 <Printer size={16} />
                 <span className="hidden sm:inline">طباعة / PDF</span>
@@ -530,7 +528,7 @@ export function PartyStatement() {
                   <button
                     type="button"
                     onClick={() => triggerPrint("a4")}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-surface-2"
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-navy-50"
                   >
                     <FileText size={15} className="text-blue-mid" />
                     <span>طباعة رسمية A4 (PDF)</span>
@@ -538,7 +536,7 @@ export function PartyStatement() {
                   <button
                     type="button"
                     onClick={() => triggerPrint("thermal")}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-surface-2"
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-navy-50"
                   >
                     <Receipt size={15} className="text-ok" />
                     <span>طابعة حرارية 80mm + QR</span>
@@ -555,7 +553,7 @@ export function PartyStatement() {
               className={`inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition-colors ${
                 filtersOpen
                   ? "border-navy-200 bg-navy-50 text-navy-900"
-                  : "border-line bg-white text-navy-800 hover:bg-surface-2"
+                  : "border-line bg-white text-navy-800 hover:bg-navy-50"
               }`}
             >
               <Filter size={15} />
@@ -619,8 +617,8 @@ export function PartyStatement() {
                   onClick={() => applyPreset(key)}
                   className={`h-8 rounded-full px-3 text-xs font-bold transition-colors ${
                     preset === key
-                      ? "bg-accent text-accent-ink"
-                      : "border border-line bg-paper text-navy-800 hover:bg-surface-2"
+                      ? "bg-navy-800 text-white"
+                      : "border border-line bg-paper text-navy-800 hover:bg-navy-50"
                   }`}
                 >
                   {label}
@@ -809,7 +807,7 @@ export function PartyStatement() {
                 <tr
                   key={row.key}
                   onClick={() => setSelectedRow(row)}
-                  className={`cursor-pointer transition-colors hover:bg-surface-2/50 ${
+                  className={`cursor-pointer transition-colors hover:bg-navy-50/50 ${
                     row.isReversed ? "opacity-60" : ""
                   }`}
                 >
@@ -838,13 +836,6 @@ export function PartyStatement() {
                         <Badge tone="gray">معكوس</Badge>
                       )}
                     </div>
-                    {row.document && (row.document.kind === "sale" || row.document.kind === "purchase") && (
-                      <div className="mt-0.5 text-[11px] font-semibold text-muted">
-                        المدفوع: <span className="num text-ok">{fmtMoney(row.document.paidAmount, row.entryCur)}</span>
-                        {" · "}
-                        المتبقي: <span className={`num ${row.document.dueAmount > 0 ? "text-bad" : "text-ok"}`}>{fmtMoney(row.document.dueAmount, row.entryCur)}</span>
-                      </div>
-                    )}
                     {currency === "ALL" &&
                       row.entryCur !== company.baseCurrency && (
                         <span className="mt-0.5 block text-[10px] text-muted">
@@ -891,7 +882,7 @@ export function PartyStatement() {
                         }
                         title="طباعة المستند PDF"
                         aria-label="طباعة المستند"
-                        className="rounded-md p-1.5 text-navy-800 hover:bg-surface-3"
+                        className="rounded-md p-1.5 text-navy-800 hover:bg-navy-100"
                       >
                         <Printer size={14} />
                       </button>
@@ -1024,13 +1015,6 @@ export function PartyStatement() {
                       <div className="line-clamp-2 text-[11px] leading-snug text-ink">
                         {row.description}
                       </div>
-                      {row.document && (row.document.kind === "sale" || row.document.kind === "purchase") && (
-                        <div className="mt-0.5 text-[10px] font-semibold text-muted">
-                          المدفوع: <span className="num text-ok">{fmtMoney(row.document.paidAmount, row.entryCur)}</span>
-                          {" · "}
-                          المتبقي: <span className={`num ${row.document.dueAmount > 0 ? "text-bad" : "text-ok"}`}>{fmtMoney(row.document.dueAmount, row.entryCur)}</span>
-                        </div>
-                      )}
                       {row.hasAttachment && (
                         <span className="mt-0.5 inline-flex items-center gap-0.5 text-[10px] text-blue-mid">
                           <Paperclip size={11} /> مرفق
@@ -1132,7 +1116,7 @@ export function PartyStatement() {
                 onClick={() => setOpsMenuOpen((v) => !v)}
                 aria-label="عمليات إضافية للحساب"
                 title="عمليات مرتبطة بهذا الحساب"
-                className="inline-flex h-9 items-center gap-1 rounded-lg border border-line bg-paper px-2.5 text-xs font-bold text-navy-900 hover:bg-surface-2"
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-line bg-paper px-2.5 text-xs font-bold text-navy-900 hover:bg-navy-50"
               >
                 <MoreHorizontal size={16} />
                 <span className="hidden sm:inline">عمليات</span>
@@ -1150,7 +1134,7 @@ export function PartyStatement() {
                         initialPartyId: party.id,
                       });
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-surface-2"
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-navy-50"
                   >
                     <FilePlus2 size={15} className="text-blue-mid" />
                     <span>
@@ -1171,7 +1155,7 @@ export function PartyStatement() {
                             : "purchaseReturn",
                       });
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-surface-2"
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-navy-50"
                   >
                     <RotateCcw size={15} className="text-bad" />
                     <span>
@@ -1191,7 +1175,7 @@ export function PartyStatement() {
                         initialPartyId: party.id,
                       });
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-surface-2"
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-navy-50"
                   >
                     <FileText size={15} className="text-navy-700" />
                     <span>عرض سعر جديد</span>
@@ -1202,7 +1186,7 @@ export function PartyStatement() {
                       setOpsMenuOpen(false);
                       openModal({ kind: "remittance" });
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-surface-2"
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-navy-50"
                   >
                     <Send size={15} className="text-warn" />
                     <span>حوالة مالية</span>
@@ -1213,7 +1197,7 @@ export function PartyStatement() {
                       setOpsMenuOpen(false);
                       openModal({ kind: "fx-exchange" });
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-surface-2"
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-right text-xs font-bold text-navy-900 hover:bg-navy-50"
                   >
                     <RefreshCw size={15} className="text-ok" />
                     <span>صرف عملات</span>
@@ -1228,7 +1212,7 @@ export function PartyStatement() {
               onClick={() => openModal({ kind: "simple-entry" })}
               title="قيد بسيط سريع"
               aria-label="قيد بسيط سريع"
-              className="inline-flex h-9 items-center gap-1 rounded-lg border border-navy-200 bg-navy-50 px-2.5 text-xs font-bold text-navy-900 hover:bg-surface-3"
+              className="inline-flex h-9 items-center gap-1 rounded-lg border border-navy-200 bg-navy-50 px-2.5 text-xs font-bold text-navy-900 hover:bg-navy-100"
             >
               <ArrowLeftRight size={15} />
               <span className="hidden sm:inline">قيد سريع</span>
@@ -1241,7 +1225,7 @@ export function PartyStatement() {
               aria-label={
                 party.kind === "customer" ? "سند قبض جديد" : "سند صرف جديد"
               }
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-bold text-accent-ink shadow-sm hover:bg-accent-hover"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-navy-800 px-3.5 text-xs font-bold text-white shadow-sm hover:bg-navy-700"
             >
               <Plus size={16} />
               <span>
@@ -1255,7 +1239,7 @@ export function PartyStatement() {
       {/* ======================= 5. PRINT VIEW: A4 OFFICIAL ======================= */}
       {printMode === "a4" && (
         <div className="print-only space-y-4 bg-white p-2 text-ink">
-          <div className="flex items-start justify-between border-b-2 border-accent pb-3">
+          <div className="flex items-start justify-between border-b-2 border-navy-800 pb-3">
             <div>
               <div className="text-xs font-bold text-muted">
                 {company.name} · {company.branch}
@@ -1280,25 +1264,25 @@ export function PartyStatement() {
           </div>
 
           <div className="grid grid-cols-4 gap-2 text-xs">
-            <div className="rounded border border-line-strong p-2">
+            <div className="rounded border border-slate-300 p-2">
               <div className="text-muted">رصيد سابق</div>
               <div className="font-bold">
                 {includeOpening && from ? formatBalanceText(ledger.opening) : "0"}
               </div>
             </div>
-            <div className="rounded border border-line-strong p-2">
+            <div className="rounded border border-slate-300 p-2">
               <div className="text-muted">إجمالي عليه</div>
               <div className="font-bold">
                 {fmtMoney(ledger.totalDebit, displayCur)}
               </div>
             </div>
-            <div className="rounded border border-line-strong p-2">
+            <div className="rounded border border-slate-300 p-2">
               <div className="text-muted">إجمالي له</div>
               <div className="font-bold">
                 {fmtMoney(ledger.totalCredit, displayCur)}
               </div>
             </div>
-            <div className="rounded border border-line-strong bg-slate-50 p-2">
+            <div className="rounded border border-slate-300 bg-slate-50 p-2">
               <div className="text-muted">الرصيد الختامي</div>
               <div className="font-extrabold">
                 {formatBalanceText(ledger.closing)}
@@ -1308,55 +1292,50 @@ export function PartyStatement() {
 
           <table className="statement-table w-full border-collapse text-right">
             <thead>
-              <tr className="border-y border-accent bg-slate-100">
-                <th className="border border-line-strong px-2 py-1.5">التاريخ</th>
-                <th className="border border-line-strong px-2 py-1.5">المستند</th>
-                <th className="border border-line-strong px-2 py-1.5">النوع</th>
-                <th className="border border-line-strong px-2 py-1.5">البيان</th>
-                <th className="border border-line-strong px-2 py-1.5">عليه</th>
-                <th className="border border-line-strong px-2 py-1.5">له</th>
-                <th className="border border-line-strong px-2 py-1.5">الرصيد</th>
+              <tr className="border-y border-navy-800 bg-slate-100">
+                <th className="border border-slate-300 px-2 py-1.5">التاريخ</th>
+                <th className="border border-slate-300 px-2 py-1.5">المستند</th>
+                <th className="border border-slate-300 px-2 py-1.5">النوع</th>
+                <th className="border border-slate-300 px-2 py-1.5">البيان</th>
+                <th className="border border-slate-300 px-2 py-1.5">عليه</th>
+                <th className="border border-slate-300 px-2 py-1.5">له</th>
+                <th className="border border-slate-300 px-2 py-1.5">الرصيد</th>
               </tr>
             </thead>
             <tbody>
               {includeOpening && from && (
                 <tr className="bg-slate-50 font-bold">
-                  <td colSpan={4} className="border border-line-strong px-2 py-1">
+                  <td colSpan={4} className="border border-slate-300 px-2 py-1">
                     رصيد سابق مرحّل قبل {fmtDate(from)}
                   </td>
-                  <td className="border border-line-strong px-2 py-1">—</td>
-                  <td className="border border-line-strong px-2 py-1">—</td>
-                  <td className="border border-line-strong px-2 py-1">
+                  <td className="border border-slate-300 px-2 py-1">—</td>
+                  <td className="border border-slate-300 px-2 py-1">—</td>
+                  <td className="border border-slate-300 px-2 py-1">
                     {formatBalanceText(ledger.opening)}
                   </td>
                 </tr>
               )}
               {ledger.rows.map((row) => (
                 <tr key={`p-${row.key}`}>
-                  <td className="border border-line-strong px-2 py-1 whitespace-nowrap">
+                  <td className="border border-slate-300 px-2 py-1 whitespace-nowrap">
                     {fmtDate(row.date)}
                   </td>
-                  <td className="border border-line-strong px-2 py-1 font-mono">
+                  <td className="border border-slate-300 px-2 py-1 font-mono">
                     {row.no}
                   </td>
-                  <td className="border border-line-strong px-2 py-1">
+                  <td className="border border-slate-300 px-2 py-1">
                     {row.typeLabel}
                   </td>
-                  <td className="border border-line-strong px-2 py-1">
-                    <div>{row.description}</div>
-                    {row.document && (row.document.kind === "sale" || row.document.kind === "purchase") && (
-                      <div className="text-[10px] text-muted">
-                        المدفوع: {fmtMoney(row.document.paidAmount, row.entryCur)} · المتبقي: {fmtMoney(row.document.dueAmount, row.entryCur)}
-                      </div>
-                    )}
+                  <td className="border border-slate-300 px-2 py-1">
+                    {row.description}
                   </td>
-                  <td className="border border-line-strong px-2 py-1">
+                  <td className="border border-slate-300 px-2 py-1">
                     {row.debit > 0 ? fmtMoney(row.debit, displayCur) : "—"}
                   </td>
-                  <td className="border border-line-strong px-2 py-1">
+                  <td className="border border-slate-300 px-2 py-1">
                     {row.credit > 0 ? fmtMoney(row.credit, displayCur) : "—"}
                   </td>
-                  <td className="border border-line-strong px-2 py-1 font-bold">
+                  <td className="border border-slate-300 px-2 py-1 font-bold">
                     {formatBalanceText(row.runningBalance)}
                   </td>
                 </tr>
@@ -1365,8 +1344,8 @@ export function PartyStatement() {
           </table>
 
           <div className="mt-8 grid grid-cols-2 gap-10 pt-4 text-center text-xs">
-            <div className="border-t border-line-strong pt-2">توقيع المحاسب</div>
-            <div className="border-t border-line-strong pt-2">
+            <div className="border-t border-slate-400 pt-2">توقيع المحاسب</div>
+            <div className="border-t border-slate-400 pt-2">
               مصادقة العميل / الإدارة
             </div>
           </div>
@@ -1394,7 +1373,7 @@ export function PartyStatement() {
               </div>
             )}
             {ledger.rows.map((row) => (
-              <div key={`t-${row.key}`} className="border-b border-dotted border-line-strong pb-1">
+              <div key={`t-${row.key}`} className="border-b border-dotted border-slate-300 pb-1">
                 <div className="flex justify-between font-bold">
                   <span>
                     {row.typeLabel} #{row.no}
@@ -1402,11 +1381,6 @@ export function PartyStatement() {
                   <span>{fmtDate(row.date)}</span>
                 </div>
                 <div className="truncate">{row.description}</div>
-                {row.document && (row.document.kind === "sale" || row.document.kind === "purchase") && (
-                  <div className="text-[9.5px]">
-                    المدفوع: {fmtMoney(row.document.paidAmount, row.entryCur)} · المتبقي: {fmtMoney(row.document.dueAmount, row.entryCur)}
-                  </div>
-                )}
                 <div className="flex justify-between">
                   <span>
                     {row.debit > 0
@@ -1471,7 +1445,7 @@ export function PartyStatement() {
                     href={buildRowWaUrl(selectedRow)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-ok-btn px-2.5 text-xs font-semibold text-white hover:opacity-90"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-ok px-2.5 text-xs font-semibold text-white hover:bg-green-800"
                   >
                     <MessageCircle size={14} /> واتساب
                   </a>

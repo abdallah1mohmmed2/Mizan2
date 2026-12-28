@@ -45,59 +45,71 @@ export async function verifyManagerPassword(password: string): Promise<boolean> 
   return mismatch === 0;
 }
 
-export async function rotateManagerPassword(currentPassword: string, newPassword: string, confirmation: string): Promise<void> {
-  if (!(await verifyManagerPassword(currentPassword))) throw new Error("كلمة مرور المدير الحالية غير صحيحة.");
-  if (newPassword.length < 10) throw new Error("كلمة المرور الجديدة يجب ألا تقل عن 10 أحرف.");
-  if (newPassword !== confirmation) throw new Error("كلمتا المرور الجديدتان غير متطابقتين.");
+export async function hashLocalPin(pin: string): Promise<string> {
+  const clean = pin.trim();
+  if (!clean) throw new Error("رمز الدخول (PIN) مطلوب.");
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const hash = await derive(newPassword, salt, ITERATIONS);
-  const credential: ManagerCredential = {
-    algorithm: "PBKDF2-SHA256", iterations: ITERATIONS,
-    salt: toBase64(salt), hash: toBase64(hash), createdAt: new Date().toISOString(),
-  };
-  await saveManagerCredential(credential);
+  const hash = await derive(clean, salt, ITERATIONS);
+  return `PBKDF2-SHA256$${ITERATIONS}$${toBase64(salt)}$${toBase64(hash)}`;
 }
 
-function constantTimeEqual(actual: Uint8Array, expected: Uint8Array): boolean {
-  if (actual.length !== expected.length) return false;
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
   let mismatch = 0;
-  for (let i = 0; i < actual.length; i++) mismatch |= actual[i] ^ expected[i];
+  for (let i = 0; i < a.length; i++) mismatch |= a[i] ^ b[i];
   return mismatch === 0;
 }
 
-export async function hashLocalPin(pin: string): Promise<string> {
-  if (!/^\d{4,8}$/.test(pin)) throw new Error("رمز PIN يجب أن يتكون من 4 إلى 8 أرقام.");
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const hash = await derive(pin, salt, ITERATIONS);
-  return ["PBKDF2-SHA256", String(ITERATIONS), toBase64(salt), toBase64(hash)].join("$");
-}
-
-/** Verifies current PBKDF2 PIN hashes and safely migrates compatibility with legacy SHA-256 hashes. */
 export async function verifyLocalPin(pin: string, storedHash: string): Promise<boolean> {
-  if (!/^\d{4,8}$/.test(pin) || !storedHash) return false;
+  const clean = pin.trim();
+  const stored = (storedHash ?? "").trim();
+  if (!clean || !stored || !globalThis.crypto?.subtle) return false;
+
+  if (stored.startsWith("PBKDF2-SHA256$")) {
+    const parts = stored.split("$");
+    if (parts.length !== 4) return false;
+    const iterations = Number(parts[1]);
+    if (!Number.isInteger(iterations) || iterations < 10_000) return false;
+    try {
+      const salt = fromBase64(parts[2]);
+      const expected = fromBase64(parts[3]);
+      const actual = await derive(clean, salt, iterations);
+      return constantTimeEqual(actual, expected);
+    } catch {
+      return false;
+    }
+  }
+
+  // Packed legacy PBKDF2 serialization (without $ separators)
+  if (stored.startsWith("PBKDF2-SHA256")) {
+    const rest = stored.slice("PBKDF2-SHA256".length);
+    // 16-byte salt encodes to 24 base64 chars; 32-byte SHA-256 hash encodes to 44 chars (total 68)
+    if (rest.length > 68) {
+      const iterStr = rest.slice(0, rest.length - 68);
+      const payload = rest.slice(rest.length - 68);
+      if (/^\d+$/.test(iterStr)) {
+        const iterations = Number(iterStr);
+        if (Number.isInteger(iterations) && iterations >= 10_000) {
+          try {
+            const salt = fromBase64(payload.slice(0, 24));
+            const expected = fromBase64(payload.slice(24));
+            const actual = await derive(clean, salt, iterations);
+            return constantTimeEqual(actual, expected);
+          } catch {
+            return false;
+          }
+        }
+      }
+    }
+  }
+
+  // Legacy unsalted SHA-256 hash ("mizan-pin:<pin>")
   try {
-    if (storedHash.startsWith("PBKDF2-SHA256$")) {
-      const [algorithm, iterationText, saltText, hashText] = storedHash.split("$");
-      const iterations = Number(iterationText);
-      if (algorithm !== "PBKDF2-SHA256" || !Number.isInteger(iterations) || iterations < 100_000 || iterations > 1_000_000 || !saltText || !hashText) return false;
-      const actual = await derive(pin, fromBase64(saltText), iterations);
-      return constantTimeEqual(actual, fromBase64(hashText));
-    }
-    // Compatibility with the first rollout, which omitted separators between the PBKDF2 fields.
-    if (storedHash.startsWith("PBKDF2-SHA256") && !storedHash.includes("$")) {
-      const packed = storedHash.slice("PBKDF2-SHA256".length);
-      const iterations = Number(packed.slice(0, 6));
-      const saltText = packed.slice(6, 30);
-      const hashText = packed.slice(30);
-      if (!Number.isInteger(iterations) || iterations < 100_000 || iterations > 1_000_000 || !saltText || !hashText) return false;
-      const actual = await derive(pin, fromBase64(saltText), iterations);
-      return constantTimeEqual(actual, fromBase64(hashText));
-    }
-    // Legacy hashes used a fixed prefix and remain verifiable for a one-time migration.
-    const digest = await crypto.subtle.digest("SHA-256", encoder.encode(`mizan-pin:${pin}`));
-    return constantTimeEqual(new Uint8Array(digest), fromBase64(storedHash));
+    const data = encoder.encode(`mizan-pin:${clean}`);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+    const expected = fromBase64(stored);
+    return constantTimeEqual(digest, expected);
   } catch {
     return false;
   }
 }
-

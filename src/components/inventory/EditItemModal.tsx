@@ -20,6 +20,8 @@ import type { Item } from "@/lib/demo-data";
 import { BarcodeScannerModal } from "./BarcodeTools";
 import { CategoryManagerModal } from "./CategoryManagerModal";
 import { QuickUnitModal } from "./QuickUnitModal";
+import { filterItemsByActivity, resolveItemActivityId } from "@/lib/activity-isolation";
+import { getSectionUiConfig } from "@/lib/section-ui-config";
 
 export interface EditItemModalProps {
   item: Item;
@@ -37,15 +39,21 @@ export function EditItemModal({
   onSaved,
   onCategoriesChange,
 }: EditItemModalProps) {
-  const { activeCompanyId, items, company, updateItem, toast } = useApp();
+  const { activeCompanyId, items, company, updateItem, toast, businessProfile } = useApp();
+  const sectionCfg = getSectionUiConfig(businessProfile);
 
   const [item, setItem] = useState<Item>(() => ({ ...initialItem }));
   const [meta, setMeta] = useState<ItemExtendedMeta>(() => ({
     ...initialMeta,
     altUnits: [...getEffectiveAltUnits(initialItem, initialMeta)],
   }));
-  const [unitCatalog, setUnitCatalog] = useState<string[]>(() => loadUnitCatalog(activeCompanyId));
-  const [categoryCatalog, setCategoryCatalog] = useState<string[]>(() => loadCategoryCatalog(activeCompanyId));
+  const ownerActivityId = resolveItemActivityId(initialItem, initialMeta) || sectionCfg.activityId;
+  const [unitCatalog, setUnitCatalog] = useState<string[]>(() =>
+    loadUnitCatalog(activeCompanyId, ownerActivityId, sectionCfg.items.suggestedUnits),
+  );
+  const [categoryCatalog, setCategoryCatalog] = useState<string[]>(() =>
+    loadCategoryCatalog(activeCompanyId, ownerActivityId, sectionCfg.items.suggestedCategories),
+  );
   const [showScanner, setShowScanner] = useState(false);
   const [showCatManager, setShowCatManager] = useState(false);
   const [unitModal, setUnitModal] = useState<{ initialUnit?: AltUnit; editingIndex?: number } | null>(null);
@@ -54,6 +62,7 @@ export function EditItemModal({
     const cleanAltUnits = (meta.altUnits ?? []).filter((u) => u.name.trim() && u.factor > 0);
     const updatedItem: Item = {
       ...item,
+      activityId: ownerActivityId,
       code: item.code,
       barcode: item.barcode,
       name: item.name,
@@ -72,6 +81,7 @@ export function EditItemModal({
     }
     const updatedMeta: ItemExtendedMeta = {
       ...meta,
+      activityId: ownerActivityId,
       altUnits: cleanAltUnits,
     };
     const allMeta = saveItemMeta(activeCompanyId, item.code, updatedMeta);
@@ -102,14 +112,14 @@ export function EditItemModal({
         }
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="اسم الصنف">
+          <Field label={sectionCfg.items.nameLabel}>
             <input
               value={item.name}
               onChange={(e) => setItem({ ...item, name: e.target.value })}
               className={inputCls}
             />
           </Field>
-          <Field label="الباركود">
+          <Field label={sectionCfg.items.barcodeLabel}>
             <div className="flex gap-1">
               <input
                 value={item.barcode}
@@ -160,7 +170,7 @@ export function EditItemModal({
               </button>
             </div>
           </Field>
-          <Field label="الوحدة الأساسية">
+          <Field label={sectionCfg.items.unitLabel}>
             <input
               value={item.unit}
               list="mizan-edit-unit-catalog"
@@ -168,10 +178,10 @@ export function EditItemModal({
               className={inputCls}
             />
             <datalist id="mizan-edit-unit-catalog">
-              {unitCatalog.map((u) => <option key={u} value={u} />)}
+              {Array.from(new Set([...sectionCfg.items.suggestedUnits, ...unitCatalog])).map((u) => <option key={u} value={u} />)}
             </datalist>
           </Field>
-          <Field label="سعر التكلفة">
+          <Field label={sectionCfg.items.costLabel}>
             <input
               type="number"
               step="any"
@@ -180,7 +190,7 @@ export function EditItemModal({
               className={`${inputCls} num`}
             />
           </Field>
-          <Field label="سعر البيع">
+          <Field label={sectionCfg.items.priceLabel}>
             <input
               type="number"
               step="any"
@@ -189,7 +199,7 @@ export function EditItemModal({
               className={`${inputCls} num`}
             />
           </Field>
-          <Field label="سعر الجملة">
+          <Field label={sectionCfg.items.wholesaleLabel}>
             <input
               type="number"
               step="any"
@@ -206,14 +216,15 @@ export function EditItemModal({
               className={`${inputCls} num`}
             />
           </Field>
-          <Field label="موقع الرف">
+          <Field label={sectionCfg.items.shelfLabel}>
             <input
               value={meta.shelfLocation ?? ""}
+              placeholder={sectionCfg.items.shelfPlaceholder}
               onChange={(e) => setMeta({ ...meta, shelfLocation: e.target.value })}
               className={inputCls}
             />
           </Field>
-          <Field label="تاريخ الصلاحية">
+          <Field label={sectionCfg.items.expiryLabel}>
             <input
               type="date"
               value={meta.expiryDate ?? ""}
@@ -222,6 +233,51 @@ export function EditItemModal({
             />
           </Field>
         </div>
+
+        {sectionCfg.items.customFields.length > 0 && (
+          <div className="mt-4 rounded-lg border border-blue-mid/25 bg-blue-soft/30 p-3">
+            <div className="mb-2 text-xs font-extrabold text-navy-900">
+              مواصفات القسم النشط ({sectionCfg.activityName})
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {sectionCfg.items.customFields.map((cf) => (
+                <Field key={cf.key} label={cf.label}>
+                  {cf.type === "select" && cf.options ? (
+                    <select
+                      value={meta.specs?.[cf.key] ?? ""}
+                      onChange={(e) =>
+                        setMeta((prev) => ({
+                          ...prev,
+                          specs: { ...(prev.specs ?? {}), [cf.key]: e.target.value },
+                        }))
+                      }
+                      aria-label={cf.label}
+                      className={inputCls}
+                    >
+                      <option value="">اختر…</option>
+                      {cf.options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                    </select>
+                  ) : (
+                    <input
+                      type={cf.type === "number" ? "number" : cf.type === "date" ? "date" : "text"}
+                      step={cf.type === "number" ? "any" : undefined}
+                      dir={cf.dir}
+                      value={meta.specs?.[cf.key] ?? ""}
+                      onChange={(e) =>
+                        setMeta((prev) => ({
+                          ...prev,
+                          specs: { ...(prev.specs ?? {}), [cf.key]: e.target.value },
+                        }))
+                      }
+                      placeholder={cf.placeholder}
+                      className={`${inputCls}${cf.dir === "ltr" || cf.type === "number" ? " num" : ""}`}
+                    />
+                  )}
+                </Field>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="mt-4 rounded-lg border border-line bg-slate-50/70 p-3">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -292,6 +348,8 @@ export function EditItemModal({
       {unitModal && (
         <QuickUnitModal
           companyId={activeCompanyId}
+          activityId={ownerActivityId}
+          suggestedUnits={sectionCfg.items.suggestedUnits}
           baseUnit={item.unit}
           basePrice={Number(item.price) || 0}
           baseCost={Number(item.cost) || 0}
@@ -319,8 +377,10 @@ export function EditItemModal({
       {showCatManager && (
         <CategoryManagerModal
           companyId={activeCompanyId}
+          activityId={ownerActivityId}
+          fallbackCategories={sectionCfg.items.suggestedCategories}
           categories={categoryCatalog}
-          items={items}
+          items={filterItemsByActivity(items, allMetaSnapshot, ownerActivityId)}
           itemMeta={allMetaSnapshot}
           onChange={(next) => {
             setCategoryCatalog(next);

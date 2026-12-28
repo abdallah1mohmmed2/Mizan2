@@ -29,6 +29,11 @@ import {
   loadAllItemMeta,
 } from "@/lib/items-pos-store";
 import { tafqeet } from "@/lib/tafqeet";
+import {
+  getEffectiveInvoiceMode,
+  shouldShowInvoiceBarcode,
+  shouldShowInvoiceModeToggle,
+} from "@/lib/ui-visibility";
 
 interface L {
   item: string;
@@ -71,13 +76,17 @@ export function InvoiceModal({
     accounts,
     rates,
     company,
+    businessProfile,
   } = useApp();
 
   const sale = kind === "sale";
   const itemMeta = useMemo(() => loadAllItemMeta(activeCompanyId), [activeCompanyId]);
   const printSettings = useMemo(() => loadPrintSettings(), []);
 
-  const [mode, setMode] = useState<InvoiceMode>(preset?.invoiceMode ?? "items");
+  const [rawMode, setMode] = useState<InvoiceMode>(preset?.invoiceMode ?? "items");
+  const showModeToggle = shouldShowInvoiceModeToggle(businessProfile);
+  const showBarcodeBtn = shouldShowInvoiceBarcode(businessProfile);
+  const mode: InvoiceMode = getEffectiveInvoiceMode(rawMode, businessProfile);
   const [date, setDate] = useState(preset?.date || localISODate());
   const [dueDate, setDueDate] = useState("");
   const [cur, setCur] = useState<CurCode>(preset?.cur ?? company.baseCurrency);
@@ -412,24 +421,32 @@ export function InvoiceModal({
         title={sale ? "فاتورة بيع جديدة" : "فاتورة شراء جديدة"}
         size="xl"
         onClose={closeModal}
-        subtitle="تدعم تعدد العملات، الدفع الجزئي، الخصومات، الضريبة، الوحدات البديلة، الفواتير الحرة، والمسودات"
+        subtitle={
+          showModeToggle
+            ? "تدعم تعدد العملات، الدفع الجزئي، الخصومات، الضريبة، الوحدات البديلة، الفواتير الحرة، والمسودات"
+            : "فواتير خدمات ورسوم متعددة العملات مع الخصومات والضريبة والدفع الجزئي والمسودات"
+        }
         headerExtra={
-          <div className="flex items-center gap-1 rounded-lg bg-paper p-0.5 text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setMode("items")}
-              className={`rounded-md px-2.5 py-1 ${mode === "items" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
-            >
-              أصناف
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode("free")}
-              className={`rounded-md px-2.5 py-1 ${mode === "free" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
-            >
-              حرة / خدمات
-            </button>
-          </div>
+          showModeToggle ? (
+            <div className="flex items-center gap-1 rounded-lg bg-paper p-0.5 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setMode("items")}
+                className={`rounded-md px-2.5 py-1 ${mode === "items" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
+              >
+                أصناف
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("free")}
+                className={`rounded-md px-2.5 py-1 ${mode === "free" ? "bg-accent text-accent-ink" : "text-navy-800"}`}
+              >
+                حرة / خدمات
+              </button>
+            </div>
+          ) : (
+            <Badge tone="blue">خدمات ورسوم</Badge>
+          )
         }
         footer={
           <>
@@ -617,9 +634,11 @@ export function InvoiceModal({
             </Btn>
             {mode === "items" && (
               <>
-                <Btn size="sm" variant="outline" onClick={() => setScannerOpen(true)}>
-                  <ScanBarcode size={14} /> مسح باركود
-                </Btn>
+                {showBarcodeBtn && (
+                  <Btn size="sm" variant="outline" onClick={() => setScannerOpen(true)}>
+                    <ScanBarcode size={14} /> مسح باركود
+                  </Btn>
+                )}
                 <Btn
                   size="sm"
                   variant="outline"
