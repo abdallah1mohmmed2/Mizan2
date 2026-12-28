@@ -11,9 +11,11 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "test:e2e": "node scripts/browser-smoke.mjs",
-    "build:android": "BUILD_TARGET=android next build",
+    "build:android": "node scripts/build-static.mjs android",
     "prepare:desktop": "node scripts/prepare-desktop.mjs",
-    "build:desktop": "npm run build && npm run prepare:desktop && electron-builder --win nsis zip --x64"
+    "build:desktop": "node scripts/build-windows.mjs",
+    "prepare:android": "node scripts/prepare-android.mjs",
+    "build:windows": "node scripts/build-windows.mjs"
   },
   "dependencies": {
     "@capacitor-community/contacts": "^7.2.0",
