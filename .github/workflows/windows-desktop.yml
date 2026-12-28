@@ -33,6 +33,8 @@ jobs:
           node-version: 24
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+      - name: Install Electron runtime binary
+        run: node node_modules/electron/install.js
       - name: Build Windows installer and portable package
         run: npm run build:windows
       - name: Upload Windows packages
