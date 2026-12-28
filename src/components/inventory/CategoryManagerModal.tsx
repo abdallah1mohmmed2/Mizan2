@@ -38,7 +38,7 @@ export function CategoryManagerModal({
   onChange: (next: string[]) => void;
   onClose: () => void;
 }) {
-  const { accounts, company, addAccount, toast } = useApp();
+  const { accounts, company, addAccount, addAccountsBatch, toast } = useApp();
   const [newName, setNewName] = useState("");
   const [autoCreateFund, setAutoCreateFund] = useState(true);
   const [fundMap, setFundMap] = useState<Record<string, string>>(() => loadCategoryFunds(companyId, activityId));
