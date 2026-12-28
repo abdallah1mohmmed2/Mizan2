@@ -27,6 +27,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Locate Android SDK command-line tools
+        run: |
+          test -d "$ANDROID_HOME"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "$SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses >/dev/null
