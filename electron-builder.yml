@@ -10,12 +10,12 @@ directories:
 files:
   - out/**/*
   - electron/**/*
-  - build/icon.png
+  - public/pwa-512x512.png
   - package.json
   - "!**/*.map"
 
 win:
-  icon: build/icon.png
+  icon: public/pwa-512x512.png
   target:
     - target: nsis
       arch:
