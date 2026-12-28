@@ -1,4 +1,5 @@
 const MODEL = "gemini-helium";
+const FIREBASE_WEB_API_KEY = "AIzaSyDTpWGPHkUeSoQbq_-u2iaS4SdQKbU31zg";
 const MAX_STEPS = 60;
 const MAX_BODY_BYTES = 1_000_000;
 const allowedLocalOrigins = new Set([
@@ -44,7 +45,7 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(origin) });
     }
     if (request.method !== "POST") return json({ ok: false, error: "Method not allowed." }, 405, origin);
-    if (!env.GEMINI_API_KEY || !env.FIREBASE_WEB_API_KEY) {
+    if (!env.GEMINI_API_KEY || !FIREBASE_WEB_API_KEY) {
       return json({ ok: false, error: "خدمة الوكيل غير مهيأة على الخادم." }, 503, origin);
     }
     if (!allowedLocalOrigins.has(origin) && !/^https:\/\//i.test(origin)) {
@@ -57,7 +58,7 @@ export default {
       return json({ ok: false, error: "يجب تسجيل الدخول لاستخدام الوكيل." }, 401, origin);
     }
     try {
-      if (!(await verifyFirebaseToken(token, env.FIREBASE_WEB_API_KEY))) {
+      if (!(await verifyFirebaseToken(token, FIREBASE_WEB_API_KEY))) {
         return json({ ok: false, error: "انتهت جلسة الدخول. سجّل الدخول مجدداً." }, 401, origin);
       }
     } catch {
