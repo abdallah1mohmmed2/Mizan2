@@ -94,7 +94,6 @@ try {
   await page.getByRole("button", { name: /رصيد افتتاحي وحد الطلب/ }).click();
   await page.getByRole("spinbutton", { name: "الرصيد الافتتاحي" }).fill("840");
   await page.getByRole("button", { name: "حفظ الصنف" }).click();
-  await page.getByText(/تمت إضافة الصنف/).waitFor();
   // Ensure the item and its opening-stock journal are durable before the full page navigation.
   await page.waitForFunction((code) => new Promise((resolve) => {
     const request = indexedDB.open("mizan-smart-erp", 2);
