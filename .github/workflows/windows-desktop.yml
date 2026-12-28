@@ -10,6 +10,8 @@ on:
       - "package.json"
       - "next.config.ts"
       - "electron/**"
+      - "worker/**"
+      - "wrangler.toml"
       - "scripts/prepare-desktop.mjs"
       - ".github/workflows/windows-desktop.yml"
 
