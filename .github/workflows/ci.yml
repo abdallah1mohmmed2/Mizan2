@@ -27,6 +27,8 @@ jobs:
           node-version: 24
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+      - name: Build static offline bundle for packaging tests
+        run: npm run build:android
       - name: Accounting and inventory integration tests
         run: npm test
       - name: TypeScript validation
