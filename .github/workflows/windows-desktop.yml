@@ -35,8 +35,10 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Install Electron runtime binary
         run: node node_modules/electron/install.js
-      - name: Build Windows installer and portable package
-        run: npm run build:windows
+      - name: Build static offline bundle for Windows
+        run: node scripts/build-static.mjs windows
+      - name: Package Windows installer and portable executable
+        run: npx electron-builder --win --x64 --config electron-builder.yml --publish never
       - name: Upload Windows packages
         uses: actions/upload-artifact@v4
         with:
