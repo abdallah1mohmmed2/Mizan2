@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Bot, Send, ShieldCheck, X } from "lucide-react";
+import { Bot, Send, ShieldCheck, Sparkles, X } from "lucide-react";
 import { useApp } from "../AppProvider";
 import { answerQuestion, ASSISTANT_QUESTIONS, type AssistantAnswer } from "@/lib/accounting";
 import { Badge } from "../ui/ui";
@@ -39,9 +40,18 @@ export function AssistantDrawer() {
           <button onClick={() => setAssistant(false)} aria-label="إغلاق" className="rounded p-1.5 hover:bg-white/10"><X size={19} /></button>
         </header>
 
-        <div className="flex items-start gap-2 border-b border-line bg-blue-soft px-4 py-2.5 text-xs leading-relaxed text-navy-800">
-          <ShieldCheck size={16} className="mt-0.5 shrink-0 text-blue-mid" />
-          لا يخترع المساعد أرقاماً: كل إجابة محسوبة من القيود المرحّلة ويظهر مصدرها. (البيانات الحالية بيانات عرض).
+        <div className="flex items-center justify-between gap-2 border-b border-line bg-blue-soft px-4 py-2 text-xs leading-relaxed text-navy-800">
+          <div className="flex items-start gap-1.5">
+            <ShieldCheck size={15} className="mt-0.5 shrink-0 text-blue-mid" />
+            <span>استعلامات محلية موثقة من القيود المرحّلة.</span>
+          </div>
+          <Link
+            href="/assistant"
+            onClick={() => setAssistant(false)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-navy-800 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-navy-700"
+          >
+            <Sparkles size={12} /> وكيل المبيعات
+          </Link>
         </div>
 
         <div className="scroll-thin flex-1 space-y-4 overflow-y-auto bg-paper p-4">
