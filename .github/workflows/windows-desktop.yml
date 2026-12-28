@@ -37,13 +37,24 @@ jobs:
         run: node node_modules/electron/install.js
       - name: Build static offline bundle for Windows
         run: node scripts/build-static.mjs windows
-      - name: Package Windows installer and portable executable
-        run: npx electron-builder --win --x64 --config electron-builder.yml --publish never
-      - name: Upload Windows packages
+      - name: Package Windows installer
+        run: npx electron-builder --win nsis --x64 --config electron-builder.yml --publish never
+      - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: mizan-windows
-          path: |
-            release/*.exe
+          name: mizan-windows-setup
+          path: release/*Setup*.exe
           if-no-files-found: error
+          retention-days: 14
+      - name: Package portable Windows executable
+        continue-on-error: true
+        timeout-minutes: 10
+        run: npx electron-builder --win portable --x64 --config electron-builder.yml --publish never
+      - name: Upload portable Windows executable
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mizan-windows-portable
+          path: release/*Portable*.exe
+          if-no-files-found: warn
           retention-days: 14
