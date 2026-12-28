@@ -3,6 +3,14 @@ name: Mizan Android APK
 on:
   push:
     branches: [main]
+    paths:
+      - "src/**"
+      - "public/**"
+      - "package.json"
+      - "next.config.ts"
+      - "capacitor.config.ts"
+      - "scripts/build-static.mjs"
+      - "scripts/prepare-android.mjs"
   workflow_dispatch:
 
 permissions:
