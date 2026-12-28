@@ -19,7 +19,7 @@ test("Android and Windows packaging files and brand icon exist", () => {
     "electron/preload.cjs",
     "electron/static-server.cjs",
     "electron-builder.yml",
-    "build/icon.png",
+    "public/pwa-512x512.png",
     ".github/workflows/android-apk.yml",
     ".github/workflows/windows-exe.yml",
     "docs/build-android-windows.md",
@@ -27,8 +27,8 @@ test("Android and Windows packaging files and brand icon exist", () => {
   for (const rel of required) {
     assert.equal(fs.existsSync(path.join(root, rel)), true, `Missing packaging file: ${rel}`);
   }
-  const iconStat = fs.statSync(path.join(root, "build", "icon.png"));
-  assert.ok(iconStat.size > 1024, "Expected real PNG brand icon in build/icon.png");
+  const iconStat = fs.statSync(path.join(root, "public", "pwa-512x512.png"));
+  assert.ok(iconStat.size > 1024, "Expected real PNG brand icon in public/pwa-512x512.png");
 });
 
 test("Electron static server serves exported routes, WASM MIME type, health check, and blocks path traversal", async () => {
