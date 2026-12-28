@@ -1,17 +1,9 @@
-name: Mizan offline Android APK
+name: Mizan Android APK
 
 on:
-  workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "src/**"
-      - "public/**"
-      - "package.json"
-      - "next.config.ts"
-      - "capacitor.config.ts"
-      - "scripts/prepare-android.mjs"
-      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,13 +11,10 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Record source revision
-        run: echo "Building commit: $(git rev-parse HEAD)"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -37,13 +26,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-
-      - name: Locate Android SDK command-line tools
-        run: |
-          test -d "$ANDROID_HOME"
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-          test -x "$SDKMANAGER"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
       - name: Install Android SDK packages
         run: |
@@ -58,7 +40,7 @@ jobs:
           NODE_ENV: production
         run: npm run build:android
 
-      - name: Prepare native Android project (permissions, icons, version, sync)
+      - name: Prepare native Android project
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
         run: node scripts/prepare-android.mjs
@@ -74,4 +56,3 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
-
