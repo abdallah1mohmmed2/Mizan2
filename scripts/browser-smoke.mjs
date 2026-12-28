@@ -46,6 +46,10 @@ try {
   await page.locator('html[lang="ar"][dir="rtl"]').waitFor();
   await page.getByRole("heading", { name: "لوحة التحكم المالية" }).waitFor();
 
+  // Dismiss the first-run business onboarding overlay before exercising dashboard controls.
+  const onboardingSkip = page.getByRole("button", { name: "تخطي والمتابعة كـ تجارة عامة" });
+  if (await onboardingSkip.isVisible().catch(() => false)) await onboardingSkip.click();
+
   // Quick actions moved into their own dashboard tab in the redesigned dashboard.
   await page.getByRole("tab", { name: "الأزرار السريعة" }).click();
   // Verify invoice modal opens and closes without a client-side runtime error.
