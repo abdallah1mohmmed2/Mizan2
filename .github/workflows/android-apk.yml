@@ -11,6 +11,7 @@ on:
       - "package.json"
       - "next.config.ts"
       - "capacitor.config.ts"
+      - "google-services.json"
       - "worker/**"
       - "wrangler.toml"
       - "scripts/build-static.mjs"
@@ -67,6 +68,10 @@ jobs:
       - name: Assemble installable debug APK
         working-directory: android
         run: ./gradlew --no-daemon assembleDebug
+
+      - name: Show debug signing SHA-1 for Firebase
+        run: |
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -keypass android -alias androiddebugkey | grep -E 'SHA1:|SHA-1:'
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
