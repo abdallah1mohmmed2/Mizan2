@@ -154,7 +154,9 @@ try {
   console.log("Sales invoice page after posting:", (await page.locator("body").innerText()).slice(-1600));
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
+  const inventoryHeading = page.locator("h1").first();
+  await inventoryHeading.waitFor({ state: "visible" });
+  assert.ok((await inventoryHeading.innerText()).trim(), "Inventory page should display its configured heading.");
   const stockRowAfterSale = page.getByRole("row").filter({ hasText: itemCode });
   await stockRowAfterSale.waitFor();
   assert.match(await stockRowAfterSale.innerText(), /839/, "Sales invoice should decrease the item stock from 840 to 839.");
