@@ -9,8 +9,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { Capacitor } from "@capacitor/core";
+import { FirebaseAuthentication } from "@capacitor-firebase/authentication";
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
@@ -126,7 +130,20 @@ export function CloudAuthProvider({ children }: { children: ReactNode }) {
   const signInGoogle = useCallback(async () => {
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (Capacitor.getPlatform() === "android") {
+        // Android WebViews cannot reliably complete Firebase popup OAuth.
+        // Use Google's native Credential Manager and exchange its ID token
+        // for a credential in the same Firebase JS Auth instance used by Firestore.
+        const result = await FirebaseAuthentication.signInWithGoogle();
+        const idToken = result.credential?.idToken;
+        if (!idToken) {
+          throw new Error("لم تُرجع Google رمز تحقق صالحًا. تحقق من إعداد SHA-1 في Firebase.");
+        }
+        const credential = GoogleAuthProvider.credential(idToken);
+        await signInWithCredential(auth, credential);
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
       return { ok: true };
     } catch (err) {
       const msg =
