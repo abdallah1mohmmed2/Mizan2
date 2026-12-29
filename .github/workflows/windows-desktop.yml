@@ -13,6 +13,7 @@ on:
       - "worker/**"
       - "wrangler.toml"
       - "scripts/prepare-desktop.mjs"
+      - "scripts/build-static.mjs"
       - ".github/workflows/windows-desktop.yml"
 
 permissions:
