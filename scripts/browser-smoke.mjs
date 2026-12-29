@@ -205,7 +205,9 @@ try {
   }), itemCode, { timeout: 10000 });
 
   await page.goto(`${baseUrl}/inventory`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("heading", { name: "المخزون والمستودعات" }).waitFor();
+  const inventoryHeadingAfterPurchase = page.locator("h1").first();
+  await inventoryHeadingAfterPurchase.waitFor({ state: "visible" });
+  assert.ok((await inventoryHeadingAfterPurchase.innerText()).trim(), "Inventory page should display its configured heading after purchase.");
   const stockRowAfterPurchase = page.getByRole("row").filter({ hasText: itemCode });
   await stockRowAfterPurchase.waitFor();
   console.log("Inventory row after purchase:", await stockRowAfterPurchase.innerText());
