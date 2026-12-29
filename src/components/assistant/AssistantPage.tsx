@@ -241,16 +241,77 @@ export function AssistantPage() {
       try {
         for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
           const currentUser = auth.currentUser;
-          if (!currentUser) throw new Error("يجب تسجيل الدخول أولاً لاستخدام وكيل الذكاء الاصطناعي.");
-          const idToken = await currentUser.getIdToken();
-          const response = await fetch("https://mizan-ai-agent.abdallah1mohmmed2.workers.dev", {
-            method: "POST",
-            headers: {
+          if (!currentUser) {
+            throw new Error("يجب تسجيل الدخول أولاً لاستخدام وكيل الذكاء الاصطناعي.");
+          }
+
+          let idToken = "";
+          try {
+            idToken = await currentUser.getIdToken();
+          } catch {
+            throw new Error(
+              "تعذر التحقق من جلسة الدخول حالياً بسبب ضعف الاتصال بالإنترنت. أعد المحاولة أو استخدم الاستعلام المحلي.",
+            );
+          }
+
+          const workerUrl = "https://mizan-ai-agent.abdallah1mohmmed2.workers.dev";
+          const canTryLocalApi =
+            typeof window !== "undefined" &&
+            !["capacitor:", "ionic:", "file:"].includes(window.location.protocol) &&
+            !(
+              window.location.hostname === "localhost" &&
+              window.location.port === ""
+            ) &&
+            !(
+              window.location.hostname === "127.0.0.1" &&
+              window.location.port === "3210"
+            );
+
+          const postAgent = async (url: string, headers: Record<string, string>) => {
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), 25_000);
+            try {
+              return await fetch(url, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ steps: conversationSteps }),
+                signal: controller.signal,
+              });
+            } finally {
+              window.clearTimeout(timer);
+            }
+          };
+
+          let response: Response;
+          try {
+            response = await postAgent(workerUrl, {
               "Content-Type": "application/json",
               Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({ steps: conversationSteps }),
-          });
+            });
+          } catch (fetchErr) {
+            const isAbort =
+              fetchErr instanceof Error &&
+              (fetchErr.name === "AbortError" || fetchErr.name === "TimeoutError");
+            if (!isAbort && canTryLocalApi) {
+              try {
+                response = await postAgent("/api/ai/agent", {
+                  "Content-Type": "application/json",
+                });
+              } catch {
+                throw new Error(
+                  "تعذر الوصول إلى خادم الوكيل الذكي (فشل الاتصال بالشبكة). تحقق من الاتصال بالإنترنت أو جرّب شبكة أخرى، بينما يعمل الاستعلام المحلي دون إنترنت.",
+                );
+              }
+            } else if (isAbort) {
+              throw new Error(
+                "انتهت مهلة الاتصال بخادم الوكيل الذكي بسبب بطء الشبكة. أعد المحاولة أو استخدم الاستعلام المحلي.",
+              );
+            } else {
+              throw new Error(
+                "تعذر الوصول إلى خادم الوكيل الذكي (فشل الاتصال بالشبكة). تحقق من سرعة الإنترنت؛ وإذا كانت شبكتك تحجب نطاق workers.dev فجرّب شبكة أخرى أو تفعيل VPN، بينما يعمل الاستعلام المحلي دون إنترنت.",
+              );
+            }
+          }
 
           let payload: {
             ok?: boolean;
@@ -267,7 +328,7 @@ export function AssistantPage() {
           try {
             payload = (await response.json()) as typeof payload;
           } catch {
-            throw new Error("تعذر قراءة استجابة الخادم. تأكد من اتصال التطبيق بالخادم المحلي.");
+            throw new Error("تعذر قراءة استجابة خادم الوكيل. أعد المحاولة بعد لحظات.");
           }
 
           if (!response.ok || !payload.ok) {
