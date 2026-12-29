@@ -8,6 +8,7 @@ const androidDir = path.join(root, "android");
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const versionName = String(pkg.version || "1.0.0");
 const versionCode = Number(process.env.ANDROID_VERSION_CODE || 1);
+const firebaseConfigPath = path.join(root, "google-services.json");
 
 function run(cmd, cwd = root) {
   console.log(`> ${cmd}`);
@@ -19,8 +20,63 @@ if (!fs.existsSync(path.join(outDir, "index.html"))) {
   process.exit(1);
 }
 
+if (!fs.existsSync(firebaseConfigPath)) {
+  throw new Error("Missing google-services.json at repository root. Add the Firebase Android configuration before building.");
+}
+const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, "utf8"));
+const androidClient = firebaseConfig.client?.find(
+  (client) => client.client_info?.android_client_info?.package_name === "com.mizan.smart",
+);
+if (!androidClient) {
+  throw new Error("google-services.json does not contain the Android package com.mizan.smart.");
+}
+if (firebaseConfig.project_info?.project_id !== "annular-quest-93zd3") {
+  throw new Error("google-services.json belongs to a different Firebase project.");
+}
+
 if (!fs.existsSync(androidDir)) {
   run("npx cap add android");
+}
+
+// Install the Firebase Android configuration before syncing native plugins.
+const androidAppDir = path.join(androidDir, "app");
+fs.mkdirSync(androidAppDir, { recursive: true });
+fs.copyFileSync(firebaseConfigPath, path.join(androidAppDir, "google-services.json"));
+
+// Include the Google provider implementation in the native authentication plugin.
+const variablesPath = path.join(androidDir, "variables.gradle");
+if (fs.existsSync(variablesPath)) {
+  let variables = fs.readFileSync(variablesPath, "utf8");
+  if (!variables.includes("rgcfaIncludeGoogle")) {
+    if (!/ext\s*\{/.test(variables)) {
+      variables = `ext {\n    rgcfaIncludeGoogle = true\n}\n\n${variables}`;
+    } else {
+      variables = variables.replace(/ext\s*\{/, (match) => `${match}\n    rgcfaIncludeGoogle = true`);
+    }
+    fs.writeFileSync(variablesPath, variables, "utf8");
+  }
+}
+
+// Configure the Google Services Gradle plugin so Firebase generates Android resources.
+const rootGradlePath = path.join(androidDir, "build.gradle");
+if (fs.existsSync(rootGradlePath)) {
+  let rootGradle = fs.readFileSync(rootGradlePath, "utf8");
+  if (!rootGradle.includes("com.google.gms:google-services")) {
+    rootGradle = rootGradle.replace(
+      /dependencies\s*\{/,
+      (match) => `${match}\n        classpath 'com.google.gms:google-services:4.4.2'`,
+    );
+    fs.writeFileSync(rootGradlePath, rootGradle, "utf8");
+  }
+}
+
+const appGradlePath = path.join(androidAppDir, "build.gradle");
+if (fs.existsSync(appGradlePath)) {
+  let appGradle = fs.readFileSync(appGradlePath, "utf8");
+  if (!appGradle.includes("com.google.gms.google-services")) {
+    appGradle += "\n\napply plugin: 'com.google.gms.google-services'\n";
+    fs.writeFileSync(appGradlePath, appGradle, "utf8");
+  }
 }
 
 // 1. Patch AndroidManifest.xml with required permissions, RTL support, and optional camera feature
