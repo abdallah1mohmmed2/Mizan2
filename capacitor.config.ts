@@ -9,6 +9,13 @@ const config: CapacitorConfig = {
     androidScheme: "https",
     cleartext: false,
   },
+  plugins: {
+    FirebaseAuthentication: {
+      // Use native Google UI, then sign into the existing Firebase JS Auth instance.
+      skipNativeAuth: true,
+      providers: ["google.com"],
+    },
+  },
   android: {
     backgroundColor: "#081c40",
     allowMixedContent: false,
