@@ -10,6 +10,15 @@ import {
 import { useApp } from "@/components/AppProvider";
 import { SectorStockAndDocsBar } from "@/components/shared/SectorStockAndDocsBar";
 import { Badge, Btn, Field, inputCls } from "@/components/ui/ui";
+import { PendingOpsReconcileBar } from "@/components/ui/PendingOpsReconcileBar";
+import {
+  executeTwoPhaseOp,
+  loadPendingOps,
+  makeOpKey,
+  reconcilePendingOp,
+  removePendingOp,
+  type PendingOpRecord,
+} from "@/lib/op-tx";
 import { localISODate, round2 } from "@/lib/format";
 import { buildStationStockAdjustmentEntry } from "@/lib/sector-deep-links";
 import {
@@ -88,15 +97,25 @@ const DEFAULT_BUNDLE_LINES: SolarBundleLine[] = [
 ];
 
 export function StationsOpsManager() {
-  const { activeCompanyId, businessProfile, company, submitEntry, money, toast } = useApp();
+  const { activeCompanyId, businessProfile, company, entries, submitEntry, money, toast } = useApp();
   const today = useMemo(() => localISODate(), []);
   const [tankCostMap, setTankCostMap] = useState<Record<string, string>>({});
   const [gasExQtyMap, setGasExQtyMap] = useState<Record<string, string>>({});
 
   const [state, setState] = useState<StationsOpsState>(() => loadStationsState(activeCompanyId));
+  const [pendingOps, setPendingOps] = useState<PendingOpRecord[]>(() =>
+    loadPendingOps(activeCompanyId).filter((op) => op.module === "stations"),
+  );
+  const refreshPendingOps = () => {
+    setPendingOps(loadPendingOps(activeCompanyId).filter((op) => op.module === "stations"));
+  };
   useEffect(() => {
-    const t = window.setTimeout(() => setState(loadStationsState(activeCompanyId)), 0);
+    const t = window.setTimeout(() => {
+      setState(loadStationsState(activeCompanyId));
+      refreshPendingOps();
+    }, 0);
     return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCompanyId]);
 
   const persist = (next: StationsOpsState): boolean => {
@@ -104,6 +123,64 @@ export function StationsOpsManager() {
     if (ok) setState(next);
     else toast("error", "تعذر حفظ بيانات المحطة محلياً (قد تكون مساحة التخزين ممتلئة).");
     return ok;
+  };
+
+  const applyPendingStationRecord = (op: PendingOpRecord): boolean => {
+    const payload = op.payload as {
+      kind?: string;
+      record?: Record<string, unknown>;
+    } | undefined;
+    if (!payload?.kind || !payload.record) return true;
+    const recId = String(payload.record.id || "");
+    if (payload.kind === "pump_session") {
+      if (state.pumpSessions.some((r) => r.id === recId)) return true;
+      return persist({ ...state, pumpSessions: [payload.record as unknown as StationsOpsState["pumpSessions"][number], ...state.pumpSessions] });
+    }
+    if (payload.kind === "fuel_shift") {
+      if (state.fuelShifts.some((r) => r.id === recId)) return true;
+      return persist({ ...state, fuelShifts: [payload.record as unknown as StationsOpsState["fuelShifts"][number], ...state.fuelShifts] });
+    }
+    if (payload.kind === "gas_truck") {
+      if (state.gasTrucks.some((r) => r.id === recId)) return true;
+      const gt = payload.record as unknown as StationsOpsState["gasTrucks"][number];
+      return persist({
+        ...state,
+        gasStock: applyGasStockForTruckSettlement(state.gasStock, {
+          size: gt.size,
+          soldCash: gt.soldCash,
+          soldCredit: gt.soldCredit,
+          returnedEmpty: gt.returnedEmpty,
+        }),
+        gasTrucks: [gt, ...state.gasTrucks],
+      });
+    }
+    return true;
+  };
+
+  const handleReconcilePending = (op: PendingOpRecord) => {
+    const res = reconcilePendingOp({
+      scopeId: activeCompanyId,
+      op,
+      entries,
+      applyFinal: (_entry, pending) => applyPendingStationRecord(pending),
+    });
+    refreshPendingOps();
+    if (!res.ok) {
+      toast("error", res.error);
+      return;
+    }
+    toast(
+      "success",
+      res.matchedEntry
+        ? `تمت المصالحة واستكمال السجل دون تكرار القيد (#${res.matchedEntry.no}).`
+        : "تم استكمال السجل المعلّق بنجاح.",
+    );
+  };
+
+  const handleDismissPending = (op: PendingOpRecord) => {
+    removePendingOp(activeCompanyId, op.opKey);
+    refreshPendingOps();
+    toast("info", "تم تجاهل إشعار العملية المعلّقة.");
   };
 
   const visibleTabs = useMemo(() => {
@@ -221,34 +298,40 @@ export function StationsOpsManager() {
       totalAmount: pumpPreview.totalAmount,
       settled: pumpPayMode === "cash",
     };
-    let postedEntryNo: string | undefined;
-    if (postEntry) {
-      const entry = buildWaterBillingEntryInput({
-        date: today,
-        desc: `جلسة ضخ (${WATER_ENERGY_LABELS[pumpMode]}) - ${cust}`,
-        amount: pumpPreview.totalAmount,
-        paymentMode: pumpPayMode,
-        cur: company.baseCurrency,
-      });
-      const res = submitEntry(entry, "post");
-      if (!res.ok) {
-        toast("error", res.errors[0] || "تعذر ترحيل القيد");
-        return;
-      }
-      postedEntryNo = res.entry?.no;
-    }
-    const saved = persist({ ...state, pumpSessions: [rec, ...state.pumpSessions] });
-    if (!saved) {
-      if (postedEntryNo) {
-        toast("error", `تم ترحيل القيد #${postedEntryNo} لكن تعذر حفظ جلسة الضخ محلياً — يرجى تحرير مساحة التخزين ومراجعة السجل.`);
-      }
+    if (!postEntry) {
+      if (!persist({ ...state, pumpSessions: [rec, ...state.pumpSessions] })) return;
+      toast("success", "تم تسجيل جلسة الضخ في سجل المحطة.");
+      setPumpCustomer("");
       return;
     }
-    if (postedEntryNo) {
-      toast("success", `تم تسجيل الجلسة وترحيل القيد #${postedEntryNo}`);
-    } else {
-      toast("success", "تم تسجيل جلسة الضخ في سجل المحطة.");
+    const entry = buildWaterBillingEntryInput({
+      date: today,
+      desc: `جلسة ضخ (${WATER_ENERGY_LABELS[pumpMode]}) - ${cust}`,
+      amount: pumpPreview.totalAmount,
+      paymentMode: pumpPayMode,
+      cur: company.baseCurrency,
+    });
+    const opRes = executeTwoPhaseOp({
+      scopeId: activeCompanyId,
+      opKey: makeOpKey("stations", "pump_session", rec.id),
+      module: "stations",
+      kind: "pump_session",
+      label: `جلسة ضخ مياه — ${cust}`,
+      amount: rec.totalAmount,
+      payload: { kind: "pump_session", record: rec },
+      entryInput: entry,
+      entries,
+      submitEntry,
+      persistFinal: () => persist({ ...state, pumpSessions: [rec, ...state.pumpSessions] }),
+    });
+    refreshPendingOps();
+    if (!opRes.ok) {
+      if (opRes.phase === "pending_save_failed") toast("error", "تم إيقاف الجلسة قبل الترحيل", opRes.error);
+      else if (opRes.phase === "journal_failed") toast("error", opRes.errors[0] || "تعذر ترحيل القيد");
+      else toast("error", `تم ترحيل القيد #${opRes.entry.no} وبانتظار المصالحة`, opRes.error);
+      return;
     }
+    toast("success", `تم تسجيل الجلسة وترحيل القيد #${opRes.entry.no}`);
     setPumpCustomer("");
   };
 
@@ -379,33 +462,41 @@ export function StationsOpsManager() {
       variance: fsRec.variance,
       priceChangeNote: fsNote.trim() || undefined,
     };
-    let postedEntryNo: string | undefined;
-    if (postEntry && fsRec.expectedAmount > 0) {
-      const entry = buildFuelShiftEntryInput({
-        date: today,
-        desc: `تسوية وردية ${rec.pumpLabel} (${rec.litersSold} لتر)`,
-        cash: rec.cashCollected,
-        creditCoupons: rec.creditCoupons,
-        card: rec.cardCollected,
-        expectedAmount: rec.expectedAmount,
-        cur: company.baseCurrency,
-      });
-      const res = submitEntry(entry, "post");
-      if (!res.ok) {
-        toast("error", res.errors[0] || "تعذر ترحيل القيد");
-        return;
-      }
-      postedEntryNo = res.entry?.no;
-    }
-    const saved = persist({ ...state, fuelShifts: [rec, ...state.fuelShifts] });
-    if (!saved) {
-      if (postedEntryNo) {
-        toast("error", `تم ترحيل قيد الوردية #${postedEntryNo} لكن تعذر حفظ السجل محلياً — يرجى تحرير مساحة التخزين ومراجعة السجل.`);
-      }
+    if (!(postEntry && fsRec.expectedAmount > 0)) {
+      if (!persist({ ...state, fuelShifts: [rec, ...state.fuelShifts] })) return;
+      toast("success", "تم حفظ تسوية الوردية.");
       return;
     }
-    if (postedEntryNo) toast("success", `تم ترحيل قيد الوردية #${postedEntryNo}`);
-    else toast("success", "تم حفظ تسوية الوردية.");
+    const entry = buildFuelShiftEntryInput({
+      date: today,
+      desc: `تسوية وردية ${rec.pumpLabel} (${rec.litersSold} لتر)`,
+      cash: rec.cashCollected,
+      creditCoupons: rec.creditCoupons,
+      card: rec.cardCollected,
+      expectedAmount: rec.expectedAmount,
+      cur: company.baseCurrency,
+    });
+    const opRes = executeTwoPhaseOp({
+      scopeId: activeCompanyId,
+      opKey: makeOpKey("stations", "fuel_shift", rec.id),
+      module: "stations",
+      kind: "fuel_shift",
+      label: `وردية وقود — ${rec.pumpLabel}`,
+      amount: rec.expectedAmount,
+      payload: { kind: "fuel_shift", record: rec },
+      entryInput: entry,
+      entries,
+      submitEntry,
+      persistFinal: () => persist({ ...state, fuelShifts: [rec, ...state.fuelShifts] }),
+    });
+    refreshPendingOps();
+    if (!opRes.ok) {
+      if (opRes.phase === "pending_save_failed") toast("error", "تم إيقاف الوردية قبل الترحيل", opRes.error);
+      else if (opRes.phase === "journal_failed") toast("error", opRes.errors[0] || "تعذر ترحيل القيد");
+      else toast("error", `تم ترحيل قيد الوردية #${opRes.entry.no} وبانتظار المصالحة`, opRes.error);
+      return;
+    }
+    toast("success", `تم ترحيل قيد الوردية #${opRes.entry.no}`);
   };
 
   const addFuelCoupon = () => {
@@ -527,44 +618,48 @@ export function StationsOpsManager() {
       remainingFull: Number(gtRemFull) || 0,
       unitPrice: gtUnitPrice,
     };
-    let postedEntryNo: string | undefined;
-    if (postEntry && (gtPreview.cashDue > 0 || gtPreview.creditDue > 0)) {
-      const res = submitEntry(
-        buildGasTruckSettlementEntry({
-          date: today,
-          driverName: rec.driverName,
-          cashDue: gtPreview.cashDue,
-          creditDue: gtPreview.creditDue,
+    const persistTruck = () =>
+      persist({
+        ...state,
+        gasStock: applyGasStockForTruckSettlement(state.gasStock, {
+          size: rec.size,
+          soldCash: rec.soldCash,
+          soldCredit: rec.soldCredit,
+          returnedEmpty: rec.returnedEmpty,
         }),
-        "post",
-      );
-      if (!res.ok) {
-        toast("error", res.errors[0] || "تعذر ترحيل القيد");
-        return;
-      }
-      postedEntryNo = res.entry?.no;
-    }
-    const saved = persist({
-      ...state,
-      gasStock: applyGasStockForTruckSettlement(state.gasStock, {
-        size: rec.size,
-        soldCash: rec.soldCash,
-        soldCredit: rec.soldCredit,
-        returnedEmpty: rec.returnedEmpty,
-      }),
-      gasTrucks: [rec, ...state.gasTrucks],
-    });
-    if (!saved) {
-      if (postedEntryNo) {
-        toast("error", `تم ترحيل قيد سيارة ${rec.driverName} (#${postedEntryNo}) لكن تعذر حفظ التسوية محلياً — يرجى مراجعة السجل.`);
-      }
+        gasTrucks: [rec, ...state.gasTrucks],
+      });
+    if (!(postEntry && (gtPreview.cashDue > 0 || gtPreview.creditDue > 0))) {
+      if (!persistTruck()) return;
+      toast("success", `تم حفظ تسوية سيارة ${rec.driverName} وتحديث مخزون الأسطوانات.`);
       return;
     }
-    if (postedEntryNo) {
-      toast("success", `تم ترحيل قيد سيارة ${rec.driverName} (#${postedEntryNo}) وتحديث مخزون الأسطوانات.`);
-    } else {
-      toast("success", "تم حفظ تسوية السيارة وتحديث مخزون الممتلئ والفارغ تلقائياً.");
+    const opRes = executeTwoPhaseOp({
+      scopeId: activeCompanyId,
+      opKey: makeOpKey("stations", "gas_truck", rec.id),
+      module: "stations",
+      kind: "gas_truck",
+      label: `تسوية سيارة غاز — ${rec.driverName}`,
+      amount: gtPreview.cashDue + gtPreview.creditDue,
+      payload: { kind: "gas_truck", record: rec },
+      entryInput: buildGasTruckSettlementEntry({
+        date: today,
+        driverName: rec.driverName,
+        cashDue: gtPreview.cashDue,
+        creditDue: gtPreview.creditDue,
+      }),
+      entries,
+      submitEntry,
+      persistFinal: persistTruck,
+    });
+    refreshPendingOps();
+    if (!opRes.ok) {
+      if (opRes.phase === "pending_save_failed") toast("error", "تم إيقاف التسوية قبل الترحيل", opRes.error);
+      else if (opRes.phase === "journal_failed") toast("error", opRes.errors[0] || "تعذر ترحيل القيد");
+      else toast("error", `تم ترحيل قيد سيارة ${rec.driverName} (#${opRes.entry.no}) وبانتظار المصالحة`, opRes.error);
+      return;
     }
+    toast("success", `تم ترحيل قيد سيارة ${rec.driverName} (#${opRes.entry.no}) وتحديث مخزون الأسطوانات.`);
     setGtDriver("");
   };
 
@@ -622,6 +717,11 @@ export function StationsOpsManager() {
 
   return (
     <div className="space-y-5">
+      <PendingOpsReconcileBar
+        pendingOps={pendingOps}
+        onReconcile={handleReconcilePending}
+        onDismiss={handleDismissPending}
+      />
       {/* Header */}
       <div className="surface-card flex flex-wrap items-center justify-between gap-4 p-5">
         <div className="flex items-center gap-3.5">

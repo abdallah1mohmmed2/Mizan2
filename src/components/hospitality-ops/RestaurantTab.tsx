@@ -18,6 +18,15 @@ import {
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Btn, Field, Modal, inputCls, printModal } from "@/components/ui/ui";
+import { PendingOpsReconcileBar } from "@/components/ui/PendingOpsReconcileBar";
+import {
+  executeTwoPhaseOp,
+  loadPendingOps,
+  makeOpKey,
+  reconcilePendingOp,
+  removePendingOp,
+  type PendingOpRecord,
+} from "@/lib/op-tx";
 import { round2 } from "@/lib/format";
 import {
   KDS_STATION_LABELS,
@@ -71,7 +80,18 @@ export function RestaurantTab({
   persist: (next: HospitalityOpsState) => boolean;
   today: string;
 }) {
-  const { company, items, parties, submitEntry, money, toast } = useApp();
+  const { activeCompanyId, company, entries, items, parties, submitEntry, money, toast } = useApp();
+  const [pendingOps, setPendingOps] = useState<PendingOpRecord[]>(() =>
+    loadPendingOps(activeCompanyId).filter((op) => op.module === "restaurant"),
+  );
+  const refreshPendingOps = () => {
+    setPendingOps(loadPendingOps(activeCompanyId).filter((op) => op.module === "restaurant"));
+  };
+  useEffect(() => {
+    const t = window.setTimeout(() => refreshPendingOps(), 0);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeCompanyId]);
 
   // Live clock for KDS SLA elapsed timers (ticks every 30s)
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -326,32 +346,11 @@ export function RestaurantTab({
     toast("info", "تم إلغاء التذكرة وتوثيق السبب");
   };
 
-  const handleSettleTable = () => {
-    if (!settleTable) return;
-    const entryInp = buildTableSettlementEntryInput({
-      date: today,
-      tableLabel: settleTable.label,
-      subtotal: settleTable.currentTotal,
-      serviceCharge: Number(settleService) || 0,
-      tip: Number(settleTip) || 0,
-      taxRate: Number(settleTaxRate) || 0,
-      paymentMethod: settleMethod,
-      partyId: settlePartyId || undefined,
-      baseCurrency: company.baseCurrency,
-    });
-    let entryNo: string | undefined;
-    if (entryInp) {
-      const res = submitEntry(entryInp, "post");
-      if (!res.ok) {
-        toast("error", "تعذر ترحيل فاتورة الطاولة", res.errors.join(" — "));
-        return;
-      }
-      entryNo = res.entry?.no;
-    }
-    const saved = persist({
+  const closeTableInState = (tableId: string): boolean =>
+    persist({
       ...state,
       tables: state.tables.map((t) =>
-        t.id === settleTable.id
+        t.id === tableId
           ? {
               ...t,
               status: "available",
@@ -366,23 +365,105 @@ export function RestaurantTab({
           : t,
       ),
       kdsTickets: state.kdsTickets.map((k) =>
-        k.tableId === settleTable.id ? { ...k, settled: true } : k,
+        k.tableId === tableId ? { ...k, settled: true } : k,
       ),
     });
-    if (!saved) {
-      toast(
-        "error",
-        entryNo
-          ? `تم ترحيل قيد تحصيل ${settleTable.label} (#${entryNo}) لكن تعذر إغلاق الطاولة في التخزين المحلي! لا تُعد التحصيل قبل مراجعة القيود وتحرير مساحة التخزين.`
-          : `تعذر إغلاق ${settleTable.label} في التخزين المحلي (قد تكون مساحة التخزين ممتلئة).`,
-      );
+
+  const handleSettleTable = () => {
+    if (!settleTable) return;
+    const targetTable = settleTable;
+    const entryInp = buildTableSettlementEntryInput({
+      date: today,
+      tableLabel: targetTable.label,
+      subtotal: targetTable.currentTotal,
+      serviceCharge: Number(settleService) || 0,
+      tip: Number(settleTip) || 0,
+      taxRate: Number(settleTaxRate) || 0,
+      paymentMethod: settleMethod,
+      partyId: settlePartyId || undefined,
+      baseCurrency: company.baseCurrency,
+    });
+    if (!entryInp) {
+      if (!closeTableInState(targetTable.id)) return;
+      setSettleTable(null);
+      setSettleService("");
+      setSettleTip("");
+      setSettleTaxRate("");
+      toast("success", `تم إغلاق ${targetTable.label}`);
       return;
     }
+
+    const opKey = makeOpKey(
+      "restaurant",
+      "table_settle",
+      `${targetTable.id}-${targetTable.openedAtIso || today}-${Math.round(targetTable.currentTotal * 100)}`,
+    );
+    const result = executeTwoPhaseOp<{ tableId: string; tableLabel: string }>({
+      scopeId: activeCompanyId,
+      opKey,
+      module: "restaurant",
+      kind: "table_settle",
+      label: `تحصيل وإغلاق ${targetTable.label}`,
+      amount: targetTable.currentTotal,
+      payload: { tableId: targetTable.id, tableLabel: targetTable.label },
+      entryInput: entryInp,
+      entries,
+      submitEntry,
+      persistFinal: () => closeTableInState(targetTable.id),
+    });
+    refreshPendingOps();
+
+    if (!result.ok) {
+      if (result.phase === "pending_save_failed") {
+        toast("error", "تم إيقاف التحصيل قبل الترحيل", result.error);
+      } else if (result.phase === "journal_failed") {
+        toast("error", "تعذر ترحيل فاتورة الطاولة", result.errors.join(" — "));
+      } else {
+        toast("error", `تم ترحيل القيد #${result.entry.no} وبانتظار المصالحة`, result.error);
+      }
+      return;
+    }
+
     setSettleTable(null);
     setSettleService("");
     setSettleTip("");
     setSettleTaxRate("");
-    toast("success", entryNo ? `تم تحصيل ${settleTable.label} وترحيل القيد (#${entryNo})` : `تم إغلاق ${settleTable.label}`);
+    toast(
+      "success",
+      result.reusedExisting
+        ? `تم إغلاق ${targetTable.label} ومطابقته مع القيد المرحّل سابقاً (#${result.entry.no})`
+        : `تم تحصيل ${targetTable.label} وترحيل القيد (#${result.entry.no})`,
+    );
+  };
+
+  const handleReconcilePending = (op: PendingOpRecord) => {
+    const res = reconcilePendingOp({
+      scopeId: activeCompanyId,
+      op,
+      entries,
+      applyFinal: (_entry, pending) => {
+        const tableId = (pending.payload as { tableId?: string } | undefined)?.tableId;
+        if (!tableId) return true;
+        return closeTableInState(tableId);
+      },
+    });
+    refreshPendingOps();
+    if (!res.ok) {
+      toast("error", res.error);
+      return;
+    }
+    toast(
+      "success",
+      res.matchedEntry
+        ? `تمت المصالحة وإغلاق الطاولة دون تكرار القيد (#${res.matchedEntry.no}).`
+        : "تم إغلاق السجل المعلّق بنجاح.",
+    );
+  };
+
+  const handleDismissPending = (op: PendingOpRecord) => {
+    removePendingOp(activeCompanyId, op.opKey);
+    refreshPendingOps();
+    toast("info", "تم تجاهل إشعار العملية المعلّقة.");
   };
 
   const handleAddReservation = () => {
@@ -415,6 +496,11 @@ export function RestaurantTab({
 
   return (
     <div className="space-y-4">
+      <PendingOpsReconcileBar
+        pendingOps={pendingOps}
+        onReconcile={handleReconcilePending}
+        onDismiss={handleDismissPending}
+      />
       {/* Sub-navigation segmented bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex flex-wrap gap-1 rounded-xl border border-line bg-surface-2/60 p-1">

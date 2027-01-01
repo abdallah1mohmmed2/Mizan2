@@ -178,7 +178,7 @@ export function monthlySeries(es: JEntry[]) {
 export interface EntryInput {
   date: string; desc: string; type: EntryType; cur: CurCode; rate: number;
   lines: JLine[]; auto: boolean; reverses?: string; openingKey?: string;
-  refNo?: string; attachment?: string;
+  refNo?: string; attachment?: string; opKey?: string;
   document?: import("./demo-data").SourceDocument;
 }
 
@@ -258,6 +258,10 @@ export function buildEntry(entries: JEntry[], inp: EntryInput, mode: "post" | "d
   if (openingKey && entries.some((entry) => entry.type === "opening" && entry.openingKey === openingKey)) {
     errors.push("يوجد قيد افتتاحي مسجل بالفعل لهذا التاريخ وهذه العملة. افتح القيد الموجود بدلاً من تكراره.");
   }
+  const opKey = inp.opKey?.trim() || undefined;
+  if (opKey && entries.some((entry) => entry.opKey === opKey)) {
+    errors.push("تم ترحيل قيد لهذه العملية مسبقاً بنفس المعرّف الفريد؛ تم منع التكرار تلقائياً.");
+  }
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
@@ -277,6 +281,7 @@ export function buildEntry(entries: JEntry[], inp: EntryInput, mode: "post" | "d
       ...(inp.refNo?.trim() ? { refNo: inp.refNo.trim() } : {}),
       ...(inp.attachment ? { attachment: inp.attachment } : {}),
       openingKey,
+      ...(opKey ? { opKey } : {}),
       document: inp.document,
     },
   };

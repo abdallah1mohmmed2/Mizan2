@@ -779,11 +779,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const submitEntry: Ctx["submitEntry"] = useCallback((inp, mode) => {
     if (migrationLock.current) return { ok: false, errors: ["عمليات الكتابة موقوفة أثناء ترحيل العملة."] };
+    const current = entriesRef.current;
+    const cleanOpKey = inp.opKey?.trim();
+    if (cleanOpKey) {
+      const existing = current.find((e) => e.opKey === cleanOpKey);
+      if (existing) {
+        return { ok: true, errors: [], entry: existing };
+      }
+    }
     if (mode === "post" && company.closedThrough && inp.date <= company.closedThrough) {
       return { ok: false, errors: [`الفترة المالية مغلقة حتى ${company.closedThrough}؛ لا يمكن ترحيل قيد بهذا التاريخ.`] };
     }
     // Reserve IDs and numbers synchronously; consecutive calls must see the previous append.
-    const current = entriesRef.current;
     const built = buildEntry(current, inp, mode, company.user || COMPANY.user);
     if (!built.ok) return { ok: false, errors: built.errors };
     commitEntries([...current, built.entry]);

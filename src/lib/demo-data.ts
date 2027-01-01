@@ -221,6 +221,7 @@ export interface JEntry {
   refNo?: string;
   attachment?: string;
   openingKey?: string;
+  opKey?: string;
   document?: SourceDocument;
 }
 

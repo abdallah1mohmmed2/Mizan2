@@ -43,6 +43,37 @@ import {
   type SqliteMigrationReport,
 } from "./sqlite-migrations";
 
+/** Explicit companion Pro suite localStorage key prefixes included in SQLite aggregation. */
+export const PRO_STORE_STORAGE_KEYS: Readonly<Partial<Record<BusinessSectorId, string>>> = {
+  health_medical: "mizan-medical-pro:",
+  stations_energy_water: "mizan-stations-pro:",
+  construction_workshops: "mizan-construction-pro:",
+  ...SECTOR_PRO_STORAGE_PREFIX,
+};
+
+function readProStoreRaw(
+  storage: SyncStorageLike | null,
+  sectorId: BusinessSectorId,
+  scopeId: string,
+  baseWsId: string,
+  effectiveActId: string,
+): string | null {
+  if (!storage) return null;
+  const prefix = PRO_STORE_STORAGE_KEYS[sectorId];
+  if (!prefix) return null;
+  const barePrefix = prefix.replace(/:$/, "");
+  const candidates = [
+    `${prefix}${scopeId}`,
+    activityStorageKey(barePrefix, scopeId, effectiveActId),
+    ...(baseWsId !== scopeId ? [`${prefix}${baseWsId}`] : []),
+  ];
+  for (const key of candidates) {
+    const val = storage.getItem(key);
+    if (val) return val;
+  }
+  return null;
+}
+
 const SQLITE_IDB_NAME = "mizan-sqlite-store";
 const SQLITE_IDB_STORE = "databases";
 const SQLITE_IDB_KEY = "mizan-main-sqlite";
@@ -257,7 +288,7 @@ export interface SyncCompanyInput {
 }
 
 /**
- * Pure, deterministic hydration of all 46 normalized SQLite tables.
+ * Pure, deterministic hydration of all 48 normalized SQLite tables.
  * Works identically in browser (IndexedDB + localStorage) and Node.js unit tests.
  */
 export function populateSqliteDatabase(
@@ -620,9 +651,8 @@ export function populateSqliteDatabase(
           });
         }
 
-        // Include companion Pro suite records (medical, stations, construction) when present.
-        const proPrefix = SECTOR_PRO_STORAGE_PREFIX[sectorId];
-        const proRaw = proPrefix && storage ? storage.getItem(`${proPrefix}${c.id}`) : null;
+        // Include companion Pro suite records (mizan-medical-pro, mizan-stations-pro, mizan-construction-pro) when present.
+        const proRaw = readProStoreRaw(storage, sectorId, c.id, baseWsId, effectiveActId);
         const proParsed = proRaw ? safeJsonParse<Record<string, unknown>>(proRaw) : null;
         if (proParsed && typeof proParsed === "object") {
           for (const [collectionName, value] of Object.entries(proParsed)) {

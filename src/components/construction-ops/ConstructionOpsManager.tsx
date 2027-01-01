@@ -9,6 +9,15 @@ import {
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, Field, Modal, inputCls, printModal } from "@/components/ui/ui";
+import { PendingOpsReconcileBar } from "@/components/ui/PendingOpsReconcileBar";
+import {
+  executeTwoPhaseOp,
+  loadPendingOps,
+  makeOpKey,
+  reconcilePendingOp,
+  removePendingOp,
+  type PendingOpRecord,
+} from "@/lib/op-tx";
 import { localISODate, round2, type CurCode } from "@/lib/format";
 import { buildProgressMaterialDeductionEntry } from "@/lib/sector-deep-links";
 import { appendPrintArchiveEntry } from "@/lib/print-archive";
@@ -115,7 +124,7 @@ const makeId = (prefix: string) =>
   `${prefix}-${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Math.random().toString(36).slice(2, 10)}`;
 
 export function ConstructionOpsManager() {
-  const { activeCompanyId, businessProfile, company, items, parties, updateItem, submitEntry, money, toast } = useApp();
+  const { activeCompanyId, businessProfile, company, entries, items, parties, updateItem, submitEntry, money, toast } = useApp();
   const today = useMemo(() => localISODate(), []);
   const customerParties = useMemo(
     () => parties.filter((p) => p.kind === "customer" && p.active !== false),
@@ -128,9 +137,19 @@ export function ConstructionOpsManager() {
   const [proRev, setProRev] = useState(0);
 
   const [state, setState] = useState<ConstructionOpsState>(() => loadConstructionState(activeCompanyId));
+  const [pendingOps, setPendingOps] = useState<PendingOpRecord[]>(() =>
+    loadPendingOps(activeCompanyId).filter((op) => op.module === "construction"),
+  );
+  const refreshPendingOps = () => {
+    setPendingOps(loadPendingOps(activeCompanyId).filter((op) => op.module === "construction"));
+  };
   useEffect(() => {
-    const t = window.setTimeout(() => setState(loadConstructionState(activeCompanyId)), 0);
+    const t = window.setTimeout(() => {
+      setState(loadConstructionState(activeCompanyId));
+      refreshPendingOps();
+    }, 0);
     return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCompanyId]);
 
   const persist = (next: ConstructionOpsState): boolean => {
@@ -138,6 +157,51 @@ export function ConstructionOpsManager() {
     if (ok) setState(next);
     else toast("error", "تعذر حفظ بيانات البناء محلياً (قد تكون مساحة التخزين ممتلئة).");
     return ok;
+  };
+
+  const applyPendingConstructionRecord = (op: PendingOpRecord): boolean => {
+    const payload = op.payload as { kind?: string; record?: Record<string, unknown> } | undefined;
+    if (!payload?.kind || !payload.record) return true;
+    const recId = String(payload.record.id || "");
+    if (payload.kind === "trip") {
+      if (state.trips.some((r) => r.id === recId)) return true;
+      return persist({ ...state, trips: [payload.record as unknown as ConstructionOpsState["trips"][number], ...state.trips] });
+    }
+    if (payload.kind === "vehicle_expense") {
+      if (state.vehicleExpenses.some((r) => r.id === recId)) return true;
+      return persist({ ...state, vehicleExpenses: [payload.record as unknown as ConstructionOpsState["vehicleExpenses"][number], ...state.vehicleExpenses] });
+    }
+    if (payload.kind === "prepaid_order") {
+      if (state.prepaidOrders.some((r) => r.id === recId)) return true;
+      return persist({ ...state, prepaidOrders: [payload.record as unknown as ConstructionOpsState["prepaidOrders"][number], ...state.prepaidOrders] });
+    }
+    return true;
+  };
+
+  const handleReconcilePending = (op: PendingOpRecord) => {
+    const res = reconcilePendingOp({
+      scopeId: activeCompanyId,
+      op,
+      entries,
+      applyFinal: (_entry, pending) => applyPendingConstructionRecord(pending),
+    });
+    refreshPendingOps();
+    if (!res.ok) {
+      toast("error", res.error);
+      return;
+    }
+    toast(
+      "success",
+      res.matchedEntry
+        ? `تمت المصالحة واستكمال السجل دون تكرار القيد (#${res.matchedEntry.no}).`
+        : "تم استكمال السجل المعلّق بنجاح.",
+    );
+  };
+
+  const handleDismissPending = (op: PendingOpRecord) => {
+    removePendingOp(activeCompanyId, op.opKey);
+    refreshPendingOps();
+    toast("info", "تم تجاهل إشعار العملية المعلّقة.");
   };
 
   const visibleTabs = useMemo(() => {
@@ -257,35 +321,42 @@ export function ConstructionOpsManager() {
       driverRate: Number(trDriverRate) || 0,
       driverWage: wage,
     };
-    let postedNo: string | undefined;
-    if (postEntry) {
-      const entry = buildTripRevenueEntryInput({
-        date: today,
-        desc: `نقلة ${rec.material} (${rec.plateNo}) - ${rec.zoneOrDistance}`,
-        amount: rev,
-        paymentMode: trEntryPay,
-        partyId: trEntryPay === "credit" ? trPartyId : undefined,
-        cur: trCur,
-      });
-      const res = submitEntry(entry, "post");
-      if (!res.ok) {
-        toast("error", res.errors[0] || "تعذر ترحيل القيد");
-        return;
-      }
-      postedNo = res.entry?.no;
-    }
-    const saved = persist({ ...state, trips: [rec, ...state.trips] });
-    if (!saved) {
-      if (postedNo) {
-        toast("error", `تم ترحيل قيد النقلة #${postedNo} لكن تعذر حفظ سجل النقلة محلياً — يرجى مراجعة القيود وعدم تكرار الترحيل.`);
-      }
+    if (!postEntry) {
+      if (!persist({ ...state, trips: [rec, ...state.trips] })) return;
+      toast("success", "تم حفظ النقلة في سجل الآلية.");
+      setTrDriver("");
+      setTrRev("");
       return;
     }
-    if (postedNo) {
-      toast("success", `تم تسجيل النقلة وترحيل القيد #${postedNo}`);
-    } else {
-      toast("success", "تم حفظ النقلة في سجل الآلية.");
+    const entry = buildTripRevenueEntryInput({
+      date: today,
+      desc: `نقلة ${rec.material} (${rec.plateNo}) - ${rec.zoneOrDistance}`,
+      amount: rev,
+      paymentMode: trEntryPay,
+      partyId: trEntryPay === "credit" ? trPartyId : undefined,
+      cur: trCur,
+    });
+    const opRes = executeTwoPhaseOp({
+      scopeId: activeCompanyId,
+      opKey: makeOpKey("construction", "trip", rec.id),
+      module: "construction",
+      kind: "trip",
+      label: `نقلة ${rec.material} — ${rec.plateNo}`,
+      amount: rev,
+      payload: { kind: "trip", record: rec },
+      entryInput: entry,
+      entries,
+      submitEntry,
+      persistFinal: () => persist({ ...state, trips: [rec, ...state.trips] }),
+    });
+    refreshPendingOps();
+    if (!opRes.ok) {
+      if (opRes.phase === "pending_save_failed") toast("error", "تم إيقاف النقلة قبل الترحيل", opRes.error);
+      else if (opRes.phase === "journal_failed") toast("error", opRes.errors[0] || "تعذر ترحيل القيد");
+      else toast("error", `تم ترحيل قيد النقلة #${opRes.entry.no} وبانتظار المصالحة`, opRes.error);
+      return;
     }
+    toast("success", `تم تسجيل النقلة وترحيل القيد #${opRes.entry.no}`);
     setTrDriver("");
     setTrRev("");
   };
@@ -294,40 +365,42 @@ export function ConstructionOpsManager() {
     const amt = Number(veAmt) || 0;
     if (!vePlate.trim() || amt <= 0) { toast("warn", "أدخل رقم اللوحة والمبلغ."); return; }
     const desc = veDesc.trim() || VEHICLE_EXPENSE_LABELS[veCat];
-    let postedNo: string | undefined;
-    if (postEntry) {
-      const res = submitEntry(
-        buildVehicleExpenseEntryInput({
-          date: today,
-          plateNo: vePlate.trim(),
-          category: veCat,
-          desc: veDesc.trim() || undefined,
-          amount: amt,
-          cur: company.baseCurrency,
-        }),
-        "post",
-      );
-      if (!res.ok) {
-        toast("error", res.errors[0] || "تعذر ترحيل قيد مصروف الآلية.");
-        return;
-      }
-      postedNo = res.entry?.no;
-    }
-    const saved = persist({
-      ...state,
-      vehicleExpenses: [
-        { id: makeId("VE"), date: today, plateNo: vePlate.trim(), category: veCat, desc, amount: amt },
-        ...state.vehicleExpenses,
-      ],
-    });
-    if (!saved) {
-      if (postedNo) {
-        toast("error", `تم ترحيل قيد المصروف #${postedNo} لكن تعذر حفظ السجل محلياً — يرجى مراجعة القيود.`);
-      }
+    const rec = { id: makeId("VE"), date: today, plateNo: vePlate.trim(), category: veCat, desc, amount: amt };
+    if (!postEntry) {
+      if (!persist({ ...state, vehicleExpenses: [rec, ...state.vehicleExpenses] })) return;
+      toast("success", "تم تسجيل مصروف الآلية في السجل فقط.");
+      setVeDesc("");
+      setVeAmt("");
       return;
     }
-    if (postedNo) toast("success", `تم تسجيل مصروف الآلية وترحيل القيد #${postedNo}`);
-    else toast("success", "تم تسجيل مصروف الآلية في السجل فقط.");
+    const opRes = executeTwoPhaseOp({
+      scopeId: activeCompanyId,
+      opKey: makeOpKey("construction", "vehicle_expense", rec.id),
+      module: "construction",
+      kind: "vehicle_expense",
+      label: `مصروف آلية — ${rec.plateNo}`,
+      amount: amt,
+      payload: { kind: "vehicle_expense", record: rec },
+      entryInput: buildVehicleExpenseEntryInput({
+        date: today,
+        plateNo: rec.plateNo,
+        category: veCat,
+        desc: veDesc.trim() || undefined,
+        amount: amt,
+        cur: company.baseCurrency,
+      }),
+      entries,
+      submitEntry,
+      persistFinal: () => persist({ ...state, vehicleExpenses: [rec, ...state.vehicleExpenses] }),
+    });
+    refreshPendingOps();
+    if (!opRes.ok) {
+      if (opRes.phase === "pending_save_failed") toast("error", "تم إيقاف المصروف قبل الترحيل", opRes.error);
+      else if (opRes.phase === "journal_failed") toast("error", opRes.errors[0] || "تعذر ترحيل قيد مصروف الآلية.");
+      else toast("error", `تم ترحيل قيد المصروف #${opRes.entry.no} وبانتظار المصالحة`, opRes.error);
+      return;
+    }
+    toast("success", `تم تسجيل مصروف الآلية وترحيل القيد #${opRes.entry.no}`);
     setVeDesc("");
     setVeAmt("");
   };
@@ -336,47 +409,52 @@ export function ConstructionOpsManager() {
     const qty = Number(poQty) || 0;
     const paid = Number(poPaid) || 0;
     if (!poCustomer.trim() || qty <= 0) { toast("warn", "أدخل اسم العميل والكمية المدفوعة."); return; }
-    let postedNo: string | undefined;
-    if (postAdvance && paid > 0) {
-      const res = submitEntry(
-        buildPrepaidAdvanceEntry({ date: today, customerName: poCustomer.trim(), material: poMaterial.trim() || "مواد بناء", amount: paid, cur: poCur }),
-        "post",
-      );
-      if (!res.ok) {
-        toast("error", res.errors[0] || "تعذر ترحيل قيد الدفعة المقدمة.");
-        return;
-      }
-      postedNo = res.entry?.no ?? "";
-    }
-    const saved = persist({
-      ...state,
-      prepaidOrders: [
-        {
-          id: makeId("PO"),
-          date: today,
-          customerName: poCustomer.trim(),
-          material: poMaterial.trim() || "إسمنت",
-          unit: poUnit,
-          totalQtyPaid: qty,
-          deliveredQty: 0,
-          currency: poCur,
-          totalAmountPaid: paid,
-          deliveries: [],
-        },
-        ...state.prepaidOrders,
-      ],
-    });
-    if (!saved) {
-      if (postedNo !== undefined) {
-        toast("error", `تم ترحيل قيد الدفعة المقدمة #${postedNo} لكن تعذر حفظ الرصيد محلياً — يرجى مراجعة القيود.`);
-      }
+    const rec = {
+      id: makeId("PO"),
+      date: today,
+      customerName: poCustomer.trim(),
+      material: poMaterial.trim() || "إسمنت",
+      unit: poUnit,
+      totalQtyPaid: qty,
+      deliveredQty: 0,
+      currency: poCur,
+      totalAmountPaid: paid,
+      deliveries: [],
+    };
+    if (!(postAdvance && paid > 0)) {
+      if (!persist({ ...state, prepaidOrders: [rec, ...state.prepaidOrders] })) return;
+      toast("success", "تم تسجيل رصيد تسليم جزئي جديد للعميل.");
+      setPoCustomer("");
+      setPoPaid("");
       return;
     }
-    if (postedNo !== undefined) {
-      toast("success", `تم تسجيل الرصيد وترحيل قيد الدفعة المقدمة #${postedNo}`);
-    } else {
-      toast("success", "تم تسجيل رصيد تسليم جزئي جديد للعميل.");
+    const opRes = executeTwoPhaseOp({
+      scopeId: activeCompanyId,
+      opKey: makeOpKey("construction", "prepaid_order", rec.id),
+      module: "construction",
+      kind: "prepaid_order",
+      label: `دفعة مقدمة — ${rec.customerName}`,
+      amount: paid,
+      payload: { kind: "prepaid_order", record: rec },
+      entryInput: buildPrepaidAdvanceEntry({
+        date: today,
+        customerName: rec.customerName,
+        material: poMaterial.trim() || "مواد بناء",
+        amount: paid,
+        cur: poCur,
+      }),
+      entries,
+      submitEntry,
+      persistFinal: () => persist({ ...state, prepaidOrders: [rec, ...state.prepaidOrders] }),
+    });
+    refreshPendingOps();
+    if (!opRes.ok) {
+      if (opRes.phase === "pending_save_failed") toast("error", "تم إيقاف الدفعة المقدمة قبل الترحيل", opRes.error);
+      else if (opRes.phase === "journal_failed") toast("error", opRes.errors[0] || "تعذر ترحيل قيد الدفعة المقدمة.");
+      else toast("error", `تم ترحيل قيد الدفعة المقدمة #${opRes.entry.no} وبانتظار المصالحة`, opRes.error);
+      return;
     }
+    toast("success", `تم تسجيل الرصيد وترحيل قيد الدفعة المقدمة #${opRes.entry.no}`);
     setPoCustomer("");
     setPoPaid("");
   };
@@ -876,6 +954,11 @@ export function ConstructionOpsManager() {
 
   return (
     <div className="space-y-5">
+      <PendingOpsReconcileBar
+        pendingOps={pendingOps}
+        onReconcile={handleReconcilePending}
+        onDismiss={handleDismissPending}
+      />
       {/* Activity-Specific Header */}
       <div className="surface-card flex flex-wrap items-center justify-between gap-4 p-5">
         <div className="flex items-center gap-3.5">
