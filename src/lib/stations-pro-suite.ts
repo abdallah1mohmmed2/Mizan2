@@ -676,11 +676,13 @@ export function loadStationsProState(companyId: string): StationsProSuiteState {
   }
 }
 
-export function saveStationsProState(companyId: string, state: StationsProSuiteState): void {
-  if (typeof window === "undefined") return;
+export function saveStationsProState(companyId: string, state: StationsProSuiteState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(proStorageKey(companyId), JSON.stringify(state));
-  } catch {
-    // ignore storage quota errors
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist stations-pro state:", err);
+    return false;
   }
 }

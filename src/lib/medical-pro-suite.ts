@@ -81,6 +81,13 @@ const DRUG_INTERACTION_RULES: DrugInteractionRule[] = [
   { a: "metformin", b: "contrast", severity: "high", warningAr: "تحذير: يُوقف الميتفورمين مؤقتاً قبل/بعد الصبغة التشخيصية." },
   { a: "ciprofloxacin", b: "antacid", severity: "moderate", warningAr: "تفاعل امتصاص: اترك فارق ساعتين على الأقل بين المضاد ومضاد الحموضة." },
   { a: "اموكسيسيلين", b: "ميثوتريكسات", severity: "moderate", warningAr: "تفاعل متوسط: قد يزيد مستوى الميثوتريكسات في الدم." },
+  { a: "omeprazole", b: "clopidogrel", severity: "high", warningAr: "تفاعل مهم: الأوميبرازول يقلل فعالية الكلوبيدوجريل (بلافيكس) في حماية القلب؛ يُفضّل البانتوبرازول." },
+  { a: "اوميبرازول", b: "كلوبيدوجريل", severity: "high", warningAr: "تفاعل مهم: الأوميبرازول يقلل فعالية الكلوبيدوجريل (بلافيكس)؛ يُفضّل البانتوبرازول." },
+  { a: "amoxicillin", b: "warfarin", severity: "moderate", warningAr: "تفاعل متوسط: الأموكسيسيلين قد يرفع INR ويزيد خطر النزيف مع الوارفارين." },
+  { a: "اموكسيسيلين", b: "وارفارين", severity: "moderate", warningAr: "تفاعل متوسط: الأموكسيسيلين قد يرفع INR ويزيد خطر النزيف مع الوارفارين." },
+  { a: "azithromycin", b: "warfarin", severity: "high", warningAr: "تفاعل خطر: الأزيثروميسين يضاعف خطر النزيف مع الوارفارين — راجع الطبيب." },
+  { a: "ازيثروميسين", b: "وارفارين", severity: "high", warningAr: "تفاعل خطر: الأزيثروميسين يضاعف خطر النزيف مع الوارفارين — راجع الطبيب." },
+  { a: "metformin", b: "alcohol", severity: "high", warningAr: "تحذير خطير: الجمع بين الميتفورمين والكحول يرفع خطر الحماض اللاكتيكي." },
 ];
 
 export interface SafetyAlert {
@@ -490,7 +497,7 @@ export const EMPTY_MEDICAL_PRO_STATE: MedicalProSuiteState = {
 };
 
 export function medicalProStorageKey(companyId: string): string {
-  return `mizan-medical-pro:${companyId}`;
+  return `mizan-medical-pro:${companyId || "primary"}`;
 }
 
 export function loadMedicalProState(companyId: string): MedicalProSuiteState {
@@ -512,11 +519,13 @@ export function loadMedicalProState(companyId: string): MedicalProSuiteState {
   }
 }
 
-export function saveMedicalProState(companyId: string, state: MedicalProSuiteState): void {
-  if (typeof window === "undefined") return;
+export function saveMedicalProState(companyId: string, state: MedicalProSuiteState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(medicalProStorageKey(companyId), JSON.stringify(state));
-  } catch {
-    // ignore storage quota errors
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist medical-pro state:", err);
+    return false;
   }
 }

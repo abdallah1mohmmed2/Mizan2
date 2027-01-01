@@ -4,6 +4,7 @@ import {
   buildBreakageEntryInput,
   buildSurplusReturnEntryInput,
   buildTripRevenueEntryInput,
+  buildVehicleExpenseEntryInput,
   checkShadeMismatch,
   computeCeramicCartonOrder,
   computeDriverWage,
@@ -47,6 +48,19 @@ describe("construction-ops: building materials", () => {
     assertBalanced(entry);
     assert.equal(entry.lines[0].acc, "1121");
     assert.equal(entry.lines[1].acc, "4101");
+  });
+
+  it("builds balanced vehicle expense journal entry (Dr 5204 / Cr 1101)", () => {
+    const entry = buildVehicleExpenseEntryInput({
+      date: "2026-12-28",
+      plateNo: "أ 7412",
+      category: "diesel",
+      desc: "ديزل 80 لتر",
+      amount: 32000,
+    });
+    assertBalanced(entry);
+    assert.equal(entry.lines[0].acc, "5204");
+    assert.equal(entry.lines[1].acc, "1101");
   });
 });
 

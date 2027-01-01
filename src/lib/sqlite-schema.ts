@@ -33,7 +33,14 @@ export const SECTOR_OPS_TABLE_MAP: Record<BusinessSectorId, { table: string; sto
   general_services: { table: "ops_general_services", storagePrefix: "mizan-services-ops:", route: "/services-ops" },
 };
 
-/** Exact 46-table normalized SQLite 3 catalog covering all 11 sectors, 52 activities, and core ERP modules. */
+/** Optional companion "Pro Suite" localStorage prefixes per sector synced into ops_records and state_json.proSuite. */
+export const SECTOR_PRO_STORAGE_PREFIX: Partial<Record<BusinessSectorId, string>> = {
+  health_medical: "mizan-medical-pro:",
+  stations_energy_water: "mizan-stations-pro:",
+  construction_workshops: "mizan-construction-pro:",
+};
+
+/** Exact 48-table normalized SQLite 3 catalog covering all 11 sectors, 52 activities, EMR, and core ERP modules. */
 export const SQLITE_TABLES_META: SqliteTableMeta[] = [
   // Catalog (3)
   { name: "sectors_catalog", titleAr: "دليل القطاعات (11 قطاعاً)", domain: "catalog", description: "القطاعات الاقتصادية الرئيسية وترتيبها وأيقوناتها." },

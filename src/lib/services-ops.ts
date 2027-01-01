@@ -843,11 +843,13 @@ export function loadServicesState(companyId: string): ServicesOpsState {
   }
 }
 
-export function saveServicesState(companyId: string, state: ServicesOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveServicesState(companyId: string, state: ServicesOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(`${STORAGE_PREFIX}${companyId || "primary"}`, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota errors.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist services-ops state:", err);
+    return false;
   }
 }

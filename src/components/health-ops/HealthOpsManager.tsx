@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle, CheckCircle2, ClipboardList, Cpu, FileSpreadsheet, FlaskConical,
-  Glasses, HeartPulse, MessageCircle, Pill, Plus, ShieldCheck, Snowflake,
-  Sparkles, Stethoscope, Trash2, UserCheck, Users,
+  AlertTriangle, CheckCircle2, ClipboardList, Copy, Cpu, FileSpreadsheet, FlaskConical,
+  Glasses, HeartPulse, MessageCircle, Package, Pill, Plus, Printer, Search, ShieldCheck,
+  ShoppingCart, Snowflake, Sparkles, Stethoscope, Trash2, UserCheck, Users,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, Field, inputCls } from "@/components/ui/ui";
@@ -19,9 +19,13 @@ import {
   OpticalWorkshopPanel,
   PatientTimelinePanel,
   PharmacySafetyPanel,
+  openHtmlPrintPreview,
 } from "./MedicalProSuitePanels";
 import { buildWhatsAppUrl } from "@/lib/app-prefs";
 import { localISODate, round2 } from "@/lib/format";
+import { buildWarehouseBalanceMap } from "@/lib/inventory";
+import { loadAllItemMeta } from "@/lib/items-pos-store";
+import { buildWasteEntryInput } from "@/lib/retail-food-ops";
 import {
   loadClinicEmrState,
   saveClinicEmrState,
@@ -36,6 +40,7 @@ import {
 import {
   STORAGE_MODE_LABELS,
   buildDoctorRevenueEntryInput,
+  buildDosageLabelPrintHtml,
   buildInsuranceSaleEntryInput,
   classifyExpiryStatus,
   classifyWarrantyStatus,
@@ -50,9 +55,12 @@ import {
   formatDosageLabel,
   formatRxEyeSummary,
   loadHealthState,
+  mergeInventoryItemsIntoBatches,
   saveHealthState,
   sortBatchesFefo,
+  summarizeDrugBatches,
   type DosageForm,
+  type DrugBatchRecord,
   type HealthcareOpsState,
   type OpticalOrderStatus,
   type QueueStatus,
@@ -95,12 +103,13 @@ const makeId = (prefix: string) =>
   `${prefix}-${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Math.random().toString(36).slice(2, 10)}`;
 
 export function HealthOpsManager() {
-  const { activeCompanyId, businessProfile, company, entries, parties, submitEntry, money, toast } = useApp();
+  const { activeCompanyId, businessProfile, company, entries, parties, items, warehouses, submitEntry, money, toast } = useApp();
   const today = useMemo(() => localISODate(), []);
 
   const [state, setState] = useState<HealthcareOpsState>(() => loadHealthState(activeCompanyId));
   const [emr, setEmr] = useState<ClinicEmrState>(() => loadClinicEmrState(activeCompanyId));
   const [emrPrefill, setEmrPrefill] = useState<{
+    patientId?: string;
     patientName: string;
     patientPhone?: string;
     doctorName?: string;
@@ -115,14 +124,18 @@ export function HealthOpsManager() {
     return () => window.clearTimeout(t);
   }, [activeCompanyId]);
 
-  const persist = (next: HealthcareOpsState) => {
-    setState(next);
-    saveHealthState(activeCompanyId, next);
+  const persist = (next: HealthcareOpsState): boolean => {
+    const ok = saveHealthState(activeCompanyId, next);
+    if (ok) setState(next);
+    else toast("error", "تعذر حفظ بيانات القطاع الصحي محلياً (قد تكون مساحة التخزين ممتلئة).");
+    return ok;
   };
 
-  const persistEmr = (next: ClinicEmrState) => {
-    setEmr(next);
-    saveClinicEmrState(activeCompanyId, next);
+  const persistEmr = (next: ClinicEmrState): boolean => {
+    const ok = saveClinicEmrState(activeCompanyId, next);
+    if (ok) setEmr(next);
+    else toast("error", "تعذر حفظ السجل السريري محلياً (قد تكون مساحة التخزين ممتلئة).");
+    return ok;
   };
 
   const visibleTabs = useMemo<TabDef[]>(() => {
@@ -167,13 +180,51 @@ export function HealthOpsManager() {
   const [dUnit, setDUnit] = useState("علبة");
   const [dPrice, setDPrice] = useState("1500");
   const [dShelf, setDShelf] = useState("رف A1");
+  const [dColdChain, setDColdChain] = useState(false);
+  const [batchFilter, setBatchFilter] = useState<"all" | "expired" | "soon" | "cold" | "inventory">("all");
+  const [batchSearch, setBatchSearch] = useState("");
   const [altQuery, setAltQuery] = useState("");
   const [altStrength, setAltStrength] = useState("");
 
-  const fefoBatches = useMemo(() => sortBatchesFefo(state.drugBatches), [state.drugBatches]);
+  const defaultWarehouseId = useMemo(
+    () => warehouses.find((w) => w.active !== false)?.id ?? warehouses[0]?.id ?? "",
+    [warehouses],
+  );
+  const unitOptions = useMemo(
+    () =>
+      businessProfile.defaultUnits?.length
+        ? businessProfile.defaultUnits
+        : ["علبة", "شريط", "قرص", "كبسولة", "عبوة", "زجاجة", "كرتون", "أمبولة"],
+    [businessProfile.defaultUnits],
+  );
+  const allItemMeta = useMemo(() => loadAllItemMeta(activeCompanyId), [activeCompanyId]);
+  const warehouseBalances = useMemo(() => {
+    if (!defaultWarehouseId) return null;
+    return buildWarehouseBalanceMap(entries, items, warehouses, defaultWarehouseId);
+  }, [entries, items, warehouses, defaultWarehouseId]);
+
+  const fefoBatches = useMemo(
+    () => mergeInventoryItemsIntoBatches(items, allItemMeta, warehouseBalances, state.drugBatches),
+    [items, allItemMeta, warehouseBalances, state.drugBatches],
+  );
+  const batchSummary = useMemo(() => summarizeDrugBatches(fefoBatches, today, 90), [fefoBatches, today]);
+  const filteredBatches = useMemo(() => {
+    const q = batchSearch.trim().toLowerCase();
+    return fefoBatches.filter((b) => {
+      if (batchFilter === "expired" && classifyExpiryStatus(b.expiryDate, today).status !== "expired") return false;
+      if (batchFilter === "soon" && classifyExpiryStatus(b.expiryDate, today, 90).status !== "expiring_soon") return false;
+      if (batchFilter === "cold" && !b.coldChain) return false;
+      if (batchFilter === "inventory" && b.source !== "inventory") return false;
+      if (q) {
+        const hay = `${b.tradeName} ${b.scientificName} ${b.batchNo} ${b.manufacturer} ${b.shelfLocation}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [fefoBatches, batchFilter, batchSearch, today]);
   const alternatives = useMemo(
-    () => findDrugAlternatives(state.drugBatches, { scientificName: altQuery, strength: altStrength }, today),
-    [state.drugBatches, altQuery, altStrength, today],
+    () => findDrugAlternatives(fefoBatches, { scientificName: altQuery, strength: altStrength }, today),
+    [fefoBatches, altQuery, altStrength, today],
   );
 
   const addDrugBatch = () => {
@@ -197,29 +248,79 @@ export function HealthOpsManager() {
           unit: dUnit.trim() || "علبة",
           unitPrice: Math.max(0, Number(dPrice) || 0),
           shelfLocation: dShelf.trim(),
+          coldChain: dColdChain,
+          source: "manual",
         },
         ...state.drugBatches,
       ],
     });
     setDTrade("");
     setDBatch("");
+    setDColdChain(false);
     toast("success", "تم إضافة الدفعة الدوائية وفق ترتيب FEFO");
   };
 
+  const writeOffExpiredBatch = (batch: DrugBatchRecord) => {
+    if (batch.quantity <= 0) {
+      toast("warn", "لا توجد كمية متاحة للتسوية.");
+      return;
+    }
+    const unitCost = batch.unitPrice > 0 ? batch.unitPrice : 0;
+    const entryInp = buildWasteEntryInput({
+      date: today,
+      itemName: `${batch.tradeName} (تشغيلة ${batch.batchNo})`,
+      quantity: batch.quantity,
+      unit: batch.unit,
+      unitCost,
+      reason: "دواء منتهي الصلاحية",
+      baseCurrency: company.baseCurrency,
+      ...(batch.source === "inventory" && batch.itemCode && defaultWarehouseId
+        ? { itemCode: batch.itemCode, warehouseId: defaultWarehouseId }
+        : {}),
+    });
+    if (!entryInp) {
+      toast("warn", "حدد سعر تكلفة للدفعة قبل ترحيل قيد الإتلاف.");
+      return;
+    }
+    const res = submitEntry(entryInp, "post");
+    if (!res.ok) {
+      toast("error", "تعذر ترحيل قيد التالف", res.errors.join(" — "));
+      return;
+    }
+    if (batch.source !== "inventory") {
+      persist({
+        ...state,
+        drugBatches: state.drugBatches.filter((x) => x.id !== batch.id),
+      });
+    }
+    toast("success", "تم ترحيل قيد إتلاف دواء منتهي الصلاحية", `القيد ${res.entry?.no ?? ""}`);
+  };
+
   // ---------- PHARMACY: INSURANCE, DOSAGE & BONUS ----------
+  const customerParties = useMemo(
+    () => parties.filter((p) => p.active !== false && p.kind === "customer"),
+    [parties],
+  );
   const [insDrug, setInsDrug] = useState("");
   const [insPatient, setInsPatient] = useState("");
+  const [insPartyId, setInsPartyId] = useState("");
   const [insComp, setInsComp] = useState("شركة التأمين الوطنية");
   const [insTotal, setInsTotal] = useState("10000");
   const [insCopayPct, setInsCopayPct] = useState("20");
+  const selectedInsParty = useMemo(
+    () => customerParties.find((p) => p.id === insPartyId) ?? null,
+    [customerParties, insPartyId],
+  );
   const insSplit = useMemo(() => computeInsuranceSplit(Number(insTotal) || 0, Number(insCopayPct) || 0), [insTotal, insCopayPct]);
 
   const postInsuranceSale = () => {
+    const companyLabel = selectedInsParty?.name || insComp.trim() || "شركة تأمين";
     const entryInp = buildInsuranceSaleEntryInput({
       date: today,
       drugName: insDrug.trim() || "أدوية بوصفة",
       patientName: insPatient.trim() || "مريض",
-      insuranceCompany: insComp.trim() || "شركة تأمين",
+      insuranceCompany: companyLabel,
+      insurancePartyId: selectedInsParty?.id || undefined,
       totalAmount: Number(insTotal) || 0,
       patientCopayPct: Number(insCopayPct) || 0,
       baseCurrency: company.baseCurrency,
@@ -233,7 +334,11 @@ export function HealthOpsManager() {
       toast("error", "تعذر ترحيل فاتورة التأمين", res.errors.join(" — "));
       return;
     }
-    toast("success", "تم ترحيل صرف التأمين الطبي", `القيد ${res.entry?.no ?? ""} — تحمل المريض ${money(insSplit.patientShare)}`);
+    toast(
+      "success",
+      "تم ترحيل صرف التأمين الطبي",
+      `القيد ${res.entry?.no ?? ""} — ${selectedInsParty ? `ذمم ${companyLabel} (1121)` : "تحصيل معلق (1101)"} • تحمل المريض ${money(insSplit.patientShare)}`,
+    );
   };
 
   const [lblDrug, setLblDrug] = useState("أموكسيسيلين 500mg");
@@ -245,6 +350,26 @@ export function HealthOpsManager() {
     () => formatDosageLabel({ drugName: lblDrug, dose: lblDose, everyHours: lblEvery, mealTiming: lblMeal, durationDays: lblDays }),
     [lblDrug, lblDose, lblEvery, lblMeal, lblDays],
   );
+
+  const copyDosageLabel = async () => {
+    try {
+      await navigator.clipboard.writeText(dosageText);
+      toast("success", "تم نسخ نص الجرعة الدوائية");
+    } catch {
+      toast("info", "انسخ النص يدوياً من المعاينة.");
+    }
+  };
+
+  const printDosageLabel = () => {
+    openHtmlPrintPreview(
+      buildDosageLabelPrintHtml({
+        companyName: company.name,
+        textAr: dosageText,
+        patientName: insPatient.trim(),
+        date: today,
+      }),
+    );
+  };
 
   const [bonPaid, setBonPaid] = useState("10");
   const [bonFree, setBonFree] = useState("2");
@@ -664,8 +789,21 @@ export function HealthOpsManager() {
         <div className="flex flex-wrap items-center gap-2">
           {businessProfile.features.pos && (
             <Link href="/pos" className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-xs font-bold text-navy-900 hover:bg-surface-2">
-              <HeartPulse size={14} className="text-emerald-600" /> شاشة الصرف / الاستقبال
+              <HeartPulse size={14} className="text-ok" /> شاشة الصرف / الاستقبال
             </Link>
+          )}
+          {businessProfile.id === "pharmacy" && (
+            <>
+              <Link href="/items" className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-xs font-bold text-navy-900 hover:bg-surface-2">
+                <Package size={14} className="text-accent" /> الأدوية والباركود
+              </Link>
+              <Link href="/purchases" className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-xs font-bold text-navy-900 hover:bg-surface-2">
+                <ShoppingCart size={14} className="text-indigo" /> توريد الأدوية
+              </Link>
+              <Link href="/parties" className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-xs font-bold text-navy-900 hover:bg-surface-2">
+                <Users size={14} className="text-warn" /> العملاء وشركات التأمين
+              </Link>
+            </>
           )}
           {businessProfile.features.quotes && (
             <Link href="/quotes" className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-xs font-bold text-navy-900 hover:bg-surface-2">
@@ -702,118 +840,228 @@ export function HealthOpsManager() {
       {/* TAB: PHARMACY BATCHES (FEFO) + SMART ALTERNATIVES                 */}
       {/* ================================================================= */}
       {currentTab === "pharma_batches" && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.05fr_0.95fr]">
-          <div className="surface-card space-y-4 p-4 sm:p-5">
-            <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
-              <Pill size={16} className="text-emerald-600" /> بطاقة الدواء والدفعات (ترتيب FEFO التلقائي)
-            </h2>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              <Field label="الاسم التجاري"><input value={dTrade} onChange={(e) => setDTrade(e.target.value)} placeholder="أموكسيل 500" className={inputCls} /></Field>
-              <Field label="المادة الفعالة (العلمي)"><input value={dSci} onChange={(e) => setDSci(e.target.value)} placeholder="Amoxicillin" className={inputCls} /></Field>
-              <Field label="التركيز"><input value={dStrength} onChange={(e) => setDStrength(e.target.value)} placeholder="500mg" className={inputCls} /></Field>
-              <Field label="الشكل الصيدلاني">
-                <select value={dForm} onChange={(e) => setDForm(e.target.value as DosageForm)} className={inputCls}>
-                  {["أقراص", "كبسولات", "شراب", "أمبول", "مرهم", "قطرة", "بخاخ", "لبوس", "محلول وريدي"].map((f) => <option key={f} value={f}>{f}</option>)}
-                </select>
-              </Field>
-              <Field label="الشركة المصنعة"><input value={dMaker} onChange={(e) => setDMaker(e.target.value)} className={inputCls} /></Field>
-              <Field label="موقع الرف / الثلاجة"><input value={dShelf} onChange={(e) => setDShelf(e.target.value)} className={inputCls} /></Field>
-              <Field label="رقم التشغيلة (Batch)"><input value={dBatch} onChange={(e) => setDBatch(e.target.value)} placeholder="LOT-26-01" className={`${inputCls} num`} /></Field>
-              <Field label="تاريخ الانتهاء"><input type="date" value={dExpiry} onChange={(e) => setDExpiry(e.target.value)} className={inputCls} /></Field>
-              <Field label="الكمية / الوحدة">
-                <div className="flex gap-1.5">
-                  <input type="number" min="0" value={dQty} onChange={(e) => setDQty(e.target.value)} className={`${inputCls} num w-20`} />
-                  <select value={dUnit} onChange={(e) => setDUnit(e.target.value)} className={inputCls}>
-                    <option value="علبة">علبة</option>
-                    <option value="شريط">شريط</option>
-                    <option value="حبة">حبة</option>
-                    <option value="أمبول">أمبول</option>
-                  </select>
-                </div>
-              </Field>
-              <Field label="سعر الوحدة" className="sm:col-span-3">
-                <input type="number" min="0" value={dPrice} onChange={(e) => setDPrice(e.target.value)} className={`${inputCls} num max-w-[200px]`} />
-              </Field>
-            </div>
-            <Btn variant="primary" onClick={addDrugBatch} className="btn-3d-primary w-full justify-center">
-              <Plus size={15} /> إضافة دفعة دواء جديدة
-            </Btn>
+        <div className="space-y-4">
+          {/* Batch KPI Summary Row */}
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+            <SummaryTile
+              label="منتهي الصلاحية"
+              value={`${batchSummary.expiredCount} (${money(batchSummary.expiredValue)})`}
+              tone={batchSummary.expiredCount > 0 ? "bad" : "ok"}
+            />
+            <SummaryTile
+              label="قريب الانتهاء (≤ 90ي)"
+              value={`${batchSummary.soonCount} (${money(batchSummary.soonValue)})`}
+              tone={batchSummary.soonCount > 0 ? "amber" : "ok"}
+            />
+            <SummaryTile
+              label="أصناف ثلاجة (2°–8°م)"
+              value={`${batchSummary.coldChainCount} دفعة`}
+              tone="indigo"
+            />
+            <SummaryTile
+              label="إجمالي الدفعات / القيمة"
+              value={`${batchSummary.totalBatches} (${money(batchSummary.totalValue)})`}
+              tone="blue"
+            />
+          </div>
 
-            <div className="space-y-2 border-t border-line pt-3">
-              <div className="flex items-center justify-between text-xs font-bold text-navy-900">
-                <span>ترتيب الصرف FEFO (الأقرب انتهاءً أولاً)</span>
-                <span className="num text-muted">{fefoBatches.length} دفعة</span>
-              </div>
-              {fefoBatches.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-line p-5 text-center text-xs text-muted">
-                  أضف أول دواء لتفعيل تنبيهات الصلاحية وترتيب الصرف FEFO.
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.08fr_0.92fr]">
+            <div className="surface-card space-y-4 p-4 sm:p-5">
+              <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
+                <Pill size={16} className="text-ok" /> بطاقة الدواء والدفعات (ترتيب FEFO التلقائي)
+              </h2>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <Field label="الاسم التجاري"><input value={dTrade} onChange={(e) => setDTrade(e.target.value)} placeholder="أموكسيل 500" className={inputCls} /></Field>
+                <Field label="المادة الفعالة (العلمي)"><input value={dSci} onChange={(e) => setDSci(e.target.value)} placeholder="Amoxicillin" className={inputCls} /></Field>
+                <Field label="التركيز"><input value={dStrength} onChange={(e) => setDStrength(e.target.value)} placeholder="500mg" className={inputCls} /></Field>
+                <Field label="الشكل الصيدلاني">
+                  <select value={dForm} onChange={(e) => setDForm(e.target.value as DosageForm)} className={inputCls}>
+                    {["أقراص", "كبسولات", "شراب", "أمبول", "مرهم", "قطرة", "بخاخ", "لبوس", "محلول وريدي"].map((f) => <option key={f} value={f}>{f}</option>)}
+                  </select>
+                </Field>
+                <Field label="الشركة المصنعة"><input value={dMaker} onChange={(e) => setDMaker(e.target.value)} className={inputCls} /></Field>
+                <Field label="موقع الرف / الثلاجة"><input value={dShelf} onChange={(e) => setDShelf(e.target.value)} className={inputCls} /></Field>
+                <Field label="رقم التشغيلة (Batch)"><input value={dBatch} onChange={(e) => setDBatch(e.target.value)} placeholder="LOT-26-01" className={`${inputCls} num`} /></Field>
+                <Field label="تاريخ الانتهاء"><input type="date" value={dExpiry} onChange={(e) => setDExpiry(e.target.value)} className={inputCls} /></Field>
+                <Field label="الكمية / الوحدة">
+                  <div className="flex gap-1.5">
+                    <input type="number" min="0" value={dQty} onChange={(e) => setDQty(e.target.value)} className={`${inputCls} num w-20`} />
+                    <select value={dUnit} onChange={(e) => setDUnit(e.target.value)} className={inputCls}>
+                      {unitOptions.map((u) => <option key={u} value={u}>{u}</option>)}
+                    </select>
+                  </div>
+                </Field>
+                <Field label="سعر الوحدة">
+                  <input type="number" min="0" value={dPrice} onChange={(e) => setDPrice(e.target.value)} className={`${inputCls} num`} />
+                </Field>
+                <div className="flex items-end sm:col-span-2">
+                  <label className="flex h-10 w-full cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface-2/60 px-3 text-xs font-bold text-navy-900">
+                    <input
+                      type="checkbox"
+                      checked={dColdChain}
+                      onChange={(e) => setDColdChain(e.target.checked)}
+                      className="h-4 w-4 accent-accent"
+                    />
+                    <Snowflake size={14} className="text-accent" />
+                    <span>دواء ثلاجة / سلسلة تبريد (2°–8°م)</span>
+                  </label>
                 </div>
-              ) : (
-                <div className="max-h-72 space-y-2 overflow-y-auto scroll-thin pe-1">
-                  {fefoBatches.map((b) => {
-                    const exp = classifyExpiryStatus(b.expiryDate, today);
-                    return (
-                      <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-2/40 p-3 text-xs">
-                        <div className="min-w-0">
-                          <div className="font-bold text-navy-900">{b.tradeName} <span className="text-[11px] text-muted">({b.dosageForm} • {b.strength})</span></div>
-                          <div className="text-[11px] text-sub">
-                            العلمي: <span className="font-semibold">{b.scientificName}</span> • تشغيلة: <span className="num">{b.batchNo}</span> • {b.shelfLocation}
+              </div>
+              <Btn variant="primary" onClick={addDrugBatch} className="btn-3d-primary w-full justify-center">
+                <Plus size={15} /> إضافة دفعة دواء جديدة
+              </Btn>
+
+              <div className="space-y-2.5 border-t border-line pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-navy-900">
+                  <span>ترتيب الصرف FEFO (الأقرب انتهاءً أولاً)</span>
+                  <span className="num text-muted">{filteredBatches.length} / {fefoBatches.length} دفعة</span>
+                </div>
+
+                {/* Filter chips & search */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {([
+                    ["all", "الكل"],
+                    ["expired", `منتهي (${batchSummary.expiredCount})`],
+                    ["soon", `قريب ≤ 90ي (${batchSummary.soonCount})`],
+                    ["cold", `ثلاجة (${batchSummary.coldChainCount})`],
+                    ["inventory", "من المخزون"],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setBatchFilter(key)}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                        batchFilter === key
+                          ? "border-accent bg-accent text-accent-ink"
+                          : "border-line bg-surface-2/60 text-sub hover:text-navy-900"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative">
+                  <Search size={14} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-muted" />
+                  <input
+                    value={batchSearch}
+                    onChange={(e) => setBatchSearch(e.target.value)}
+                    placeholder="ابحث بالاسم التجاري أو العلمي أو رقم التشغيلة..."
+                    className={`${inputCls} ps-8 text-xs`}
+                  />
+                </div>
+
+                {filteredBatches.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-line p-5 text-center text-xs text-muted">
+                    {fefoBatches.length === 0
+                      ? "أضف أول دواء أو سجّل أصنافاً بتاريخ انتهاء في شاشة الأدوية والباركود لتفعيل ترتيب FEFO تلقائياً."
+                      : "لا توجد دفعات تطابق الفلتر أو البحث الحالي."}
+                  </div>
+                ) : (
+                  <div className="max-h-80 space-y-2 overflow-y-auto scroll-thin pe-1">
+                    {filteredBatches.slice(0, 60).map((b) => {
+                      const exp = classifyExpiryStatus(b.expiryDate, today);
+                      return (
+                        <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-2/40 p-3 text-xs">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-navy-900">
+                              <span>{b.tradeName}</span>
+                              {b.strength && <span className="text-[11px] text-muted">({b.dosageForm} • {b.strength})</span>}
+                              {b.coldChain && (
+                                <Badge tone="blue"><Snowflake size={10} className="inline me-0.5" />ثلاجة</Badge>
+                              )}
+                              {b.source === "inventory" && (
+                                <Link href="/items" className="inline-flex">
+                                  <Badge tone="gray">من المخزون</Badge>
+                                </Link>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-sub">
+                              العلمي: <span className="font-semibold">{b.scientificName}</span> • تشغيلة: <span className="num">{b.batchNo}</span> • {b.shelfLocation}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="num text-[11px] font-bold">{b.quantity} {b.unit}</span>
+                            <Badge tone={exp.status === "expired" ? "red" : exp.status === "expiring_soon" ? "amber" : "green"}>
+                              {exp.status === "expired" ? "منتهي الصلاحية" : exp.status === "expiring_soon" ? `قريب (${exp.daysRemaining}ي)` : b.expiryDate}
+                            </Badge>
+                            {exp.status === "expired" && b.quantity > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => writeOffExpiredBatch(b)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-bad-border bg-bad-soft px-2 py-1 text-[10px] font-bold text-bad hover:opacity-90"
+                              >
+                                <AlertTriangle size={11} /> تسجيل تالف
+                              </button>
+                            )}
+                            {b.source !== "inventory" && (
+                              <button
+                                type="button"
+                                aria-label={`حذف دفعة ${b.tradeName}`}
+                                onClick={() => persist({ ...state, drugBatches: state.drugBatches.filter((x) => x.id !== b.id) })}
+                                className="p-1 text-bad hover:opacity-80"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span className="num text-[11px] font-bold">{b.quantity} {b.unit}</span>
-                          <Badge tone={exp.status === "expired" ? "red" : exp.status === "expiring_soon" ? "amber" : "green"}>
-                            {exp.status === "expired" ? "منتهي الصلاحية" : exp.status === "expiring_soon" ? `قريب (${exp.daysRemaining}ي)` : b.expiryDate}
-                          </Badge>
-                          <button type="button" onClick={() => persist({ ...state, drugBatches: state.drugBatches.filter((x) => x.id !== b.id) })} className="text-bad"><Trash2 size={13} /></button>
+                      );
+                    })}
+                    {filteredBatches.length > 60 && (
+                      <div className="text-center text-[11px] text-muted">
+                        يُعرض أول 60 دفعة من أصل {filteredBatches.length}. استخدم البحث لتصفية النتائج.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="surface-card space-y-4 p-4 sm:p-5">
+              <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
+                <Sparkles size={16} className="text-accent" /> محرك البدائل الذكي (المادة الفعالة)
+              </h2>
+              <p className="text-xs text-muted">يبحث تلقائياً في الدفعات اليدوية وأصناف المخزون المسجّلة لإظهار البدائل المتوفرة غير المنتهية مرتبة حسب FEFO.</p>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <Field label="المادة الفعالة (مثال: Amoxicillin)">
+                  <input value={altQuery} onChange={(e) => setAltQuery(e.target.value)} placeholder="اكتب الاسم العلمي..." className={inputCls} />
+                </Field>
+                <Field label="التركيز (اختياري)">
+                  <input value={altStrength} onChange={(e) => setAltStrength(e.target.value)} placeholder="500mg" className={inputCls} />
+                </Field>
+              </div>
+              {altQuery.trim() ? (
+                alternatives.length > 0 ? (
+                  <div className="space-y-2">
+                    {alternatives.map((a) => (
+                      <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ok-border bg-ok-soft/50 p-3 text-xs">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 font-extrabold text-navy-900">
+                            <span>{a.tradeName}</span>
+                            {a.strength && <span>— {a.strength}</span>}
+                            {a.coldChain && <Badge tone="blue">ثلاجة</Badge>}
+                            {a.source === "inventory" && <Badge tone="gray">المخزون</Badge>}
+                          </div>
+                          <div className="text-[11px] text-sub">{a.dosageForm} • {a.manufacturer || "—"} • {a.shelfLocation}</div>
+                        </div>
+                        <div className="text-end">
+                          <div className="num font-extrabold text-ok">{money(a.unitPrice)}</div>
+                          <div className="num text-[10px] text-muted">{a.quantity} {a.unit} • {a.expiryDate}</div>
                         </div>
                       </div>
-                    );
-                  })}
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-warn-border bg-warn-soft p-4 text-center text-xs text-warn">
+                    لا توجد بدائل متوفرة وسليمة الصلاحية لهذه المادة حالياً.
+                  </div>
+                )
+              ) : (
+                <div className="rounded-xl border border-dashed border-line p-6 text-center text-xs text-muted">
+                  أدخل المادة الفعالة أعلاه لاقتراح البدائل الفورية للمريض.
                 </div>
               )}
             </div>
-          </div>
-
-          <div className="surface-card space-y-4 p-4 sm:p-5">
-            <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
-              <Sparkles size={16} className="text-accent" /> محرك البدائل الذكي (المادة الفعالة)
-            </h2>
-            <p className="text-xs text-muted">ابحث بالاسم العلمي لإظهار كافة البدائل المتوفرة غير المنتهية مرتبة حسب الأقرب انتهاءً (FEFO).</p>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <Field label="المادة الفعالة (مثال: Amoxicillin)">
-                <input value={altQuery} onChange={(e) => setAltQuery(e.target.value)} placeholder="اكتب الاسم العلمي..." className={inputCls} />
-              </Field>
-              <Field label="التركيز (اختياري)">
-                <input value={altStrength} onChange={(e) => setAltStrength(e.target.value)} placeholder="500mg" className={inputCls} />
-              </Field>
-            </div>
-            {altQuery.trim() ? (
-              alternatives.length > 0 ? (
-                <div className="space-y-2">
-                  {alternatives.map((a) => (
-                    <div key={a.id} className="flex items-center justify-between gap-2 rounded-xl border border-ok-border bg-ok-soft/50 p-3 text-xs">
-                      <div>
-                        <div className="font-extrabold text-navy-900">{a.tradeName} — {a.strength}</div>
-                        <div className="text-[11px] text-sub">{a.dosageForm} • {a.manufacturer || "—"} • {a.shelfLocation}</div>
-                      </div>
-                      <div className="text-end">
-                        <div className="num font-extrabold text-ok">{money(a.unitPrice)}</div>
-                        <div className="num text-[10px] text-muted">{a.quantity} {a.unit} • {a.expiryDate}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="rounded-xl border border-warn-border bg-warn-soft p-4 text-center text-xs text-warn">
-                  لا توجد بدائل متوفرة وسليمة الصلاحية لهذه المادة حالياً.
-                </div>
-              )
-            ) : (
-              <div className="rounded-xl border border-dashed border-line p-6 text-center text-xs text-muted">
-                أدخل المادة الفعالة أعلاه لاقتراح البدائل الفورية للمريض.
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -830,7 +1078,29 @@ export function HealthOpsManager() {
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <Field label="الدواء / الوصفة"><input value={insDrug} onChange={(e) => setInsDrug(e.target.value)} placeholder="وصفة طبية" className={inputCls} /></Field>
               <Field label="اسم المريض"><input value={insPatient} onChange={(e) => setInsPatient(e.target.value)} className={inputCls} /></Field>
-              <Field label="شركة التأمين / الجهة"><input value={insComp} onChange={(e) => setInsComp(e.target.value)} className={inputCls} /></Field>
+              <Field label="ربط بحساب شركة التأمين (ذمم 1121)" className="sm:col-span-2">
+                <select
+                  value={insPartyId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setInsPartyId(id);
+                    const found = customerParties.find((p) => p.id === id);
+                    if (found) setInsComp(found.name);
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">— بدون ربط (تسجيل يدوي) —</option>
+                  {customerParties.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+                <div className="mt-1 text-[10px] text-muted">
+                  {selectedInsParty
+                    ? `سيُرحَّل نصيب التأمين مباشرة على ذمم «${selectedInsParty.name}» (حساب 1121).`
+                    : "عند اختيار حساب عميل/شركة تأمين يُرحَّل نصيب التأمين كذمة مدينة (1121) بدلاً من الصندوق (1101)."}
+                </div>
+              </Field>
+              <Field label="اسم شركة التأمين / الجهة"><input value={insComp} onChange={(e) => setInsComp(e.target.value)} className={inputCls} /></Field>
               <Field label="إجمالي الفاتورة"><input type="number" min="0" value={insTotal} onChange={(e) => setInsTotal(e.target.value)} className={`${inputCls} num`} /></Field>
               <Field label="نسبة تحمل المريض (%)" className="sm:col-span-2">
                 <input type="number" min="0" max="100" value={insCopayPct} onChange={(e) => setInsCopayPct(e.target.value)} className={`${inputCls} num max-w-[160px]`} />
@@ -847,7 +1117,25 @@ export function HealthOpsManager() {
 
           <div className="space-y-4">
             <div className="surface-card space-y-3 p-4 sm:p-5">
-              <h2 className="text-sm font-extrabold text-navy-900">ملصق الجرعة الدوائية</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-extrabold text-navy-900">ملصق الجرعة الدوائية</h2>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={copyDosageLabel}
+                    className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-ink hover:bg-surface-2"
+                  >
+                    <Copy size={12} /> نسخ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={printDosageLabel}
+                    className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-accent hover:bg-surface-2"
+                  >
+                    <Printer size={12} /> طباعة الملصق
+                  </button>
+                </div>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <Field label="اسم الدواء"><input value={lblDrug} onChange={(e) => setLblDrug(e.target.value)} className={`${inputCls} h-8 text-xs`} /></Field>
                 <Field label="الجرعة"><input value={lblDose} onChange={(e) => setLblDose(e.target.value)} className={`${inputCls} h-8 text-xs`} /></Field>
@@ -868,7 +1156,15 @@ export function HealthOpsManager() {
             </div>
 
             <div className="surface-card space-y-3 p-4 sm:p-5">
-              <h2 className="text-sm font-extrabold text-navy-900">حاسبة البونص لمخازن الأدوية (الجملة)</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-extrabold text-navy-900">حاسبة البونص لمخازن الأدوية (الجملة)</h2>
+                <Link
+                  href="/purchases"
+                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-accent hover:bg-surface-2"
+                >
+                  <ShoppingCart size={12} /> تسجيل فاتورة توريد
+                </Link>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 <Field label="المشترى"><input type="number" min="0" value={bonPaid} onChange={(e) => setBonPaid(e.target.value)} className={`${inputCls} num h-8 text-xs`} /></Field>
                 <Field label="المجاني (بونص)"><input type="number" min="0" value={bonFree} onChange={(e) => setBonFree(e.target.value)} className={`${inputCls} num h-8 text-xs`} /></Field>
@@ -882,7 +1178,7 @@ export function HealthOpsManager() {
             </div>
           </div>
           <div className="lg:col-span-2">
-            <PharmacySafetyPanel companyId={activeCompanyId} today={today} toast={toast} />
+            <PharmacySafetyPanel companyId={activeCompanyId} companyName={company.name} today={today} toast={toast} />
           </div>
         </div>
       )}
@@ -956,6 +1252,7 @@ export function HealthOpsManager() {
                           const pt = state.patients.find((p) => p.name === a.patientName);
                           const matchedDoc = emr.doctors.find((d) => d.name === a.doctorName);
                           setEmrPrefill({
+                            patientId: pt?.id,
                             patientName: a.patientName,
                             patientPhone: pt?.phone,
                             doctorName: a.doctorName,
@@ -984,10 +1281,11 @@ export function HealthOpsManager() {
 
       {currentTab === "clinic_emr" && (
         <IntegratedClinicEmrTab
-          key={emrPrefill ? `${emrPrefill.patientName}-${emrPrefill.department ?? ""}` : "emr-default"}
+          key={emrPrefill ? `${emrPrefill.patientId ?? emrPrefill.patientName}-${emrPrefill.department ?? ""}` : "emr-default"}
           companyId={activeCompanyId}
           companyName={company.name}
           emr={emr}
+          patients={state.patients}
           persistEmr={persistEmr}
           today={today}
           prefill={emrPrefill}

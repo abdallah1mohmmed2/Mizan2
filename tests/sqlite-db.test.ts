@@ -4,6 +4,7 @@ import { ALL_BUSINESS_PROFILE_LIST, BUSINESS_SECTOR_LIST } from "../src/lib/busi
 import { ALL_ITEMS } from "../src/lib/nav";
 import { SQLITE_TABLES_META } from "../src/lib/sqlite-schema";
 import {
+  READY_SQL_QUERIES,
   createEmptySqliteDb,
   getDbStatus,
   populateSqliteDatabase,
@@ -11,6 +12,12 @@ import {
   runReadOnlyQuery,
 } from "../src/lib/sqlite-db";
 import { ACCOUNTS, ITEMS, PARTIES } from "../src/lib/demo-data";
+import { DEFAULT_HEALTH_STATE, saveHealthState } from "../src/lib/healthcare-ops";
+import { DEFAULT_HOSPITALITY_STATE, saveHospitalityState } from "../src/lib/hospitality-ops";
+import { DEFAULT_CLINIC_EMR_STATE, saveClinicEmrState } from "../src/lib/clinic-emr";
+import { DEFAULT_MEDICAL_PRO_STATE, saveMedicalProState } from "../src/lib/medical-pro-suite";
+import { DEFAULT_STATIONS_PRO_STATE, saveStationsProState } from "../src/lib/stations-pro-suite";
+import { DEFAULT_CONSTRUCTION_PRO_STATE, saveConstructionProState } from "../src/lib/construction-pro-suite";
 
 test("SQLite schema creates exact 48 normalized tables with integrity ok and 3 views", async () => {
   const db = await createEmptySqliteDb();
@@ -167,3 +174,127 @@ test("SQLite items hydration records resolved activity_id for explicit, meta-tag
     db.close();
   }
 });
+
+test("SQLite hydration includes medical, stations, and construction pro stores in ops_records and state_json.proSuite", async () => {
+  const db = await createEmptySqliteDb();
+  try {
+    const storageData: Record<string, string> = {
+      "mizan-health-ops:primary": JSON.stringify({ patients: [{ id: "PT-1", name: "علي", phone: "777000111" }] }),
+      "mizan-medical-pro:primary": JSON.stringify({
+        controlledDrugs: [{ id: "CD-1", drugName: "ترامادول", status: "dispensed" }],
+      }),
+      "mizan-stations-ops:primary": JSON.stringify({ stations: [] }),
+      "mizan-stations-pro:primary": JSON.stringify({
+        tankCalibrations: [{ id: "TC-1", label: "خزان 1", status: "active" }],
+      }),
+      "mizan-construction-ops:primary": JSON.stringify({ trips: [] }),
+      "mizan-construction-pro:primary": JSON.stringify({
+        crusherAccounts: [{ id: "CR-1", crusherName: "كسارة جبلية", status: "open" }],
+      }),
+    };
+
+    populateSqliteDatabase(db, {
+      companies: [
+        {
+          id: "primary",
+          name: "شركة اختبار الملاحق",
+          baseCurrency: "YER",
+          createdAt: "2026-12-26T00:00:00Z",
+          snapshot: {
+            schemaVersion: 9,
+            accounts: ACCOUNTS,
+            parties: PARTIES,
+            items: ITEMS,
+            entries: [],
+            rates: { YER: 1, SAR: 530, USD: 2000 },
+            displayCur: "YER",
+            updatedAt: "2026-12-26T00:00:00Z",
+          },
+        },
+      ],
+      storage: { getItem: (k: string) => storageData[k] ?? null },
+      now: "2026-12-26T00:00:00Z",
+    });
+
+    const proRows = runReadOnlyQuery(
+      db,
+      "SELECT sector_id, collection_name, record_key FROM ops_records WHERE collection_name LIKE 'pro:%' ORDER BY sector_id, record_key",
+    );
+    assert.deepEqual(proRows.rows, [
+      ["construction_workshops", "pro:crusherAccounts", "CR-1"],
+      ["health_medical", "pro:controlledDrugs", "CD-1"],
+      ["stations_energy_water", "pro:tankCalibrations", "TC-1"],
+    ]);
+
+    for (const [table, proKey] of [
+      ["ops_health_medical", "controlledDrugs"],
+      ["ops_stations_energy", "tankCalibrations"],
+      ["ops_construction", "crusherAccounts"],
+    ] as const) {
+      const res = runReadOnlyQuery(db, `SELECT state_json FROM ${table} LIMIT 1`);
+      assert.equal(res.rows.length, 1);
+      const parsed = JSON.parse(String(res.rows[0][0]));
+      assert.ok(Array.isArray(parsed.proSuite?.[proKey]), `${table} should contain state_json.proSuite.${proKey}`);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("save*State functions return false on storage quota errors and true on success", () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const originalWarn = console.warn;
+  const store = new Map<string, string>();
+  let shouldThrow = false;
+
+  console.warn = () => {};
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (shouldThrow) throw new Error("QuotaExceededError");
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+
+  try {
+    assert.equal(saveHealthState("primary", DEFAULT_HEALTH_STATE), true);
+    assert.equal(saveHospitalityState("primary", DEFAULT_HOSPITALITY_STATE), true);
+    assert.equal(saveClinicEmrState("primary", DEFAULT_CLINIC_EMR_STATE), true);
+    assert.equal(saveMedicalProState("primary", DEFAULT_MEDICAL_PRO_STATE), true);
+    assert.equal(saveStationsProState("primary", DEFAULT_STATIONS_PRO_STATE), true);
+    assert.equal(saveConstructionProState("primary", DEFAULT_CONSTRUCTION_PRO_STATE), true);
+
+    shouldThrow = true;
+    assert.equal(saveHealthState("primary", DEFAULT_HEALTH_STATE), false);
+    assert.equal(saveHospitalityState("primary", DEFAULT_HOSPITALITY_STATE), false);
+    assert.equal(saveClinicEmrState("primary", DEFAULT_CLINIC_EMR_STATE), false);
+    assert.equal(saveMedicalProState("primary", DEFAULT_MEDICAL_PRO_STATE), false);
+    assert.equal(saveStationsProState("primary", DEFAULT_STATIONS_PRO_STATE), false);
+    assert.equal(saveConstructionProState("primary", DEFAULT_CONSTRUCTION_PRO_STATE), false);
+  } finally {
+    console.warn = originalWarn;
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test("SQLite query presets and database nav description consistently report 48 tables", () => {
+  const inventory = READY_SQL_QUERIES.find((q) => q.label.includes("جدول"));
+  assert.ok(inventory);
+  assert.match(inventory.label, /48/);
+  assert.doesNotMatch(inventory.label, /46/);
+
+  const dbNav = ALL_ITEMS.find((item) => item.slug === "database");
+  assert.ok(dbNav);
+  assert.match(dbNav.desc ?? "", /48/);
+  assert.doesNotMatch(dbNav.desc ?? "", /46/);
+});
+

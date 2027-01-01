@@ -594,14 +594,16 @@ export function loadClinicEmrState(companyId: string): ClinicEmrState {
   }
 }
 
-export function saveClinicEmrState(companyId: string, state: ClinicEmrState): void {
-  if (typeof window === "undefined") return;
+export function saveClinicEmrState(companyId: string, state: ClinicEmrState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(
       `${CLINIC_EMR_STORAGE_PREFIX}${companyId || "default"}`,
       JSON.stringify(state),
     );
-  } catch {
-    // ignore storage quota errors gracefully
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist clinic EMR state:", err);
+    return false;
   }
 }

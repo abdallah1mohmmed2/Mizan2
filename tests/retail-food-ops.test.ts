@@ -3,18 +3,26 @@ import assert from "node:assert/strict";
 import {
   buildQatCycleEntryInput,
   buildWasteEntryInput,
+  classifyExpiryItems,
   computeAmountFromWeight,
   computeBlendSummary,
   computeDisassemblyPlan,
   computeLoyaltyPoints,
+  computePriceMargin,
   computePromoDiscount,
   computeQatCycleSettlement,
   computeRepSettlement,
   computeWeightFromAmount,
   ean13CheckDigit,
+  findItemsMissingBarcode,
   generateInternalBarcode,
+  generateUniqueInternalBarcode,
   parseScaleBarcode,
 } from "../src/lib/retail-food-ops";
+import { BUSINESS_PROFILES, createStoredProfile, getNavLabel, resolveBusinessProfile } from "../src/lib/business-profiles";
+import { getSectionUiConfigById } from "../src/lib/section-ui-config";
+import { getAgriSafetyAlert } from "../src/lib/sector-deep-links";
+import { isNavSlugVisible } from "../src/lib/ui-visibility";
 
 function sumDrCr(lines: { dr: number; cr: number }[]) {
   const dr = Math.round(lines.reduce((s, l) => s + l.dr, 0) * 100) / 100;
@@ -237,5 +245,142 @@ describe("retail-food-ops: qat daily market cycle settlement", () => {
     assert.ok(entry);
     const totals = sumDrCr(entry.lines);
     assert.equal(totals.dr, totals.cr);
+  });
+});
+
+describe("grocery & provisions completeness", () => {
+  it("enables complete grocery features, units, categories, POS settings, and retail-ops nav", () => {
+    const grocery = BUSINESS_PROFILES.grocery;
+    assert.equal(grocery.features.barcode, true);
+    assert.equal(grocery.features.pos, true);
+    assert.equal(grocery.features.inventory, true);
+    assert.equal(grocery.features.expiryDates, true);
+    assert.equal(grocery.features.batchNumbers, true);
+    assert.equal(grocery.features.wasteTracking, true);
+    assert.equal(grocery.features.quickPriceBoard, true);
+    assert.equal(grocery.features.scaleBarcode, true);
+    assert.equal(grocery.features.sellByAmount, true);
+    assert.ok(grocery.defaultUnits.length >= 10);
+
+    const cfg = getSectionUiConfigById("grocery");
+    assert.ok(cfg.items.suggestedCategories.length >= 10);
+    assert.equal(cfg.pos.allowDecimalQty, true);
+    assert.equal(cfg.pos.showAmountToQtyCalc, true);
+    assert.equal(cfg.pos.showQuickStrip, true);
+    assert.equal(cfg.pos.showExpiryWarning, true);
+    assert.equal(cfg.pos.showAltUnitsHint, true);
+    assert.ok(cfg.pos.priceTiers.includes("تجزئة") && cfg.pos.priceTiers.includes("جملة"));
+
+    const resolved = resolveBusinessProfile(createStoredProfile("grocery"));
+    assert.equal(isNavSlugVisible("retail-ops", resolved, "simple"), true);
+    assert.equal(getNavLabel("retail-ops", "", resolved), "أدوات البقالة والصلاحية");
+  });
+
+  it("classifies expiry items accurately and values stock at risk", () => {
+    const items = [
+      { code: "G1", name: "لبن", unit: "علبة", cost: 500, price: 650, stock: 10 },
+      { code: "G2", name: "زبادي", unit: "علبة", cost: 200, price: 300, stock: 5 },
+      { code: "G3", name: "جبن", unit: "عبوة", cost: 1000, price: 1300, stock: 4 },
+      { code: "G4", name: "أرز", unit: "كيس", cost: 8000, price: 9000, stock: 2 },
+      { code: "G5", name: "مناديل", unit: "شدة", cost: 300, price: 400, stock: 20 },
+      { code: "G6", name: "معطل", unit: "حبة", cost: 100, price: 150, stock: 5, active: false },
+    ];
+    const meta = {
+      G1: { expiryDate: "2026-12-20", category: "ألبان" }, // expired (-10d)
+      G2: { expiryDate: "2027-01-03", category: "ألبان" }, // critical (+4d)
+      G3: { expiryDate: "2027-01-20", category: "أجبان" }, // soon (+21d)
+      G4: { expiryDate: "2027-06-01", category: "غذائيات" }, // ok
+      G6: { expiryDate: "2026-12-01" }, // inactive -> excluded
+    };
+    const res = classifyExpiryItems(items, meta, "2026-12-30", {
+      criticalDays: 7,
+      soonDays: 30,
+      balanceMap: { G1: 8, G2: 5, G3: 4, G4: 2 },
+    });
+    assert.equal(res.expired.length, 1);
+    assert.equal(res.expired[0].code, "G1");
+    assert.equal(res.expired[0].stock, 8);
+    assert.equal(res.expiredValue, 4000);
+    assert.equal(res.critical.length, 1);
+    assert.equal(res.critical[0].code, "G2");
+    assert.equal(res.criticalValue, 1000);
+    assert.equal(res.soon.length, 1);
+    assert.equal(res.soon[0].code, "G3");
+    assert.equal(res.soonValue, 4000);
+    assert.equal(res.ok.length, 1);
+    assert.equal(res.missingExpiry.length, 1);
+    assert.equal(res.missingExpiry[0].code, "G5");
+  });
+
+  it("computes price margins and loss alerts accurately", () => {
+    const good = computePriceMargin(100, 125);
+    assert.equal(good.marginAmount, 25);
+    assert.equal(good.marginPct, 25);
+    assert.equal(good.isLoss, false);
+
+    const loss = computePriceMargin(100, 90);
+    assert.equal(loss.marginAmount, -10);
+    assert.equal(loss.marginPct, -10);
+    assert.equal(loss.isLoss, true);
+
+    const zeroCost = computePriceMargin(0, 50);
+    assert.equal(zeroCost.marginPct, 100);
+    assert.equal(zeroCost.isLoss, false);
+  });
+
+  it("generates unique barcodes for missing items without collisions", () => {
+    const existing = new Set<string>([generateInternalBarcode("1")]);
+    const list = [
+      { code: "IT-1", barcode: "", active: true },
+      { code: "IT-2", barcode: "6281000000012", active: true },
+      { code: "IT-3", barcode: "   ", active: true },
+      { code: "IT-4", barcode: "", active: false },
+    ];
+    const missing = findItemsMissingBarcode(list);
+    assert.deepEqual(missing.map((m) => m.code), ["IT-1", "IT-3"]);
+
+    const b1 = generateUniqueInternalBarcode("1", existing, 0);
+    assert.ok(!existing.has(b1));
+    assert.equal(b1.length, 13);
+    existing.add(b1);
+    const b2 = generateUniqueInternalBarcode("1", existing, 1);
+    assert.ok(!existing.has(b2));
+    assert.notEqual(b1, b2);
+  });
+
+  it("attaches atomic stockOut document on waste entry when itemCode and warehouseId are supplied", () => {
+    const entry = buildWasteEntryInput({
+      date: "2026-12-30",
+      itemName: "حليب المراعي",
+      quantity: 3,
+      unit: "علبة",
+      unitCost: 500,
+      reason: "منتهي الصلاحية",
+      baseCurrency: "YER",
+      itemCode: "gr-001",
+      warehouseId: "wh-main",
+    });
+    assert.ok(entry?.document);
+    assert.equal(entry.document.kind, "stockOut");
+    assert.equal(entry.document.warehouseId, "wh-main");
+    assert.equal(entry.document.lines[0].itemCode, "GR-001");
+    assert.equal(entry.document.lines[0].quantity, 3);
+    assert.equal(entry.document.lines[0].costTotal, 1500);
+    const totals = sumDrCr(entry.lines);
+    assert.equal(totals.dr, 1500);
+    assert.equal(totals.cr, 1500);
+  });
+
+  it("detects meta.expiryDate in POS cart expiry alerts", () => {
+    const expired = getAgriSafetyAlert({ expiryDate: "2026-12-20" }, "2026-12-30");
+    assert.ok(expired);
+    assert.equal(expired.level, "danger");
+    assert.equal(expired.title, "منتهي الصلاحية");
+
+    const soon = getAgriSafetyAlert({ expiryDate: "2027-01-10" }, "2026-12-30");
+    assert.ok(soon);
+    assert.equal(soon.level, "warn");
+
+    assert.equal(getAgriSafetyAlert({ expiryDate: "2027-08-01" }, "2026-12-30"), null);
   });
 });

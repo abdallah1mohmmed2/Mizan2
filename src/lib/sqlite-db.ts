@@ -27,6 +27,7 @@ import {
 } from "./local-store";
 import {
   SECTOR_OPS_TABLE_MAP,
+  SECTOR_PRO_STORAGE_PREFIX,
   SQLITE_DDL,
   SQLITE_SCHEMA_VERSION,
   SQLITE_TABLES_META,
@@ -619,9 +620,35 @@ export function populateSqliteDatabase(
           });
         }
 
+        // Include companion Pro suite records (medical, stations, construction) when present.
+        const proPrefix = SECTOR_PRO_STORAGE_PREFIX[sectorId];
+        const proRaw = proPrefix && storage ? storage.getItem(`${proPrefix}${c.id}`) : null;
+        const proParsed = proRaw ? safeJsonParse<Record<string, unknown>>(proRaw) : null;
+        if (proParsed && typeof proParsed === "object") {
+          for (const [collectionName, value] of Object.entries(proParsed)) {
+            if (!Array.isArray(value)) continue;
+            value.forEach((row, idx) => {
+              if (!row || typeof row !== "object") return;
+              const obj = row as Record<string, unknown>;
+              const recordKey = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `pro-${collectionName}-${idx + 1}`;
+              const title = extractRecordTitle(obj, recordKey);
+              const status = typeof obj.status === "string" ? obj.status : typeof obj.stage === "string" ? obj.stage : "";
+              const amount = extractRecordAmount(obj);
+              const currency = typeof obj.currency === "string" ? obj.currency : baseCur;
+              const recordDate = extractRecordDate(obj);
+              db.run(
+                `INSERT OR REPLACE INTO ops_records (company_id, sector_id, collection_name, record_key, title, status, amount, currency, record_date, payload_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [c.id, sectorId, `pro:${collectionName}`, recordKey, title, status, amount, currency, recordDate, JSON.stringify(obj), now],
+              );
+              recordCount += 1;
+            });
+          }
+        }
+
+        const storedState = proParsed ? { ...parsed, proSuite: proParsed } : parsed;
         db.run(
           `INSERT OR REPLACE INTO "${map.table}" (company_id, state_json, record_count, updated_at) VALUES (?, ?, ?, ?)`,
-          [c.id, JSON.stringify(parsed), recordCount, now],
+          [c.id, JSON.stringify(storedState), recordCount, now],
         );
       }
 
@@ -924,7 +951,7 @@ export const READY_SQL_QUERIES: { id: string; label: string; sql: string }[] = [
   },
   {
     id: "tables",
-    label: "جرد الـ 46 جدولاً من sqlite_master",
+    label: "جرد الـ 48 جدولاً من sqlite_master",
     sql: "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name;",
   },
   {

@@ -92,6 +92,13 @@ test("pharmacy safety detects high-severity drug interactions, duplicate active 
   assert.equal(classifyPosExpiryDays("2026-12-01", "2026-12-27"), "expired");
   assert.equal(classifyPosExpiryDays("2027-02-01", "2026-12-27"), "soon");
   assert.equal(classifyPosExpiryDays("2028-01-01", "2026-12-27"), "ok");
+
+  const cardiacAlerts = checkDrugSafety([
+    { tradeName: "أوميبرازول 20", scientificName: "Omeprazole" },
+    { tradeName: "بلافيكس 75", scientificName: "Clopidogrel" },
+  ]);
+  assert.ok(cardiacAlerts.some((a) => a.kind === "interaction" && a.severity === "high"));
+  assert.ok(checkDrugSafety([{ tradeName: "Azithromycin" }, { tradeName: "Warfarin" }]).some((a) => a.severity === "high"));
 });
 
 test("lab evaluation flags low/high/critical values, delta check swings, and generates deterministic barcodes", () => {

@@ -339,9 +339,9 @@ export function PendingRxDispatchBar({
   };
 
   return (
-    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs space-y-1.5">
+    <div className="rounded-xl border border-ok-border bg-ok-soft/70 p-2.5 text-xs space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1 font-extrabold text-emerald-900">
+        <span className="inline-flex items-center gap-1 font-extrabold text-ok">
           <Pill size={14} /> روشتات واردة من العيادات جاهزة للصرف ({pending.length})
         </span>
       </div>
@@ -349,7 +349,7 @@ export function PendingRxDispatchBar({
         {pending.slice(0, 8).map(({ order, visit }) => (
           <div
             key={order.id}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[11px]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-ok-border bg-surface px-2 py-1 text-[11px]"
           >
             <button
               type="button"
@@ -359,7 +359,7 @@ export function PendingRxDispatchBar({
                   `صرف روشتة للمريض ${visit?.patientName || "—"} (${order.details.title} ${order.details.dose || ""})`,
                 )
               }
-              className="font-bold text-navy-900 hover:text-emerald-700"
+              className="font-bold text-ink hover:text-ok"
             >
               {visit?.patientName || "مراجع"}: {order.details.title}
             </button>
@@ -367,7 +367,7 @@ export function PendingRxDispatchBar({
               type="button"
               onClick={() => markDispensed(order.id)}
               title="تحديد كمصروف"
-              className="inline-flex items-center gap-0.5 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700"
+              className="inline-flex items-center gap-0.5 rounded bg-ok px-1.5 py-0.5 text-[10px] font-bold text-white hover:opacity-90"
             >
               <CheckCircle2 size={10} /> صرف
             </button>

@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle, Blocks, CheckCircle2, ChevronLeft, ChevronRight, FileSpreadsheet,
-  Hammer, HardHat, Layers, Paintbrush, Plus, Printer, RotateCcw, Ruler,
-  Trash2, Truck, Undo2, Users, Wallet, Wrench,
+  Hammer, HardHat, Layers, Package, Paintbrush, Plus, Printer, RotateCcw, Ruler,
+  Search, ShoppingCart, Trash2, Truck, Undo2, Users, Wallet, Wrench,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, Field, Modal, inputCls, printModal } from "@/components/ui/ui";
@@ -30,6 +30,7 @@ import {
   buildBreakageEntryInput,
   buildSurplusReturnEntryInput,
   buildTripRevenueEntryInput,
+  buildVehicleExpenseEntryInput,
   checkShadeMismatch,
   computeCeramicCartonOrder,
   computeDriverWage,
@@ -54,6 +55,7 @@ import {
 import {
   buildCustodyExpenseEntry,
   buildCustodyStatementHtml,
+  buildDispatchSlipHtml,
   buildIpcCertificateHtml,
   buildPaintLabelHtml,
   buildPrepaidAdvanceEntry,
@@ -62,6 +64,8 @@ import {
   buildWorkshopJobSheetHtml,
   buildWorkshopQuoteReceiptHtml,
   deductCartonsFromLot,
+  loadConstructionProState,
+  summarizeBuildingMaterialsOps,
 } from "@/lib/construction-pro-suite";
 
 type TabId = "materials" | "plumbing_paint" | "workshop" | "ceramic" | "contracting";
@@ -117,6 +121,11 @@ export function ConstructionOpsManager() {
     () => parties.filter((p) => p.kind === "customer" && p.active !== false),
     [parties],
   );
+  const supplierParties = useMemo(
+    () => parties.filter((p) => p.kind === "supplier" && p.active !== false),
+    [parties],
+  );
+  const [proRev, setProRev] = useState(0);
 
   const [state, setState] = useState<ConstructionOpsState>(() => loadConstructionState(activeCompanyId));
   useEffect(() => {
@@ -124,9 +133,11 @@ export function ConstructionOpsManager() {
     return () => window.clearTimeout(t);
   }, [activeCompanyId]);
 
-  const persist = (next: ConstructionOpsState) => {
-    setState(next);
-    saveConstructionState(activeCompanyId, next);
+  const persist = (next: ConstructionOpsState): boolean => {
+    const ok = saveConstructionState(activeCompanyId, next);
+    if (ok) setState(next);
+    else toast("error", "تعذر حفظ بيانات البناء محلياً (قد تكون مساحة التخزين ممتلئة).");
+    return ok;
   };
 
   const visibleTabs = useMemo(() => {
@@ -182,6 +193,14 @@ export function ConstructionOpsManager() {
   const [poCur, setPoCur] = useState<CurCode>("YER");
   const [poPaid, setPoPaid] = useState("");
   const [deliverQtyMap, setDeliverQtyMap] = useState<Record<string, string>>({});
+  const [deliverPlateMap, setDeliverPlateMap] = useState<Record<string, string>>({});
+  const [tripPlateFilter, setTripPlateFilter] = useState("");
+  const [poStatusFilter, setPoStatusFilter] = useState<"all" | "open" | "done">("all");
+
+  const fmtTripCur = (amount: number, cur?: CurCode) =>
+    !cur || cur === company.baseCurrency
+      ? money(amount)
+      : `${round2(amount).toLocaleString("en-US")} ${cur}`;
 
   const uniquePlates = useMemo(() => {
     const s = new Set<string>();
@@ -189,6 +208,31 @@ export function ConstructionOpsManager() {
     state.vehicleExpenses.forEach((e) => s.add(e.plateNo));
     return Array.from(s);
   }, [state.trips, state.vehicleExpenses]);
+
+  const filteredTrips = useMemo(() => {
+    const q = tripPlateFilter.trim().toLowerCase();
+    if (!q) return state.trips;
+    return state.trips.filter(
+      (t) =>
+        t.plateNo.toLowerCase().includes(q) ||
+        t.driverName.toLowerCase().includes(q) ||
+        t.material.toLowerCase().includes(q) ||
+        t.zoneOrDistance.toLowerCase().includes(q),
+    );
+  }, [state.trips, tripPlateFilter]);
+
+  const filteredPrepaidOrders = useMemo(() => {
+    if (poStatusFilter === "all") return state.prepaidOrders;
+    return state.prepaidOrders.filter((ord) => {
+      const done = computePartialDeliveryBalance(ord).completed;
+      return poStatusFilter === "done" ? done : !done;
+    });
+  }, [state.prepaidOrders, poStatusFilter]);
+
+  const materialsSummary = useMemo(() => {
+    void proRev;
+    return summarizeBuildingMaterialsOps(state, loadConstructionProState(activeCompanyId));
+  }, [state, activeCompanyId, proRev]);
 
   const addTrip = (postEntry: boolean) => {
     const rev = Number(trRev) || 0;
@@ -213,6 +257,7 @@ export function ConstructionOpsManager() {
       driverRate: Number(trDriverRate) || 0,
       driverWage: wage,
     };
+    let postedNo: string | undefined;
     if (postEntry) {
       const entry = buildTripRevenueEntryInput({
         date: today,
@@ -227,34 +272,71 @@ export function ConstructionOpsManager() {
         toast("error", res.errors[0] || "تعذر ترحيل القيد");
         return;
       }
-      toast("success", `تم تسجيل النقلة وترحيل القيد #${res.entry?.no ?? ""}`);
+      postedNo = res.entry?.no;
+    }
+    const saved = persist({ ...state, trips: [rec, ...state.trips] });
+    if (!saved) {
+      if (postedNo) {
+        toast("error", `تم ترحيل قيد النقلة #${postedNo} لكن تعذر حفظ سجل النقلة محلياً — يرجى مراجعة القيود وعدم تكرار الترحيل.`);
+      }
+      return;
+    }
+    if (postedNo) {
+      toast("success", `تم تسجيل النقلة وترحيل القيد #${postedNo}`);
     } else {
       toast("success", "تم حفظ النقلة في سجل الآلية.");
     }
-    persist({ ...state, trips: [rec, ...state.trips] });
     setTrDriver("");
     setTrRev("");
   };
 
-  const addVehicleExpense = () => {
+  const addVehicleExpense = (postEntry: boolean) => {
     const amt = Number(veAmt) || 0;
     if (!vePlate.trim() || amt <= 0) { toast("warn", "أدخل رقم اللوحة والمبلغ."); return; }
-    persist({
+    const desc = veDesc.trim() || VEHICLE_EXPENSE_LABELS[veCat];
+    let postedNo: string | undefined;
+    if (postEntry) {
+      const res = submitEntry(
+        buildVehicleExpenseEntryInput({
+          date: today,
+          plateNo: vePlate.trim(),
+          category: veCat,
+          desc: veDesc.trim() || undefined,
+          amount: amt,
+          cur: company.baseCurrency,
+        }),
+        "post",
+      );
+      if (!res.ok) {
+        toast("error", res.errors[0] || "تعذر ترحيل قيد مصروف الآلية.");
+        return;
+      }
+      postedNo = res.entry?.no;
+    }
+    const saved = persist({
       ...state,
       vehicleExpenses: [
-        { id: makeId("VE"), date: today, plateNo: vePlate.trim(), category: veCat, desc: veDesc.trim() || VEHICLE_EXPENSE_LABELS[veCat], amount: amt },
+        { id: makeId("VE"), date: today, plateNo: vePlate.trim(), category: veCat, desc, amount: amt },
         ...state.vehicleExpenses,
       ],
     });
+    if (!saved) {
+      if (postedNo) {
+        toast("error", `تم ترحيل قيد المصروف #${postedNo} لكن تعذر حفظ السجل محلياً — يرجى مراجعة القيود.`);
+      }
+      return;
+    }
+    if (postedNo) toast("success", `تم تسجيل مصروف الآلية وترحيل القيد #${postedNo}`);
+    else toast("success", "تم تسجيل مصروف الآلية في السجل فقط.");
     setVeDesc("");
     setVeAmt("");
-    toast("success", "تم تسجيل مصروف الآلية.");
   };
 
   const addPrepaidOrder = (postAdvance: boolean) => {
     const qty = Number(poQty) || 0;
     const paid = Number(poPaid) || 0;
     if (!poCustomer.trim() || qty <= 0) { toast("warn", "أدخل اسم العميل والكمية المدفوعة."); return; }
+    let postedNo: string | undefined;
     if (postAdvance && paid > 0) {
       const res = submitEntry(
         buildPrepaidAdvanceEntry({ date: today, customerName: poCustomer.trim(), material: poMaterial.trim() || "مواد بناء", amount: paid, cur: poCur }),
@@ -264,11 +346,9 @@ export function ConstructionOpsManager() {
         toast("error", res.errors[0] || "تعذر ترحيل قيد الدفعة المقدمة.");
         return;
       }
-      toast("success", `تم تسجيل الرصيد وترحيل قيد الدفعة المقدمة #${res.entry?.no ?? ""}`);
-    } else {
-      toast("success", "تم تسجيل رصيد تسليم جزئي جديد للعميل.");
+      postedNo = res.entry?.no ?? "";
     }
-    persist({
+    const saved = persist({
       ...state,
       prepaidOrders: [
         {
@@ -286,6 +366,17 @@ export function ConstructionOpsManager() {
         ...state.prepaidOrders,
       ],
     });
+    if (!saved) {
+      if (postedNo !== undefined) {
+        toast("error", `تم ترحيل قيد الدفعة المقدمة #${postedNo} لكن تعذر حفظ الرصيد محلياً — يرجى مراجعة القيود.`);
+      }
+      return;
+    }
+    if (postedNo !== undefined) {
+      toast("success", `تم تسجيل الرصيد وترحيل قيد الدفعة المقدمة #${postedNo}`);
+    } else {
+      toast("success", "تم تسجيل رصيد تسليم جزئي جديد للعميل.");
+    }
     setPoCustomer("");
     setPoPaid("");
   };
@@ -297,9 +388,9 @@ export function ConstructionOpsManager() {
     const bal = computePartialDeliveryBalance(ord);
     if (qty > bal.remainingQty) { toast("warn", `الكمية المطلوبة أكبر من المتبقي (${bal.remainingQty}).`); return; }
     const newDelivered = round2(ord.deliveredQty + qty);
-    const plateNo = trPlate.trim() || "استلام مباشر";
+    const plateNo = (deliverPlateMap[orderId] || "").trim() || "استلام مباشر";
     const nextBal = computePartialDeliveryBalance({ totalQtyPaid: ord.totalQtyPaid, deliveredQty: newDelivered });
-    persist({
+    const saved = persist({
       ...state,
       prepaidOrders: state.prepaidOrders.map((o) =>
         o.id === orderId
@@ -311,6 +402,7 @@ export function ConstructionOpsManager() {
           : o,
       ),
     });
+    if (!saved) return;
     appendPrintArchiveEntry(activeCompanyId, {
       kind: "partial_delivery",
       subjectName: ord.customerName,
@@ -336,6 +428,7 @@ export function ConstructionOpsManager() {
       { name: ord.material, delta: -qty, label: `تسليم جزئي للعميل ${ord.customerName}` },
     ]);
     setDeliverQtyMap((prev) => ({ ...prev, [orderId]: "" }));
+    setDeliverPlateMap((prev) => ({ ...prev, [orderId]: "" }));
     toast(
       "success",
       `تم خصم ${qty} ${ord.unit} من رصيد ${ord.customerName} وحفظ سند التسليم بالأرشيف.`,
@@ -790,11 +883,27 @@ export function ConstructionOpsManager() {
             <HardHat className="h-6 w-6" />
           </div>
           <div>
-            <h1 className="text-lg font-extrabold text-slate-900">{businessProfile.name}</h1>
-            <p className="text-xs text-slate-500">{activeTabMeta.desc}</p>
+            <h1 className="text-lg font-extrabold text-navy-900">{businessProfile.name}</h1>
+            <p className="text-xs text-muted">{activeTabMeta.desc}</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {businessProfile.id === "building_materials" && (
+            <>
+              <Link href="/pos" className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink shadow-[0_2px_8px_-3px_rgba(15,23,42,0.08)] transition hover:bg-surface-2">
+                <ShoppingCart className="h-3.5 w-3.5" /> شاشة البيع
+              </Link>
+              <Link href="/items" className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink shadow-[0_2px_8px_-3px_rgba(15,23,42,0.08)] transition hover:bg-surface-2">
+                <Package className="h-3.5 w-3.5" /> مواد البناء والردود
+              </Link>
+              <Link href="/purchases" className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink shadow-[0_2px_8px_-3px_rgba(15,23,42,0.08)] transition hover:bg-surface-2">
+                <Truck className="h-3.5 w-3.5" /> مشتريات وتوريد
+              </Link>
+              <Link href="/parties" className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink shadow-[0_2px_8px_-3px_rgba(15,23,42,0.08)] transition hover:bg-surface-2">
+                <Users className="h-3.5 w-3.5" /> المقاولون والكسارات
+              </Link>
+            </>
+          )}
           {showHeaderMetering && (
             <Link href="/metering" className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink shadow-[0_2px_8px_-3px_rgba(15,23,42,0.08)] transition hover:bg-surface-2">
               <Ruler className="h-3.5 w-3.5" /> التمتير
@@ -839,6 +948,34 @@ export function ConstructionOpsManager() {
       {/* ==================== TAB 1: BUILDING MATERIALS ==================== */}
       {currentTab === "materials" && (
         <div className="space-y-5">
+          {/* 4 Live KPI Summary Tiles */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="surface-card space-y-1 p-4">
+              <div className="text-[11px] font-semibold text-muted">إجمالي إيراد النقلات ({materialsSummary.totalTrips})</div>
+              <div className="num text-lg font-black text-accent">{money(materialsSummary.totalRevenue)}</div>
+            </div>
+            <div className="surface-card space-y-1 p-4">
+              <div className="text-[11px] font-semibold text-muted">صافي ربح القلابات</div>
+              <div className={`num text-lg font-black ${materialsSummary.netFleetProfit >= 0 ? "text-ok" : "text-bad"}`}>
+                {money(materialsSummary.netFleetProfit)}
+              </div>
+            </div>
+            <div className="surface-card space-y-1 p-4">
+              <div className="text-[11px] font-semibold text-muted">مستحقات السائقين غير المصروفة</div>
+              <div className={`num text-lg font-black ${materialsSummary.unpaidDriverBalance > 0 ? "text-warn" : "text-ok"}`}>
+                {money(materialsSummary.unpaidDriverBalance)}
+              </div>
+            </div>
+            <div className="surface-card space-y-1 p-4">
+              <div className="text-[11px] font-semibold text-muted">
+                طلبات جزئية مفتوحة: <strong className="num text-navy-900">{materialsSummary.openPrepaidOrders}</strong>
+              </div>
+              <div className="text-[11px] text-sub">
+                ذمم الكسارات: <strong className={`num ${materialsSummary.totalCrusherDue > 0 ? "text-warn" : "text-ok"}`}>{money(materialsSummary.totalCrusherDue)}</strong>
+              </div>
+            </div>
+          </div>
+
           {uniquePlates.length > 0 ? (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
               {uniquePlates.map((plate) => {
@@ -846,22 +983,22 @@ export function ConstructionOpsManager() {
                 return (
                   <div key={plate} className="surface-card space-y-2 p-4">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-                        <Truck className="h-4 w-4 text-amber-600" /> قلاب {plate}
+                      <span className="flex items-center gap-1.5 text-sm font-extrabold text-navy-900">
+                        <Truck className="h-4 w-4 text-warn" /> قلاب {plate}
                       </span>
                       <Badge tone={s.netProfit >= 0 ? "green" : "red"}>{s.tripsCount} نقلات</Badge>
                     </div>
                     <div className="grid grid-cols-3 gap-2 text-xs">
-                      <div><span className="block text-[10px] text-slate-500">الإيراد</span><strong className="text-sky-700">{money(s.revenue)}</strong></div>
-                      <div><span className="block text-[10px] text-slate-500">سائق + ديزل</span><strong className="text-amber-700">{money(s.driverWages + s.vehicleExpenses)}</strong></div>
-                      <div><span className="block text-[10px] text-slate-500">صافي الربح</span><strong className={s.netProfit >= 0 ? "text-emerald-700" : "text-rose-700"}>{money(s.netProfit)}</strong></div>
+                      <div><span className="block text-[10px] text-muted">الإيراد</span><strong className="num text-accent">{money(s.revenue)}</strong></div>
+                      <div><span className="block text-[10px] text-muted">سائق + ديزل</span><strong className="num text-warn">{money(s.driverWages + s.vehicleExpenses)}</strong></div>
+                      <div><span className="block text-[10px] text-muted">صافي الربح</span><strong className={`num ${s.netProfit >= 0 ? "text-ok" : "text-bad"}`}>{money(s.netProfit)}</strong></div>
                     </div>
                   </div>
                 );
               })}
             </div>
           ) : (
-            <div className="surface-card py-4 text-center text-xs text-slate-500">
+            <div className="surface-card border border-dashed border-line py-4 text-center text-xs text-muted">
               لا توجد قلابات أو نقلات مسجلة بعد — سجّل أول نقلة أدناه لتظهر ربحية كل آلية وحساب كل سائق تلقائياً.
             </div>
           )}
@@ -869,8 +1006,8 @@ export function ConstructionOpsManager() {
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
             {/* Trip Registration */}
             <div className="surface-card space-y-4 p-5">
-              <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-                <Truck className="h-4 w-4 text-sky-600" /> تسجيل نقلة / رد وحساب عمولة السائق
+              <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
+                <Truck className="h-4 w-4 text-accent" /> تسجيل نقلة / رد وحساب عمولة السائق
               </h2>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <Field label="رقم اللوحة"><input className={inputCls} value={trPlate} onChange={(e) => setTrPlate(e.target.value)} placeholder="مثال: أ 7412" /></Field>
@@ -917,35 +1054,77 @@ export function ConstructionOpsManager() {
                 <Btn variant="secondary" onClick={() => addTrip(false)}>حفظ بالسجل فقط</Btn>
               </div>
               {state.trips.length > 0 && (
-                <div className="max-h-36 space-y-1.5 overflow-y-auto border-t border-slate-100 pt-2 text-xs">
-                  {state.trips.map((t) => (
-                    <div key={t.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5">
-                      <span><strong>{t.plateNo}</strong> • {t.driverName} — {t.material} ({t.qty} {t.unit})</span>
-                      <div className="flex items-center gap-2">
-                        <strong className="text-sky-700">{money(t.tripRevenue)}</strong>
-                        <button type="button" aria-label="حذف" onClick={() => persist({ ...state, trips: state.trips.filter((x) => x.id !== t.id) })} className="text-slate-400 hover:text-rose-600"><Trash2 size={13} /></button>
-                      </div>
-                    </div>
-                  ))}
+                <div className="space-y-2 border-t border-line pt-2.5 text-xs">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-muted" />
+                    <input
+                      className={`${inputCls} pr-8 text-xs`}
+                      value={tripPlateFilter}
+                      onChange={(e) => setTripPlateFilter(e.target.value)}
+                      placeholder="تصفية برقم اللوحة أو السائق أو المادة..."
+                    />
+                  </div>
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                    {filteredTrips.length === 0 ? (
+                      <div className="py-3 text-center text-muted">لا توجد نقلات مطابقة للبحث.</div>
+                    ) : (
+                      filteredTrips.map((t) => (
+                        <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-2 px-2.5 py-1.5">
+                          <div>
+                            <strong className="text-navy-900">{t.plateNo}</strong> • {t.driverName} — {t.material} ({t.qty} {t.unit})
+                            <div className="text-[10px] text-muted">{t.date} • {t.zoneOrDistance} • أجرة السائق: {fmtTripCur(t.driverWage, t.currency)}</div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <strong className="num text-accent">{fmtTripCur(t.tripRevenue, t.currency)}</strong>
+                            <Btn
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                openHtmlPrintPreview(
+                                  buildDispatchSlipHtml({
+                                    companyName: company.name,
+                                    slipNo: t.id,
+                                    date: t.date,
+                                    plateNo: t.plateNo,
+                                    driverName: t.driverName,
+                                    material: t.material,
+                                    qtyText: `${t.qty} ${t.unit}`,
+                                    destination: t.zoneOrDistance,
+                                  }),
+                                )
+                              }
+                            >
+                              <Printer className="h-3 w-3" /> بوليصة
+                            </Btn>
+                            <button type="button" aria-label="حذف" onClick={() => persist({ ...state, trips: state.trips.filter((x) => x.id !== t.id) })} className="rounded p-1 text-muted hover:bg-bad-soft hover:text-bad"><Trash2 size={13} /></button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
               )}
-              <div className="border-t border-slate-100 pt-3">
-                <h3 className="mb-2 text-xs font-extrabold text-slate-800">مصروف ديزل / زيت / صيانة للآلية</h3>
+              <div className="space-y-2 border-t border-line pt-3">
+                <h3 className="text-xs font-extrabold text-navy-900">مصروف ديزل / زيت / صيانة للآلية</h3>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <input className={inputCls} value={vePlate} onChange={(e) => setVePlate(e.target.value)} placeholder="اللوحة" />
+                  <input className={inputCls} value={vePlate} onChange={(e) => setVePlate(e.target.value)} placeholder="رقم اللوحة" />
                   <select className={inputCls} value={veCat} onChange={(e) => setVeCat(e.target.value as VehicleExpenseRecord["category"])}>
                     {Object.entries(VEHICLE_EXPENSE_LABELS).map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
                   </select>
+                  <input className={inputCls} value={veDesc} onChange={(e) => setVeDesc(e.target.value)} placeholder="البيان (مثال: ديزل 80 لتر)" />
                   <input type="number" className={inputCls} value={veAmt} onChange={(e) => setVeAmt(e.target.value)} placeholder="المبلغ" />
-                  <Btn variant="secondary" onClick={addVehicleExpense}>إضافة مصروف</Btn>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Btn variant="primary" size="sm" onClick={() => addVehicleExpense(true)}><Plus className="h-3.5 w-3.5" /> تسجيل وترحيل</Btn>
+                  <Btn variant="secondary" size="sm" onClick={() => addVehicleExpense(false)}>سجل فقط</Btn>
                 </div>
               </div>
             </div>
 
             {/* Partial Delivery / Prepaid Orders */}
             <div className="surface-card space-y-4 p-5">
-              <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-                <Blocks className="h-4 w-4 text-emerald-600" /> التسليم بالدفعات (أرصدة مدفوعة مقدماً)
+              <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
+                <Blocks className="h-4 w-4 text-ok" /> التسليم بالدفعات (أرصدة مدفوعة مقدماً)
               </h2>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 <Field label="العميل / المشروع"><input className={inputCls} value={poCustomer} onChange={(e) => setPoCustomer(e.target.value)} /></Field>
@@ -970,35 +1149,67 @@ export function ConstructionOpsManager() {
                 <Btn variant="secondary" onClick={() => addPrepaidOrder(false)}>حفظ بالسجل فقط</Btn>
               </div>
 
-              <div className="space-y-2.5 border-t border-slate-100 pt-3">
-                {state.prepaidOrders.length === 0 ? (
-                  <div className="py-4 text-center text-xs text-slate-400">لا توجد عقود تسليم جزئي مسجلة بعد.</div>
+              {state.prepaidOrders.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-line pt-3">
+                  {([
+                    ["all", "الكل"],
+                    ["open", "مفتوح"],
+                    ["done", "مكتمل"],
+                  ] as const).map(([key, lbl]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setPoStatusFilter(key)}
+                      className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
+                        poStatusFilter === key
+                          ? "bg-accent text-white"
+                          : "border border-line bg-surface-2 text-sub hover:text-navy-900"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-2.5 border-t border-line pt-3">
+                {filteredPrepaidOrders.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-line bg-surface-2 py-4 text-center text-xs text-muted">
+                    {state.prepaidOrders.length === 0 ? "لا توجد عقود تسليم جزئي مسجلة بعد." : "لا توجد عقود تطابق حالة التصفية الحالية."}
+                  </div>
                 ) : (
-                  state.prepaidOrders.map((ord) => {
+                  filteredPrepaidOrders.map((ord) => {
                     const bal = computePartialDeliveryBalance(ord);
                     return (
-                      <div key={ord.id} className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs">
+                      <div key={ord.id} className="space-y-2 rounded-xl border border-line bg-surface-2 p-3 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <strong className="text-slate-900">{ord.customerName} — {ord.material}</strong>
+                          <strong className="text-navy-900">{ord.customerName} — {ord.material}</strong>
                           <div className="flex items-center gap-1.5">
                             <Badge tone={bal.completed ? "green" : "amber"}>
                               {bal.completed ? "مكتمل التسليم" : `متبقي ${bal.remainingQty} ${ord.unit}`}
                             </Badge>
-                            <button type="button" aria-label="حذف" onClick={() => persist({ ...state, prepaidOrders: state.prepaidOrders.filter((x) => x.id !== ord.id) })} className="text-slate-400 hover:text-rose-600"><Trash2 size={13} /></button>
+                            <button type="button" aria-label="حذف" onClick={() => persist({ ...state, prepaidOrders: state.prepaidOrders.filter((x) => x.id !== ord.id) })} className="rounded p-1 text-muted hover:bg-bad-soft hover:text-bad"><Trash2 size={13} /></button>
                           </div>
                         </div>
-                        <div className="mt-1 text-[11px] text-slate-600">
-                          المدفوع: {ord.totalQtyPaid} {ord.unit} ({ord.totalAmountPaid} {ord.currency}) • المسلّم: {ord.deliveredQty} ({bal.completionPct}%)
+                        <div className="text-[11px] text-sub">
+                          المدفوع: {ord.totalQtyPaid} {ord.unit} ({fmtTripCur(ord.totalAmountPaid, ord.currency)}) • المسلّم: {ord.deliveredQty} ({bal.completionPct}%)
                         </div>
-                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {!bal.completed && (
                             <>
                               <input
                                 type="number"
-                                className="w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                                className="w-24 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink"
                                 placeholder="كمية السحب"
                                 value={deliverQtyMap[ord.id] || ""}
                                 onChange={(e) => setDeliverQtyMap((p) => ({ ...p, [ord.id]: e.target.value }))}
+                              />
+                              <input
+                                type="text"
+                                className="w-28 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink"
+                                placeholder="رقم القلاب/السائق"
+                                value={deliverPlateMap[ord.id] || ""}
+                                onChange={(e) => setDeliverPlateMap((p) => ({ ...p, [ord.id]: e.target.value }))}
                               />
                               <Btn variant="secondary" size="sm" onClick={() => withdrawPartialDelivery(ord.id)}>تسليم دفعة</Btn>
                             </>
@@ -1007,6 +1218,17 @@ export function ConstructionOpsManager() {
                             <Printer className="h-3.5 w-3.5" /> طباعة سند تسليم
                           </Btn>
                         </div>
+                        {ord.deliveries.length > 0 && (
+                          <div className="space-y-1 border-t border-line pt-2 text-[10px] text-muted">
+                            <div className="font-bold text-sub">سجل الدفعات المسلّمة ({ord.deliveries.length}):</div>
+                            {ord.deliveries.slice(0, 4).map((d) => (
+                              <div key={d.id} className="flex items-center justify-between gap-2">
+                                <span>{d.date} • {d.plateNo}</span>
+                                <strong className="num text-navy-900">{d.qty} {ord.unit}</strong>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     );
                   })
@@ -1093,6 +1315,9 @@ export function ConstructionOpsManager() {
             money={money}
             toast={toast}
             submitEntry={submitEntry}
+            baseCurrency={company.baseCurrency}
+            supplierParties={supplierParties}
+            onProUpdated={() => setProRev((n) => n + 1)}
             onDeleteExpense={(expenseId) =>
               persist({ ...state, vehicleExpenses: state.vehicleExpenses.filter((x) => x.id !== expenseId) })
             }

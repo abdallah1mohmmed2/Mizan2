@@ -86,7 +86,7 @@ export const NAV: NavGroup[] = [
       { slug: "users", title: "المستخدمون والصلاحيات", icon: ShieldCheck, ready: true, desc: "إدارة المشغلين ومصفوفة الصلاحيات المحلية.", features: [], phase: "المرحلة 3" },
       { slug: "audit", title: "سجل التدقيق", icon: ScrollText, ready: true, desc: "سجل العمليات والقيود العكسية وترحيلات العملة.", features: [], phase: "المرحلة 3" },
       { slug: "backup", title: "النسخ الاحتياطي", icon: DatabaseBackup, ready: true, desc: "تصدير واستعادة البيانات بصيغة JSON ببصمة SHA-256.", features: [], phase: "المرحلة 3" },
-      { slug: "database", title: "قاعدة بيانات SQLite", icon: Database, ready: true, desc: "قاعدة SQLite محلية متكاملة (46 جدولاً) تخدم جميع الـ 11 قطاعاً و52 نشاطاً مع التصدير والاستيراد ومحرر SQL.", features: [], phase: "المرحلة 5" },
+      { slug: "database", title: "قاعدة بيانات SQLite", icon: Database, ready: true, desc: "قاعدة SQLite محلية متكاملة (48 جدولاً) تخدم جميع الـ 11 قطاعاً و52 نشاطاً مع التصدير والاستيراد ومحرر SQL.", features: [], phase: "المرحلة 5" },
       { slug: "import", title: "استيراد البيانات", icon: Upload, ready: true, desc: "استيراد الحسابات والأطراف والأصناف من Excel وCSV.", features: [], phase: "المرحلة 4" },
       { slug: "cloud", title: "المزامنة السحابية", icon: Cloud, ready: true, desc: "ربط الحساب السحابي ومزامنة الأجهزة وحل التعارضات.", features: [], phase: "المرحلة 5" },
       { slug: "settings", title: "الإعدادات والمظهر", icon: SlidersHorizontal, ready: true, desc: "تخصيص الأزرار السريعة، القوالب، الطباعة، والمظهر.", features: [], phase: "المرحلة 5" },

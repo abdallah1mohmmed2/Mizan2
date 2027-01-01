@@ -99,9 +99,11 @@ export function StationsOpsManager() {
     return () => window.clearTimeout(t);
   }, [activeCompanyId]);
 
-  const persist = (next: StationsOpsState) => {
-    setState(next);
-    saveStationsState(activeCompanyId, next);
+  const persist = (next: StationsOpsState): boolean => {
+    const ok = saveStationsState(activeCompanyId, next);
+    if (ok) setState(next);
+    else toast("error", "تعذر حفظ بيانات المحطة محلياً (قد تكون مساحة التخزين ممتلئة).");
+    return ok;
   };
 
   const visibleTabs = useMemo(() => {
@@ -219,7 +221,7 @@ export function StationsOpsManager() {
       totalAmount: pumpPreview.totalAmount,
       settled: pumpPayMode === "cash",
     };
-    persist({ ...state, pumpSessions: [rec, ...state.pumpSessions] });
+    let postedEntryNo: string | undefined;
     if (postEntry) {
       const entry = buildWaterBillingEntryInput({
         date: today,
@@ -229,8 +231,21 @@ export function StationsOpsManager() {
         cur: company.baseCurrency,
       });
       const res = submitEntry(entry, "post");
-      if (res.ok) toast("success", `تم تسجيل الجلسة وترحيل القيد #${res.entry?.no ?? ""}`);
-      else toast("error", res.errors[0] || "تعذر ترحيل القيد");
+      if (!res.ok) {
+        toast("error", res.errors[0] || "تعذر ترحيل القيد");
+        return;
+      }
+      postedEntryNo = res.entry?.no;
+    }
+    const saved = persist({ ...state, pumpSessions: [rec, ...state.pumpSessions] });
+    if (!saved) {
+      if (postedEntryNo) {
+        toast("error", `تم ترحيل القيد #${postedEntryNo} لكن تعذر حفظ جلسة الضخ محلياً — يرجى تحرير مساحة التخزين ومراجعة السجل.`);
+      }
+      return;
+    }
+    if (postedEntryNo) {
+      toast("success", `تم تسجيل الجلسة وترحيل القيد #${postedEntryNo}`);
     } else {
       toast("success", "تم تسجيل جلسة الضخ في سجل المحطة.");
     }
@@ -364,7 +379,7 @@ export function StationsOpsManager() {
       variance: fsRec.variance,
       priceChangeNote: fsNote.trim() || undefined,
     };
-    persist({ ...state, fuelShifts: [rec, ...state.fuelShifts] });
+    let postedEntryNo: string | undefined;
     if (postEntry && fsRec.expectedAmount > 0) {
       const entry = buildFuelShiftEntryInput({
         date: today,
@@ -376,11 +391,21 @@ export function StationsOpsManager() {
         cur: company.baseCurrency,
       });
       const res = submitEntry(entry, "post");
-      if (res.ok) toast("success", `تم ترحيل قيد الوردية #${res.entry?.no ?? ""}`);
-      else toast("error", res.errors[0] || "تعذر ترحيل القيد");
-    } else {
-      toast("success", "تم حفظ تسوية الوردية.");
+      if (!res.ok) {
+        toast("error", res.errors[0] || "تعذر ترحيل القيد");
+        return;
+      }
+      postedEntryNo = res.entry?.no;
     }
+    const saved = persist({ ...state, fuelShifts: [rec, ...state.fuelShifts] });
+    if (!saved) {
+      if (postedEntryNo) {
+        toast("error", `تم ترحيل قيد الوردية #${postedEntryNo} لكن تعذر حفظ السجل محلياً — يرجى تحرير مساحة التخزين ومراجعة السجل.`);
+      }
+      return;
+    }
+    if (postedEntryNo) toast("success", `تم ترحيل قيد الوردية #${postedEntryNo}`);
+    else toast("success", "تم حفظ تسوية الوردية.");
   };
 
   const addFuelCoupon = () => {
@@ -502,16 +527,7 @@ export function StationsOpsManager() {
       remainingFull: Number(gtRemFull) || 0,
       unitPrice: gtUnitPrice,
     };
-    persist({
-      ...state,
-      gasStock: applyGasStockForTruckSettlement(state.gasStock, {
-        size: rec.size,
-        soldCash: rec.soldCash,
-        soldCredit: rec.soldCredit,
-        returnedEmpty: rec.returnedEmpty,
-      }),
-      gasTrucks: [rec, ...state.gasTrucks],
-    });
+    let postedEntryNo: string | undefined;
     if (postEntry && (gtPreview.cashDue > 0 || gtPreview.creditDue > 0)) {
       const res = submitEntry(
         buildGasTruckSettlementEntry({
@@ -522,8 +538,30 @@ export function StationsOpsManager() {
         }),
         "post",
       );
-      if (res.ok) toast("success", `تم ترحيل قيد سيارة ${rec.driverName} وتحديث مخزون الأسطوانات.`);
-      else toast("error", res.errors[0] || "تعذر ترحيل القيد");
+      if (!res.ok) {
+        toast("error", res.errors[0] || "تعذر ترحيل القيد");
+        return;
+      }
+      postedEntryNo = res.entry?.no;
+    }
+    const saved = persist({
+      ...state,
+      gasStock: applyGasStockForTruckSettlement(state.gasStock, {
+        size: rec.size,
+        soldCash: rec.soldCash,
+        soldCredit: rec.soldCredit,
+        returnedEmpty: rec.returnedEmpty,
+      }),
+      gasTrucks: [rec, ...state.gasTrucks],
+    });
+    if (!saved) {
+      if (postedEntryNo) {
+        toast("error", `تم ترحيل قيد سيارة ${rec.driverName} (#${postedEntryNo}) لكن تعذر حفظ التسوية محلياً — يرجى مراجعة السجل.`);
+      }
+      return;
+    }
+    if (postedEntryNo) {
+      toast("success", `تم ترحيل قيد سيارة ${rec.driverName} (#${postedEntryNo}) وتحديث مخزون الأسطوانات.`);
     } else {
       toast("success", "تم حفظ تسوية السيارة وتحديث مخزون الممتلئ والفارغ تلقائياً.");
     }

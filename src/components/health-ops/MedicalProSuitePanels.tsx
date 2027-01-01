@@ -6,6 +6,7 @@ import {
   Barcode,
   CalendarDays,
   Clock,
+  Copy,
   FileSignature,
   FlaskConical,
   Glasses,
@@ -19,7 +20,7 @@ import {
 import { Badge, Btn, Field, inputCls } from "@/components/ui/ui";
 import { buildWhatsAppUrl } from "@/lib/app-prefs";
 import type { ClinicEmrState } from "@/lib/clinic-emr";
-import type { HealthcareOpsState } from "@/lib/healthcare-ops";
+import { buildDosageLabelPrintHtml, type HealthcareOpsState } from "@/lib/healthcare-ops";
 import {
   OPTICAL_STAGE_LABELS,
   buildAppointmentReminderWhatsApp,
@@ -47,7 +48,7 @@ const uid = (p: string) =>
 
 const CALENDAR_SLOTS = ["08:00", "09:00", "10:00", "11:00", "12:00", "14:00", "16:00", "18:00", "20:00"];
 
-function openHtmlPrintPreview(html: string) {
+export function openHtmlPrintPreview(html: string) {
   const iframe = document.createElement("iframe");
   iframe.style.position = "fixed";
   iframe.style.right = "-9999px";
@@ -360,10 +361,12 @@ export function PatientTimelinePanel({
 
 export function PharmacySafetyPanel({
   companyId,
+  companyName,
   today,
   toast,
 }: {
   companyId: string;
+  companyName?: string;
   today: string;
   toast: (k: "success" | "warn" | "error" | "info", t: string, s?: string) => void;
 }) {
@@ -427,14 +430,34 @@ export function PharmacySafetyPanel({
     toast("success", "تم قيد الصرف في دفتر الأدوية الخاضعة للرقابة");
   };
 
+  const copyBilingualLabel = async () => {
+    try {
+      await navigator.clipboard.writeText(`${bilingualSample.ar}\n${bilingualSample.en}`);
+      toast("success", "تم نسخ ملصق الجرعة ثنائي اللغة");
+    } catch {
+      toast("info", "انسخ النص يدوياً من المعاينة.");
+    }
+  };
+
+  const printBilingualLabel = () => {
+    openHtmlPrintPreview(
+      buildDosageLabelPrintHtml({
+        companyName: companyName || "الصيدلية",
+        textAr: bilingualSample.ar,
+        textEn: bilingualSample.en,
+        date: today,
+      }),
+    );
+  };
+
   return (
     <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
       <div className="surface-card space-y-3 p-4 sm:p-5">
         <h3 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
-          <ShieldAlert size={16} className="text-red-600" /> فحص التفاعلات الدوائية وملصق الجرعة الثنائي
+          <ShieldAlert size={16} className="text-bad" /> فحص التفاعلات الدوائية وملصق الجرعة الثنائي
         </h3>
         <Field label="أدخل أسماء الأدوية مفصولة بفاصلة للتحقق الفوري">
-          <input value={drugInput} onChange={(e) => setDrugInput(e.target.value)} className={inputCls} placeholder="مثال: وارفارين، اسبرين، اموكسيسيلين" />
+          <input value={drugInput} onChange={(e) => setDrugInput(e.target.value)} className={inputCls} placeholder="مثال: وارفارين، اسبرين، أوميبرازول، كلوبيدوجريل" />
         </Field>
         {alerts.length > 0 ? (
           <div className="space-y-1.5">
@@ -443,8 +466,8 @@ export function PharmacySafetyPanel({
                 key={i}
                 className={`flex items-start gap-2 rounded-xl border p-2.5 text-xs font-bold ${
                   al.severity === "high"
-                    ? "border-red-300 bg-red-50 text-red-800"
-                    : "border-amber-300 bg-amber-50 text-amber-900"
+                    ? "border-bad-border bg-bad-soft text-bad"
+                    : "border-warn-border bg-warn-soft text-warn"
                 }`}
               >
                 <AlertTriangle size={14} className="mt-0.5 shrink-0" />
@@ -453,20 +476,41 @@ export function PharmacySafetyPanel({
             ))}
           </div>
         ) : (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-bold text-emerald-800">
+          <div className="rounded-xl border border-ok-border bg-ok-soft p-2.5 text-xs font-bold text-ok">
             لا توجد تفاعلات خطرة أو تكرار مادة فعالة بين الأدوية المدخلة.
           </div>
         )}
-        <div className="rounded-xl border border-line bg-slate-50 p-3 text-xs space-y-1">
-          <div className="text-[10px] font-bold text-muted">معاينة ملصق الجرعة ثنائي اللغة (عربي / إنجليزي)</div>
+        <div className="space-y-2 rounded-xl border border-line bg-surface-2 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold text-muted">معاينة ملصق الجرعة ثنائي اللغة (عربي / إنجليزي)</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={copyBilingualLabel}
+                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[10px] font-bold text-ink hover:bg-surface-2"
+              >
+                <Copy size={11} /> نسخ
+              </button>
+              <button
+                type="button"
+                onClick={printBilingualLabel}
+                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[10px] font-bold text-accent hover:bg-surface-2"
+              >
+                <Printer size={11} /> طباعة
+              </button>
+            </div>
+          </div>
           <div className="font-bold text-navy-900">{bilingualSample.ar}</div>
-          <div dir="ltr" className="font-mono text-[11px] text-sub">{bilingualSample.en}</div>
+          <div dir="ltr" className="text-left font-mono text-[11px] text-sub [unicode-bidi:isolate]">{bilingualSample.en}</div>
         </div>
       </div>
 
       <div className="surface-card space-y-3 p-4 sm:p-5">
-        <h3 className="text-sm font-extrabold text-navy-900">دفتر الأدوية الخاضعة للرقابة (المقيدة)</h3>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-navy-900">دفتر الأدوية الخاضعة للرقابة (المقيدة)</h3>
+          <span className="num text-[11px] font-bold text-muted">{pro.controlledLogs.length} قيد</span>
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Field label="الدواء المقيد"><input value={cDrug} onChange={(e) => setCDrug(e.target.value)} className={inputCls} /></Field>
           <Field label="اسم المريض"><input value={cPatient} onChange={(e) => setCPatient(e.target.value)} className={inputCls} /></Field>
           <Field label="الطبيب الواصف"><input value={cDoctor} onChange={(e) => setCDoctor(e.target.value)} className={inputCls} /></Field>
@@ -478,19 +522,25 @@ export function PharmacySafetyPanel({
           </Field>
         </div>
         <Btn size="sm" variant="primary" onClick={addControlledLog} className="w-full justify-center">تسجيل في دفتر الرقابة</Btn>
-        <div className="max-h-40 space-y-1.5 overflow-y-auto">
-          {pro.controlledLogs.map((row) => (
-            <div key={row.id} className="flex items-center justify-between rounded-lg border border-line bg-surface-2/40 px-2.5 py-1.5 text-[11px]">
-              <div>
-                <span className="font-bold text-navy-900">{row.drugName}</span> × {row.qty} — {row.patientName} (د. {row.doctorName})
+        {pro.controlledLogs.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-line p-4 text-center text-[11px] text-muted">
+            لا توجد قيود صرف أدوية مقيدة مسجلة بعد.
+          </div>
+        ) : (
+          <div className="max-h-44 space-y-1.5 overflow-y-auto scroll-thin pe-1">
+            {pro.controlledLogs.map((row) => (
+              <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/40 px-2.5 py-1.5 text-[11px]">
+                <div className="min-w-0">
+                  <span className="font-bold text-navy-900">{row.drugName}</span> × {row.qty} — {row.patientName} (د. {row.doctorName})
+                </div>
+                <div className="flex items-center gap-2 text-muted">
+                  <span className="num text-[10px]" dir="ltr">{row.date}</span>
+                  <span className="num font-bold" dir="ltr">{row.rxNo}</span>
+                </div>
               </div>
-              <span className="num text-muted" dir="ltr">{row.rxNo}</span>
-            </div>
-          ))}
-          {pro.controlledLogs.length === 0 && (
-            <div className="text-center text-[11px] text-muted">لا توجد قيود صرف أدوية مقيدة مسجلة بعد.</div>
-          )}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

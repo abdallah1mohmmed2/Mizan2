@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildDoctorRevenueEntryInput,
+  buildDosageLabelPrintHtml,
   buildInsuranceSaleEntryInput,
   classifyExpiryStatus,
   classifyWarrantyStatus,
@@ -15,9 +16,13 @@ import {
   findDrugAlternatives,
   formatDosageLabel,
   formatRxEyeSummary,
+  mergeInventoryItemsIntoBatches,
   sortBatchesFefo,
+  summarizeDrugBatches,
   type DrugBatchRecord,
 } from "../src/lib/healthcare-ops";
+import { BUSINESS_PROFILES, createStoredProfile, getRetailOpsNavLabel, resolveBusinessProfile } from "../src/lib/business-profiles";
+import { SECTION_TAILOR_SPECS } from "../src/lib/section-ui-config";
 
 function sumDrCr(lines: { dr: number; cr: number }[]) {
   const dr = Math.round(lines.reduce((s, l) => s + l.dr, 0) * 100) / 100;
@@ -82,6 +87,99 @@ describe("healthcare-ops: pharmacy FEFO, alternatives, bonus & insurance", () =>
     assert.equal(totals.cr, 10000);
 
     assert.ok(formatDosageLabel({ drugName: "أموكسيل", dose: "كبسولة", everyHours: "8", mealTiming: "بعد الأكل", durationDays: "7" }).includes("بعد الأكل"));
+  });
+
+  it("debits accounts receivable (1121) with party when insurancePartyId is supplied", () => {
+    const entry = buildInsuranceSaleEntryInput({
+      date: "2026-12-25",
+      drugName: "أوميبرازول",
+      patientName: "سالم",
+      insuranceCompany: "التأمين الوطنية",
+      insurancePartyId: "P-INS-1",
+      totalAmount: 10000,
+      patientCopayPct: 25,
+      baseCurrency: "YER",
+    });
+    assert.ok(entry);
+    const arLine = entry.lines.find((l) => l.acc === "1121");
+    assert.ok(arLine);
+    assert.equal(arLine.dr, 7500);
+    assert.equal(arLine.party, "P-INS-1");
+    const cashLine = entry.lines.find((l) => l.acc === "1101");
+    assert.equal(cashLine?.dr, 2500);
+    const totals = sumDrCr(entry.lines);
+    assert.equal(totals.dr, 10000);
+    assert.equal(totals.cr, 10000);
+  });
+
+  it("summarizes batches by expiry status and cold-chain count, merges inventory items without duplicates, and escapes dosage HTML", () => {
+    const summary = summarizeDrugBatches(
+      [
+        { ...sampleBatches[0], coldChain: true },
+        sampleBatches[1],
+        sampleBatches[2],
+      ],
+      "2026-12-25",
+      90,
+    );
+    assert.equal(summary.totalBatches, 3);
+    assert.equal(summary.expiredCount, 1);
+    assert.equal(summary.expiredValue, 2700);
+    assert.equal(summary.soonCount, 1);
+    assert.equal(summary.soonValue, 5500);
+    assert.equal(summary.okCount, 1);
+    assert.equal(summary.coldChainCount, 1);
+
+    const balances = new Map<string, number>([["D-100", 14], ["D-200", 6]]);
+    const merged = mergeInventoryItemsIntoBatches(
+      [
+        { code: "D-100", name: "إنسولين جلارجين", unit: "قلم", price: 4500, stock: 2 },
+        { code: "D-200", name: "أموكسيسيلين مستودع", unit: "علبة", price: 1200, stock: 1 },
+        { code: "D-300", name: "شاش معقم", unit: "علبة", price: 300, stock: 50 },
+      ],
+      {
+        "D-100": { expiryDate: "2027-02-01", batchNo: "INS-01", shelfLocation: "ثلاجة 1", specs: { active_ingredient: "Insulin glargine", rx_class: "ثلاجة / تبريد", strength: "100U/ml" } },
+        "D-200": { expiryDate: "2027-08-01", specs: { active_ingredient: "Amoxicillin" } },
+        "D-300": { category: "مستلزمات طبية" },
+      },
+      balances,
+      [{ ...sampleBatches[0], itemCode: "D-200" }],
+    );
+    assert.equal(merged.length, 2);
+    const ins = merged.find((b) => b.itemCode === "D-100");
+    assert.ok(ins);
+    assert.equal(ins.source, "inventory");
+    assert.equal(ins.coldChain, true);
+    assert.equal(ins.quantity, 14);
+
+    const html = buildDosageLabelPrintHtml({
+      companyName: "صيدلية <الشفاء>",
+      textAr: "كبسولة كل 8 ساعات",
+      textEn: "1 capsule q8h",
+      patientName: "علي",
+      date: "2026-12-30",
+    });
+    assert.ok(html.includes("&lt;الشفاء&gt;"));
+    assert.ok(html.includes("1 capsule q8h"));
+  });
+
+  it("configures pharmacy & drug warehouse profile and section UI with price tiers, waste tracking, and expanded categories/units", () => {
+    const ph = BUSINESS_PROFILES.pharmacy;
+    assert.equal(ph.features.wasteTracking, true);
+    assert.equal(ph.features.quickPriceBoard, true);
+    assert.equal(ph.features.insuranceBilling, true);
+    assert.equal(ph.features.expiryDates, true);
+    assert.ok(ph.defaultUnits.length >= 10);
+    assert.equal(ph.quickActionIds.length, 9);
+
+    const spec = SECTION_TAILOR_SPECS.pharmacy;
+    assert.ok(spec);
+    assert.equal(spec.open?.prices, true);
+    assert.deepEqual(spec.priceTiers, ["تجزئة", "جملة", "موزع"]);
+    assert.ok((spec.suggestedCategories?.length ?? 0) >= 10);
+    assert.ok(spec.orderTypes?.includes("توريد صيدلية / جملة"));
+    assert.ok(spec.modeChips?.includes("جملة وبونص"));
+    assert.equal(getRetailOpsNavLabel(resolveBusinessProfile(createStoredProfile("pharmacy"))), "الأسعار والتوالف والصلاحية");
   });
 });
 

@@ -3,31 +3,35 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle, ArrowLeft, Barcode, CakeSlice, CheckCircle2, Coins, Layers,
+  AlertTriangle, ArrowLeft, Barcode, CakeSlice, CheckCircle2, Clock, Coins, Layers,
   Package, Percent, Pin, Plus, Scale, Scissors, Search, Sparkles, Store,
-  Trash2, Truck,
+  Trash2, Truck, Users,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { SectorStockAndDocsBar } from "@/components/shared/SectorStockAndDocsBar";
 import { archiveSectorDoc } from "@/lib/print-archive";
-import { applySectorStockMoves } from "@/lib/sector-inventory-bridge";
+import { buildTotalBalanceMap, buildWarehouseBalanceMap } from "@/lib/inventory";
 import { Badge, Btn, Field, inputCls } from "@/components/ui/ui";
 import {
   countHiddenOtherActivityItems,
   filterItemsByActivity,
 } from "@/lib/activity-isolation";
-import { localISODate, round2 } from "@/lib/format";
-import { loadAllItemMeta } from "@/lib/items-pos-store";
+import { fmtDate, localISODate, round2 } from "@/lib/format";
+import { loadAllItemMeta, saveItemMeta } from "@/lib/items-pos-store";
 import {
   buildQatCycleEntryInput,
   buildWasteEntryInput,
+  classifyExpiryItems,
   computeBlendSummary,
   computeDisassemblyPlan,
   computeLoyaltyPoints,
+  computePriceMargin,
   computePromoDiscount,
   computeQatCycleSettlement,
   computeRepSettlement,
+  findItemsMissingBarcode,
   generateInternalBarcode,
+  generateUniqueInternalBarcode,
   loadRetailState,
   parseScaleBarcode,
   saveRetailState,
@@ -40,7 +44,7 @@ import {
   type RetailOpsState,
 } from "@/lib/retail-food-ops";
 
-type TabId = "qat" | "disassembly" | "waste" | "prices" | "barcode" | "offers" | "bakery" | "blends";
+type TabId = "expiry" | "qat" | "disassembly" | "waste" | "prices" | "barcode" | "offers" | "bakery" | "blends";
 
 interface TabDef {
   id: TabId;
@@ -49,6 +53,7 @@ interface TabDef {
 }
 
 const ALL_TABS: Record<TabId, TabDef> = {
+  expiry: { id: "expiry", label: "الصلاحية والمنتهي", icon: Clock },
   qat: { id: "qat", label: "دورة السوق والتصفية", icon: Coins },
   disassembly: { id: "disassembly", label: "التفكيك والتقطيع", icon: Scissors },
   waste: { id: "waste", label: "التالف والهالك", icon: AlertTriangle },
@@ -67,7 +72,7 @@ const nextBarcodeFor = (code: string) =>
 
 export function RetailOpsManager() {
   const {
-    activeCompanyId, businessProfile, company, items, parties,
+    activeCompanyId, businessProfile, company, items, parties, entries, warehouses,
     submitEntry, updateItem, money, toast,
   } = useApp();
 
@@ -90,9 +95,10 @@ export function RetailOpsManager() {
     const list: TabId[] = [];
     if (f.dailyMarketCycle) list.push("qat");
     if (f.disassembly) list.push("disassembly");
-    if (f.wasteTracking) list.push("waste");
+    if (f.expiryDates) list.push("expiry");
     if (f.quickPriceBoard) list.push("prices");
     if (f.barcode || businessProfile.id === "grocery" || f.scaleBarcode) list.push("barcode");
+    if (f.wasteTracking) list.push("waste");
     if (f.loyaltyOffers) list.push("offers");
     if (f.repSettlement || businessProfile.id === "bakery") list.push("bakery");
     if (businessProfile.id === "spices_honey" || (f.manufacturing && f.sellByAmount && businessProfile.id !== "butchery")) {
@@ -129,6 +135,52 @@ export function RetailOpsManager() {
   );
   const activeItems = useMemo(() => scopedItems.filter((i) => i.active !== false), [scopedItems]);
   const suppliers = useMemo(() => parties.filter((p) => p.active !== false && p.kind === "supplier"), [parties]);
+  const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
+
+  const totalBalances = useMemo(() => {
+    const map = buildTotalBalanceMap(entries, scopedItems, warehouses);
+    const out: Record<string, number> = {};
+    for (const [k, v] of map) out[k] = v;
+    return out;
+  }, [entries, scopedItems, warehouses]);
+
+  const todayIso = localISODate();
+  const expirySummary = useMemo(
+    () => classifyExpiryItems(activeItems, itemMeta, todayIso, { criticalDays: 7, soonDays: 30, balanceMap: totalBalances }),
+    [activeItems, itemMeta, todayIso, totalBalances],
+  );
+  const [expiryFilter, setExpiryFilter] = useState<"expired" | "critical" | "soon" | "dated" | "missing">("expired");
+  const [expirySearch, setExpirySearch] = useState("");
+  const [expiryLimit, setExpiryLimit] = useState(60);
+  const expiryRows = useMemo(() => {
+    const q = expirySearch.trim().toLowerCase();
+    const match = (name: string, code: string, barcode = "", cat = "", shelf = "") =>
+      !q ||
+      name.toLowerCase().includes(q) ||
+      code.toLowerCase().includes(q) ||
+      barcode.toLowerCase().includes(q) ||
+      cat.toLowerCase().includes(q) ||
+      shelf.toLowerCase().includes(q);
+    if (expiryFilter === "missing") {
+      return expirySummary.missingExpiry.filter((it) =>
+        match(it.name, it.code, it.barcode, itemMeta[it.code]?.category, itemMeta[it.code]?.shelfLocation),
+      );
+    }
+    const base =
+      expiryFilter === "expired"
+        ? expirySummary.expired
+        : expiryFilter === "critical"
+          ? expirySummary.critical
+          : expiryFilter === "soon"
+            ? expirySummary.soon
+            : [...expirySummary.expired, ...expirySummary.critical, ...expirySummary.soon, ...expirySummary.ok];
+    return base.filter((r) => match(r.name, r.code, r.barcode, r.category, r.shelfLocation));
+  }, [expiryFilter, expirySearch, expirySummary, itemMeta]);
+
+  const itemCategories = useMemo(
+    () => Array.from(new Set(activeItems.map((i) => itemMeta[i.code]?.category).filter((c): c is string => Boolean(c && c.trim())))).sort(),
+    [activeItems, itemMeta],
+  );
 
   // ---------- 1. QAT DAILY MARKET CYCLE ----------
   const [qatDate, setQatDate] = useState(localISODate);
@@ -250,6 +302,16 @@ export function RetailOpsManager() {
   const [wasteUnit, setWasteUnit] = useState("كجم");
   const [wasteCost, setWasteCost] = useState("0");
   const [wasteReason, setWasteReason] = useState("تلف يومي");
+  const [wasteWhId, setWasteWhId] = useState(() => activeWarehouses[0]?.id ?? "");
+  const effectiveWasteWhId = activeWarehouses.some((w) => w.id === wasteWhId)
+    ? wasteWhId
+    : (activeWarehouses[0]?.id ?? "");
+
+  const wasteWhBalances = useMemo(
+    () => (effectiveWasteWhId ? buildWarehouseBalanceMap(entries, scopedItems, warehouses, effectiveWasteWhId) : new Map<string, number>()),
+    [effectiveWasteWhId, entries, scopedItems, warehouses],
+  );
+  const selectedWasteLiveStock = wasteItemCode ? (wasteWhBalances.get(wasteItemCode) ?? 0) : null;
 
   const wasteTotalLoss = round2(Math.max(0, Number(wasteQty) || 0) * Math.max(0, Number(wasteCost) || 0));
   const cumulativeWaste = useMemo(() => round2(state.wasteLogs.reduce((s, r) => s + r.totalCost, 0)), [state.wasteLogs]);
@@ -264,12 +326,35 @@ export function RetailOpsManager() {
     }
   };
 
+  const handleSendExpiredToWaste = (itemCode: string) => {
+    const it = activeItems.find((i) => i.code === itemCode);
+    if (!it) return;
+    const liveQty = totalBalances[itemCode] ?? 0;
+    setWasteItemCode(it.code);
+    setWasteItemName(it.name);
+    setWasteUnit(it.unit);
+    setWasteCost(String(it.cost));
+    setWasteQty(String(liveQty > 0 ? liveQty : 1));
+    setWasteReason("منتهي الصلاحية");
+    setActiveTab("waste");
+  };
+
+  const handleSendToPriceBoard = (itemCodeOrName: string) => {
+    setPriceSearch(itemCodeOrName);
+    setPriceLimit(60);
+    setActiveTab("prices");
+  };
+
   const handlePostWaste = () => {
     const name = wasteItemName.trim();
     const qty = Number(wasteQty) || 0;
     const cost = Number(wasteCost) || 0;
     if (!name || qty <= 0 || cost <= 0) {
       toast("warn", "أدخل الصنف والكمية وتكلفة الوحدة.");
+      return;
+    }
+    if (wasteItemCode && effectiveWasteWhId && selectedWasteLiveStock !== null && qty > selectedWasteLiveStock + 0.0001) {
+      toast("warn", "الكمية تتجاوز الرصيد المتاح بالمستودع", `المتاح: ${selectedWasteLiveStock} ${wasteUnit}`);
       return;
     }
     const entryInp = buildWasteEntryInput({
@@ -280,6 +365,9 @@ export function RetailOpsManager() {
       unitCost: cost,
       reason: wasteReason,
       baseCurrency: company.baseCurrency,
+      ...(wasteItemCode && effectiveWasteWhId
+        ? { itemCode: wasteItemCode, warehouseId: effectiveWasteWhId }
+        : {}),
     });
     if (!entryInp) return;
     const res = submitEntry(entryInp, "post");
@@ -304,10 +392,6 @@ export function RetailOpsManager() {
         ...state.wasteLogs,
       ],
     });
-    // خصم الكمية التالفة تلقائياً من المخزون الفعلي وأرشفة محضر التالف
-    const stockRes = applySectorStockMoves(items, updateItem, [
-      { code: wasteItemCode || undefined, name, delta: -qty, label: `تالف: ${wasteReason}` },
-    ]);
     const archived = archiveSectorDoc(activeCompanyId, {
       companyName: company.name,
       date: wasteDate,
@@ -332,42 +416,70 @@ export function RetailOpsManager() {
     toast(
       "success",
       `تم ترحيل سند التالف (${res.entry?.no ?? ""}) وأرشفته (${archived.refNo})`,
-      stockRes.updatedCount > 0 ? `تحديث المخزون: ${stockRes.summaryAr}` : undefined,
+      wasteItemCode && effectiveWasteWhId ? `تم خصم ${qty} ${wasteUnit.trim() || "حبة"} من رصيد المستودع مباشرة.` : undefined,
     );
   };
 
   // ---------- 4. QUICK MORNING PRICE BOARD ----------
   const [priceSearch, setPriceSearch] = useState("");
+  const [priceCategory, setPriceCategory] = useState("");
+  const [priceLimit, setPriceLimit] = useState(60);
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+  const [wholesaleDrafts, setWholesaleDrafts] = useState<Record<string, string>>({});
   const filteredPriceItems = useMemo(() => {
     const q = priceSearch.trim().toLowerCase();
-    return activeItems.filter((it) => !q || it.name.toLowerCase().includes(q) || it.code.toLowerCase().includes(q));
-  }, [activeItems, priceSearch]);
+    return activeItems.filter((it) => {
+      if (priceCategory && (itemMeta[it.code]?.category ?? "") !== priceCategory) return false;
+      if (!q) return true;
+      return (
+        it.name.toLowerCase().includes(q) ||
+        it.code.toLowerCase().includes(q) ||
+        (it.barcode || "").toLowerCase().includes(q)
+      );
+    });
+  }, [activeItems, priceSearch, priceCategory, itemMeta]);
 
   const changedPricesCount = useMemo(
     () => activeItems.filter((it) => {
       const d = priceDrafts[it.code];
-      if (d === undefined || d === "") return false;
-      const v = Number(d);
-      return Number.isFinite(v) && v >= 0 && round2(v) !== round2(it.price);
+      const w = wholesaleDrafts[it.code];
+      const retailChanged = d !== undefined && d !== "" && Number.isFinite(Number(d)) && Number(d) >= 0 && round2(Number(d)) !== round2(it.price);
+      const curWh = itemMeta[it.code]?.wholesalePrice ?? 0;
+      const whChanged = w !== undefined && Number.isFinite(Number(w || 0)) && Number(w || 0) >= 0 && round2(Number(w || 0)) !== round2(curWh);
+      return retailChanged || whChanged;
     }).length,
-    [activeItems, priceDrafts],
+    [activeItems, priceDrafts, wholesaleDrafts, itemMeta],
   );
 
   const handleSaveBatchPrices = () => {
     let updated = 0;
     for (const it of activeItems) {
       const d = priceDrafts[it.code];
-      if (d === undefined || d === "") continue;
-      const nextPrice = round2(Number(d));
-      if (!Number.isFinite(nextPrice) || nextPrice < 0 || nextPrice === round2(it.price)) continue;
-      const { sold: _s, prevSold: _ps, ...rest } = it;
-      void _s; void _ps;
-      const res = updateItem(it.code, { ...rest, price: nextPrice });
-      if (res.ok) updated++;
+      const w = wholesaleDrafts[it.code];
+      const curWh = itemMeta[it.code]?.wholesalePrice ?? 0;
+      const retailChanged = d !== undefined && d !== "" && Number.isFinite(Number(d)) && Number(d) >= 0 && round2(Number(d)) !== round2(it.price);
+      const whChanged = w !== undefined && Number.isFinite(Number(w || 0)) && Number(w || 0) >= 0 && round2(Number(w || 0)) !== round2(curWh);
+      if (!retailChanged && !whChanged) continue;
+      let ok = true;
+      if (retailChanged) {
+        const { sold: _s, prevSold: _ps, ...rest } = it;
+        void _s; void _ps;
+        const res = updateItem(it.code, { ...rest, price: round2(Number(d)) });
+        ok = res.ok;
+      }
+      if (ok && whChanged) {
+        const nextWh = round2(Number(w || 0));
+        saveItemMeta(activeCompanyId, it.code, {
+          ...(itemMeta[it.code] ?? {}),
+          wholesalePrice: nextWh > 0 ? nextWh : undefined,
+        });
+      }
+      if (ok) updated++;
     }
     if (updated > 0) {
       setPriceDrafts({});
+      setWholesaleDrafts({});
+      setMetaRev((v) => v + 1);
       toast("success", `تم تحديث ${updated} صنف`, "الأسعار الجديدة مفعلة الآن في الكاشير والفواتير.");
     } else {
       toast("info", "لا توجد تغييرات لحفظها.");
@@ -378,6 +490,8 @@ export function RetailOpsManager() {
   const [scaleTest, setScaleTest] = useState("2000101015005");
   const parsedScale = useMemo(() => parseScaleBarcode(scaleTest), [scaleTest]);
   const [barcodeSearch, setBarcodeSearch] = useState("");
+  const [barcodeLimit, setBarcodeLimit] = useState(60);
+  const missingBarcodeItems = useMemo(() => findItemsMissingBarcode(activeItems), [activeItems]);
   const barcodeFilteredItems = useMemo(() => {
     const q = barcodeSearch.trim().toLowerCase();
     return activeItems.filter((it) => !q || it.name.toLowerCase().includes(q) || it.code.toLowerCase().includes(q) || (it.barcode || "").toLowerCase().includes(q));
@@ -392,6 +506,26 @@ export function RetailOpsManager() {
     const res = updateItem(it.code, { ...rest, barcode: generated });
     if (res.ok) {
       toast("success", "تم توليد وتعيين باركود داخلي", `${it.name}: ${generated}`);
+    }
+  };
+
+  const handleBatchAssignMissingBarcodes = () => {
+    if (missingBarcodeItems.length === 0) {
+      toast("info", "جميع الأصناف النشطة لديها باركود بالفعل.");
+      return;
+    }
+    const used = new Set(activeItems.map((i) => (i.barcode ?? "").trim()).filter(Boolean));
+    let assigned = 0;
+    missingBarcodeItems.forEach((it, idx) => {
+      const code = generateUniqueInternalBarcode(it.code || idx + 1, used, idx);
+      used.add(code);
+      const { sold: _s, prevSold: _ps, ...rest } = it;
+      void _s; void _ps;
+      const res = updateItem(it.code, { ...rest, barcode: code });
+      if (res.ok) assigned++;
+    });
+    if (assigned > 0) {
+      toast("success", `تم توليد باركود داخلي لـ ${assigned} صنف`, "يمكنك الآن طباعة الملصقات من شاشة الأصناف والباركود.");
     }
   };
 
@@ -571,6 +705,12 @@ export function RetailOpsManager() {
           <Link href="/pos" className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-xs font-bold text-navy-900 hover:bg-surface-2">
             <Store size={14} /> نقطة البيع (POS)
           </Link>
+          <Link href="/items" className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-xs font-bold text-navy-900 hover:bg-surface-2">
+            <Barcode size={14} /> الأصناف والملصقات
+          </Link>
+          <Link href="/parties" className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-xs font-bold text-navy-900 hover:bg-surface-2">
+            <Users size={14} /> حسابات الآجل
+          </Link>
           {businessProfile.features.manufacturing && (
             <Link href="/manufacturing" className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-xs font-bold text-navy-900 hover:bg-surface-2">
               <Layers size={14} /> وصفات الإنتاج (BOM)
@@ -601,6 +741,183 @@ export function RetailOpsManager() {
           })}
         </div>
       </div>
+
+      {/* ================================================================= */}
+      {/* TAB 0: EXPIRY & NEAR-EXPIRY TRACKER                               */}
+      {/* ================================================================= */}
+      {currentTab === "expiry" && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+            <SummaryTile
+              label={`منتهي الصلاحية (${expirySummary.expired.length})`}
+              value={money(expirySummary.expiredValue)}
+              tone="bad"
+            />
+            <SummaryTile
+              label={`خلال 7 أيام (${expirySummary.critical.length})`}
+              value={money(expirySummary.criticalValue)}
+              tone="amber"
+            />
+            <SummaryTile
+              label={`خلال 30 يوماً (${expirySummary.soon.length})`}
+              value={money(expirySummary.soonValue)}
+              tone="blue"
+            />
+            <SummaryTile
+              label="بلا تاريخ صلاحية"
+              value={`${expirySummary.missingExpiry.length} صنف`}
+              tone="indigo"
+            />
+          </div>
+
+          <div className="surface-card space-y-4 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
+                  <Clock size={16} className="text-blue-mid" /> متابعة الصلاحية والأصناف القريبة من الانتهاء
+                </h2>
+                <p className="text-xs text-muted">
+                  راقب القيمة المعرّضة للخسارة، وخفّض سعر القريب من الانتهاء أو حوّل المنتهي مباشرة إلى سند تالف.
+                </p>
+              </div>
+              <div className="relative">
+                <Search size={14} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
+                <input
+                  value={expirySearch}
+                  onChange={(e) => { setExpirySearch(e.target.value); setExpiryLimit(60); }}
+                  placeholder="بحث بالاسم / الباركود / الرف..."
+                  className={`${inputCls} h-9 w-56 pr-8 text-xs`}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {([
+                ["expired", `منتهي (${expirySummary.expired.length})`],
+                ["critical", `حرج ≤ 7 أيام (${expirySummary.critical.length})`],
+                ["soon", `قريب ≤ 30 يوماً (${expirySummary.soon.length})`],
+                ["dated", `كل بتواريخ (${expirySummary.expired.length + expirySummary.critical.length + expirySummary.soon.length + expirySummary.ok.length})`],
+                ["missing", `بدون تاريخ (${expirySummary.missingExpiry.length})`],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => { setExpiryFilter(key); setExpiryLimit(60); }}
+                  className={`rounded-full border px-3 py-1 font-bold transition ${
+                    expiryFilter === key
+                      ? "border-accent bg-accent text-accent-ink"
+                      : "border-line bg-surface text-sub hover:bg-surface-2"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {expiryFilter === "missing" ? (
+              <div className="space-y-2">
+                {(expiryRows as typeof expirySummary.missingExpiry).slice(0, expiryLimit).map((it) => (
+                  <div key={it.code} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-2/40 p-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-bold text-navy-900">{it.name}</div>
+                      <div className="text-[11px] text-muted">
+                        <span className="num">{it.code}</span>
+                        {itemMeta[it.code]?.category ? ` • ${itemMeta[it.code]?.category}` : ""}
+                        {` • الرصيد: ${totalBalances[it.code] ?? 0} ${it.unit}`}
+                      </div>
+                    </div>
+                    <Link
+                      href="/items"
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-line bg-surface px-2.5 text-[11px] font-bold text-accent hover:bg-accent-soft"
+                    >
+                      تحديد التاريخ في الأصناف
+                    </Link>
+                  </div>
+                ))}
+                {expiryRows.length === 0 && (
+                  <div className="rounded-xl border border-dashed border-line p-6 text-center text-xs text-muted">
+                    جميع الأصناف النشطة لها تاريخ صلاحية مسجّل.
+                  </div>
+                )}
+              </div>
+            ) : expiryRows.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-line p-6 text-center text-xs text-muted">
+                لا توجد أصناف ضمن هذه الفئة حالياً.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-line">
+                <table className="w-full min-w-[680px] text-right text-xs">
+                  <thead className="bg-surface-2 text-[11px] font-bold text-muted">
+                    <tr>
+                      <th className="px-3 py-2.5">الصنف</th>
+                      <th className="px-3 py-2.5">الموقع / التشغيلة</th>
+                      <th className="px-3 py-2.5">تاريخ الانتهاء</th>
+                      <th className="px-3 py-2.5">الحالة</th>
+                      <th className="px-3 py-2.5">الرصيد</th>
+                      <th className="px-3 py-2.5">قيمة التكلفة</th>
+                      <th className="px-3 py-2.5 text-center">إجراء سريع</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {(expiryRows as typeof expirySummary.expired).slice(0, expiryLimit).map((r) => (
+                      <tr key={r.code} className="hover:bg-surface-2/40">
+                        <td className="px-3 py-2">
+                          <div className="font-bold text-navy-900">{r.name}</div>
+                          <div className="text-[11px] text-muted">{r.category || r.code}</div>
+                        </td>
+                        <td className="px-3 py-2 text-[11px] text-sub">
+                          {r.shelfLocation || "—"}
+                          {r.batchNo ? <div className="text-muted">تشغيلة: {r.batchNo}</div> : null}
+                        </td>
+                        <td className="num px-3 py-2 font-bold">{fmtDate(r.expiryDate)}</td>
+                        <td className="px-3 py-2">
+                          <Badge tone={r.status === "expired" ? "red" : r.status === "critical" ? "amber" : r.status === "soon" ? "blue" : "green"}>
+                            {r.daysLeft < 0
+                              ? `منتهي منذ ${Math.abs(r.daysLeft)} يوم`
+                              : r.daysLeft === 0
+                                ? "ينتهي اليوم"
+                                : `باقي ${r.daysLeft} يوم`}
+                          </Badge>
+                        </td>
+                        <td className="num px-3 py-2">{r.stock} {r.unit}</td>
+                        <td className="num px-3 py-2 font-bold">{money(r.stockValue)}</td>
+                        <td className="px-3 py-2">
+                          <div className="flex items-center justify-center gap-1.5">
+                            {r.status !== "expired" && (
+                              <button
+                                type="button"
+                                onClick={() => handleSendToPriceBoard(r.name)}
+                                className="rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-accent hover:bg-accent-soft"
+                              >
+                                تخفيض السعر
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleSendExpiredToWaste(r.code)}
+                              className="rounded-full border border-bad-border bg-bad-soft px-2.5 py-1 text-[11px] font-bold text-bad hover:opacity-90"
+                            >
+                              تحويل لتالف
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {expiryRows.length > expiryLimit && (
+              <div className="flex justify-center pt-1">
+                <Btn variant="outline" size="sm" onClick={() => setExpiryLimit((l) => l + 60)}>
+                  عرض المزيد ({expiryRows.length - expiryLimit} متبقٍ)
+                </Btn>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ================================================================= */}
       {/* TAB 1: QAT DAILY MARKET CYCLE                                     */}
@@ -895,11 +1212,23 @@ export function RetailOpsManager() {
               <Field label="اختيار صنف مسجل (اختياري)">
                 <select value={wasteItemCode} onChange={(e) => handlePickWasteItem(e.target.value)} className={inputCls}>
                   <option value="">إدخال يدوي…</option>
-                  {activeItems.map((i) => <option key={i.code} value={i.code}>{i.name} ({i.unit})</option>)}
+                  {activeItems.map((i) => <option key={i.code} value={i.code}>{i.name} ({i.unit}) — رصيد: {totalBalances[i.code] ?? 0}</option>)}
                 </select>
               </Field>
+              {activeWarehouses.length > 0 && wasteItemCode && (
+                <Field label="المستودع المخصوم منه" className="sm:col-span-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select value={effectiveWasteWhId} onChange={(e) => setWasteWhId(e.target.value)} className={`${inputCls} max-w-xs`}>
+                      {activeWarehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                    </select>
+                    <Badge tone={selectedWasteLiveStock && selectedWasteLiveStock > 0 ? "green" : "amber"}>
+                      المتاح بالمستودع: {selectedWasteLiveStock ?? 0} {wasteUnit}
+                    </Badge>
+                  </div>
+                </Field>
+              )}
               <Field label="اسم الصنف التالف">
-                <input value={wasteItemName} onChange={(e) => setWasteItemName(e.target.value)} placeholder="مثلاً: طماطم / خبز بايت" className={inputCls} />
+                <input value={wasteItemName} onChange={(e) => setWasteItemName(e.target.value)} placeholder="مثلاً: طماطم / خبز بايت / ألبان منتهية" className={inputCls} />
               </Field>
               <Field label="السبب">
                 <select value={wasteReason} onChange={(e) => setWasteReason(e.target.value)} className={inputCls}>
@@ -907,6 +1236,8 @@ export function RetailOpsManager() {
                   <option value="منتهي الصلاحية">منتهي الصلاحية</option>
                   <option value="بايت / مرتجع">بايت / مرتجع</option>
                   <option value="هالك تقطيع">هالك تقطيع</option>
+                  <option value="تلف تخزين / تبريد">تلف تخزين / تبريد</option>
+                  <option value="كسر / تسرب عبوة">كسر / تسرب عبوة</option>
                 </select>
               </Field>
               <Field label="الكمية">
@@ -968,14 +1299,25 @@ export function RetailOpsManager() {
               <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
                 <Scale size={16} className="text-blue-mid" /> لوحة تحديث الأسعار اليومي السريع
               </h2>
-              <p className="text-xs text-muted">عدّل أسعار البيع الصباحية دفعةً واحدة واحفظها مباشرة للكاشير.</p>
+              <p className="text-xs text-muted">عدّل أسعار التجزئة والجملة دفعةً واحدة مع مراقبة هامش الربح وتنبيه البيع بالخسارة.</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {itemCategories.length > 0 && (
+                <select
+                  value={priceCategory}
+                  onChange={(e) => { setPriceCategory(e.target.value); setPriceLimit(60); }}
+                  aria-label="فلترة بالفئة"
+                  className={`${inputCls} h-9 w-40 text-xs`}
+                >
+                  <option value="">كل الفئات</option>
+                  {itemCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              )}
               <div className="relative">
                 <Search size={14} className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
                 <input
                   value={priceSearch}
-                  onChange={(e) => setPriceSearch(e.target.value)}
+                  onChange={(e) => { setPriceSearch(e.target.value); setPriceLimit(60); }}
                   placeholder="بحث سريع..."
                   className={`${inputCls} h-9 w-48 pr-8 text-xs`}
                 />
@@ -986,38 +1328,67 @@ export function RetailOpsManager() {
             </div>
           </div>
 
+          {filteredPriceItems.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-line p-6 text-center text-xs text-muted">
+              لا توجد أصناف مطابقة.
+            </div>
+          ) : (
           <div className="overflow-x-auto rounded-xl border border-line">
-            <table className="w-full text-right text-xs">
+            <table className="w-full min-w-[760px] text-right text-xs">
               <thead className="bg-surface-2 text-[11px] font-bold text-muted">
                 <tr>
                   <th className="px-3 py-2.5">الصنف</th>
                   <th className="px-3 py-2.5">الوحدة</th>
                   <th className="px-3 py-2.5">التكلفة</th>
-                  <th className="px-3 py-2.5">السعر الحالي</th>
-                  <th className="px-3 py-2.5">السعر الجديد</th>
+                  <th className="px-3 py-2.5">سعر التجزئة</th>
+                  <th className="px-3 py-2.5">سعر الجملة</th>
+                  <th className="px-3 py-2.5">الهامش</th>
                   <th className="px-3 py-2.5">الفرق</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {filteredPriceItems.map((it) => {
+                {filteredPriceItems.slice(0, priceLimit).map((it) => {
                   const draft = priceDrafts[it.code];
+                  const whDraft = wholesaleDrafts[it.code];
+                  const curWh = itemMeta[it.code]?.wholesalePrice;
                   const nextVal = draft !== undefined && draft !== "" ? Number(draft) : it.price;
                   const delta = round2(nextVal - it.price);
+                  const margin = computePriceMargin(it.cost, nextVal);
                   return (
-                    <tr key={it.code} className="hover:bg-surface-2/40">
-                      <td className="px-3 py-2 font-bold text-navy-900">{it.name}</td>
+                    <tr key={it.code} className={margin.isLoss ? "bg-bad-soft/30" : "hover:bg-surface-2/40"}>
+                      <td className="px-3 py-2">
+                        <div className="font-bold text-navy-900">{it.name}</div>
+                        <div className="text-[11px] text-muted">{itemMeta[it.code]?.category || it.code}</div>
+                      </td>
                       <td className="px-3 py-2 text-muted">{it.unit}</td>
                       <td className="num px-3 py-2 text-muted">{money(it.cost)}</td>
-                      <td className="num px-3 py-2 font-bold">{money(it.price)}</td>
                       <td className="px-3 py-2">
                         <input
                           type="number"
                           min="0"
                           step="any"
+                          aria-label={`سعر بيع ${it.name}`}
                           value={draft ?? String(it.price)}
                           onChange={(e) => setPriceDrafts((prev) => ({ ...prev, [it.code]: e.target.value }))}
-                          className={`${inputCls} num h-8 w-28 text-xs font-bold`}
+                          className={`${inputCls} num h-8 w-28 text-xs font-bold ${margin.isLoss ? "border-bad-border text-bad" : ""}`}
                         />
+                      </td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          placeholder="—"
+                          aria-label={`سعر جملة ${it.name}`}
+                          value={whDraft ?? (curWh ? String(curWh) : "")}
+                          onChange={(e) => setWholesaleDrafts((prev) => ({ ...prev, [it.code]: e.target.value }))}
+                          className={`${inputCls} num h-8 w-24 text-xs`}
+                        />
+                      </td>
+                      <td className="px-3 py-2">
+                        <Badge tone={margin.isLoss ? "red" : margin.marginPct < 10 ? "amber" : "green"}>
+                          {margin.isLoss ? `خسارة ${margin.marginPct}%` : `${margin.marginPct}%`}
+                        </Badge>
                       </td>
                       <td className="px-3 py-2">
                         {delta === 0 ? (
@@ -1031,14 +1402,17 @@ export function RetailOpsManager() {
                     </tr>
                   );
                 })}
-                {filteredPriceItems.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="p-6 text-center text-muted">لا توجد أصناف مطابقة.</td>
-                  </tr>
-                )}
               </tbody>
             </table>
           </div>
+          )}
+          {filteredPriceItems.length > priceLimit && (
+            <div className="flex justify-center pt-1">
+              <Btn variant="outline" size="sm" onClick={() => setPriceLimit((l) => l + 60)}>
+                عرض المزيد ({filteredPriceItems.length - priceLimit} متبقٍ)
+              </Btn>
+            </div>
+          )}
         </div>
       )}
 
@@ -1078,16 +1452,29 @@ export function RetailOpsManager() {
                 </h2>
                 <p className="text-[11px] text-muted">ثبّت حتى 8 أصناف لتظهر كأزرار لمس سريعة أعلى الكاشير ({state.quickPinnedCodes.length}/8).</p>
               </div>
-              <input
-                value={barcodeSearch}
-                onChange={(e) => setBarcodeSearch(e.target.value)}
-                placeholder="بحث صنف..."
-                className={`${inputCls} h-8 w-40 text-xs`}
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                {missingBarcodeItems.length > 0 && (
+                  <Btn variant="primary" size="sm" onClick={handleBatchAssignMissingBarcodes} className="btn-3d-primary">
+                    <Barcode size={13} /> توليد للمفقودين ({missingBarcodeItems.length})
+                  </Btn>
+                )}
+                <Link
+                  href="/items"
+                  className="inline-flex h-8 items-center gap-1 rounded-full border border-line bg-surface px-3 text-[11px] font-bold text-navy-900 hover:bg-surface-2"
+                >
+                  طباعة الملصقات
+                </Link>
+                <input
+                  value={barcodeSearch}
+                  onChange={(e) => { setBarcodeSearch(e.target.value); setBarcodeLimit(60); }}
+                  placeholder="بحث صنف..."
+                  className={`${inputCls} h-8 w-40 text-xs`}
+                />
+              </div>
             </div>
 
             <div className="max-h-96 space-y-1.5 overflow-y-auto scroll-thin pe-1">
-              {barcodeFilteredItems.map((it) => {
+              {barcodeFilteredItems.slice(0, barcodeLimit).map((it) => {
                 const pinned = state.quickPinnedCodes.includes(it.code);
                 return (
                   <div key={it.code} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-2/40 p-2.5 text-xs">
@@ -1124,6 +1511,13 @@ export function RetailOpsManager() {
                 </div>
               )}
             </div>
+            {barcodeFilteredItems.length > barcodeLimit && (
+              <div className="flex justify-center pt-1">
+                <Btn variant="outline" size="sm" onClick={() => setBarcodeLimit((l) => l + 60)}>
+                  عرض المزيد ({barcodeFilteredItems.length - barcodeLimit} متبقٍ)
+                </Btn>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1367,7 +1761,38 @@ export function RetailOpsManager() {
         </div>
       )}
 
-      <SectorStockAndDocsBar sector="retail" title="أرشيف محاضر التصفية والتالف وحجوزات المخابز" />
+      <SectorStockAndDocsBar
+        sector="retail"
+        title={
+          businessProfile.id === "grocery" || businessProfile.id === "supermarket"
+            ? "أرشيف محاضر التالف والجرد ومصادقات الآجل"
+            : "أرشيف محاضر التصفية والتالف وحجوزات المخابز"
+        }
+        templatesOverride={
+          businessProfile.id === "grocery" || businessProfile.id === "supermarket"
+            ? [
+                {
+                  title: "محضر تالف وهالك مخزني",
+                  subtitle: "تسوية صلاحية وجودة",
+                  fieldLabels: ["الصنف المتأثر", "الكمية التالفة", "سبب التلف"],
+                  signatureRight: "توقيع أمين المخزن: ______________",
+                },
+                {
+                  title: "محضر جرد ومطابقة رفوف",
+                  subtitle: "البقالات والتموينات",
+                  fieldLabels: ["القسم / الممر", "عدد الأصناف المجرودة", "الفروقات المكتشفة"],
+                  signatureRight: "توقيع مسؤول الجرد: ______________",
+                },
+                {
+                  title: "إقرار ومصادقة رصيد عميل آجل",
+                  subtitle: "دفتر حسابات الآجل",
+                  fieldLabels: ["فترة الكشف", "إجمالي الفواتير الآجلة", "المدفوع / المتبقي"],
+                  signatureRight: "توقيع العميل: ______________",
+                },
+              ]
+            : undefined
+        }
+      />
     </div>
   );
 }

@@ -660,11 +660,13 @@ export function loadStationsState(companyId: string): StationsOpsState {
   }
 }
 
-export function saveStationsState(companyId: string, state: StationsOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveStationsState(companyId: string, state: StationsOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(stationsKey(companyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist stations-ops state:", err);
+    return false;
   }
 }

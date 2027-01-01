@@ -68,7 +68,7 @@ export function RestaurantTab({
   today,
 }: {
   state: HospitalityOpsState;
-  persist: (next: HospitalityOpsState) => void;
+  persist: (next: HospitalityOpsState) => boolean;
   today: string;
 }) {
   const { company, items, parties, submitEntry, money, toast } = useApp();
@@ -348,7 +348,7 @@ export function RestaurantTab({
       }
       entryNo = res.entry?.no;
     }
-    persist({
+    const saved = persist({
       ...state,
       tables: state.tables.map((t) =>
         t.id === settleTable.id
@@ -369,6 +369,15 @@ export function RestaurantTab({
         k.tableId === settleTable.id ? { ...k, settled: true } : k,
       ),
     });
+    if (!saved) {
+      toast(
+        "error",
+        entryNo
+          ? `تم ترحيل قيد تحصيل ${settleTable.label} (#${entryNo}) لكن تعذر إغلاق الطاولة في التخزين المحلي! لا تُعد التحصيل قبل مراجعة القيود وتحرير مساحة التخزين.`
+          : `تعذر إغلاق ${settleTable.label} في التخزين المحلي (قد تكون مساحة التخزين ممتلئة).`,
+      );
+      return;
+    }
     setSettleTable(null);
     setSettleService("");
     setSettleTip("");

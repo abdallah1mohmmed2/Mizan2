@@ -133,6 +133,33 @@ export function buildTripRevenueEntryInput(input: {
   };
 }
 
+/** Balanced truck/loader operating expense entry (Dr 5204 Transport & Fuel / Cr 1101 Cash). */
+export function buildVehicleExpenseEntryInput(input: {
+  date: string;
+  plateNo: string;
+  category: VehicleExpenseRecord["category"];
+  desc?: string;
+  amount: number;
+  cur?: CurCode;
+  rate?: number;
+}): EntryInput {
+  const amt = round2(Math.max(0, input.amount));
+  const label = VEHICLE_EXPENSE_LABELS[input.category];
+  const fullDesc = `مصروف قلاب ${input.plateNo} (${label})${input.desc?.trim() ? ` — ${input.desc.trim()}` : ""}`;
+  return {
+    date: input.date,
+    desc: fullDesc,
+    type: "manual",
+    cur: input.cur ?? "YER",
+    rate: input.rate ?? 1,
+    auto: true,
+    lines: [
+      { acc: "5204", dr: amt, cr: 0, memo: fullDesc },
+      { acc: "1101", dr: 0, cr: amt, memo: `صرف نقدي — ${fullDesc}` },
+    ],
+  };
+}
+
 // =============================================================================
 // 2. Plumbing, Electrical & Paint (السباكة والكهرباء والدهانات):
 //    Project invoice linked to technician, one-click surplus return,
@@ -538,11 +565,13 @@ export function loadConstructionState(companyId: string): ConstructionOpsState {
   }
 }
 
-export function saveConstructionState(companyId: string, state: ConstructionOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveConstructionState(companyId: string, state: ConstructionOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(constructionKey(companyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist construction-ops state:", err);
+    return false;
   }
 }

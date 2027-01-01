@@ -1247,11 +1247,13 @@ export function loadHospitalityState(companyId: string): HospitalityOpsState {
   }
 }
 
-export function saveHospitalityState(companyId: string, state: HospitalityOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveHospitalityState(companyId: string, state: HospitalityOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(hospKey(companyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist hospitality-ops state:", err);
+    return false;
   }
 }

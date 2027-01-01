@@ -118,14 +118,14 @@ function writeMigrationHistory(db: Database, records: SqliteMigrationRecord[], n
 
 /**
  * Forward-only, idempotent SQLite migrations.
- * Preserves the exact 46-table normalized schema contract by storing version in
+ * Preserves the exact 48-table normalized schema contract by storing version in
  * SQLite's native PRAGMA user_version and recording audit history inside app_preferences.
  */
 export const SQLITE_MIGRATIONS: SqliteMigrationStep[] = [
   {
     version: 1,
     name: "ensure_base_46_tables",
-    descriptionAr: "ضمان وجود الـ 46 جدولاً والعروض التقارير الأساسية.",
+    descriptionAr: "ضمان وجود الـ 48 جدولاً وعروض التقارير الأساسية.",
     apply: (db) => {
       db.run(SQLITE_DDL);
       // Reset user_version temporarily to 1 so subsequent migrations run deterministically.

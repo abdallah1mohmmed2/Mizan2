@@ -296,7 +296,7 @@ export interface AgriSafetyAlert {
 
 export function getAgriSafetyAlert(meta: ItemExtendedMeta | undefined, todayISO: string): AgriSafetyAlert | null {
   if (!meta) return null;
-  const exp = meta.specs?.["تاريخ الانتهاء"] || meta.specs?.["expiry"] || meta.specs?.["انتهاء"];
+  const exp = meta.expiryDate || meta.specs?.["تاريخ الانتهاء"] || meta.specs?.["expiry"] || meta.specs?.["انتهاء"];
   if (exp && /^\d{4}-\d{2}-\d{2}$/.test(exp.trim())) {
     const expMs = Date.parse(`${exp.trim()}T00:00:00Z`);
     const nowMs = Date.parse(`${todayISO}T00:00:00Z`);

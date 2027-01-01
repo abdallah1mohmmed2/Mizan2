@@ -54,6 +54,150 @@ export interface DrugBatchRecord {
   unitPrice: number;
   shelfLocation: string; // رقم الرف أو الثلاجة
   coldChain?: boolean;
+  /** Optional link to a real inventory item code when synced or tracked directly from /items. */
+  itemCode?: string;
+  source?: "manual" | "inventory";
+}
+
+export interface DrugBatchSummary {
+  totalBatches: number;
+  totalQty: number;
+  totalValue: number;
+  expiredCount: number;
+  expiredValue: number;
+  soonCount: number;
+  soonValue: number;
+  okCount: number;
+  coldChainCount: number;
+}
+
+/** Summarizes batch counts, quantities, cold-chain items, and value at risk by expiry status. */
+export function summarizeDrugBatches(
+  batches: DrugBatchRecord[],
+  todayIso: string,
+  warnDays = 90,
+): DrugBatchSummary {
+  let totalQty = 0;
+  let totalValue = 0;
+  let expiredCount = 0;
+  let expiredValue = 0;
+  let soonCount = 0;
+  let soonValue = 0;
+  let okCount = 0;
+  let coldChainCount = 0;
+
+  for (const b of batches) {
+    const qty = Math.max(0, Number(b.quantity) || 0);
+    const val = round2(qty * Math.max(0, Number(b.unitPrice) || 0));
+    totalQty = round2(totalQty + qty);
+    totalValue = round2(totalValue + val);
+    if (b.coldChain) coldChainCount += 1;
+    const exp = b.expiryDate ? classifyExpiryStatus(b.expiryDate, todayIso, warnDays).status : "ok";
+    if (exp === "expired") {
+      expiredCount += 1;
+      expiredValue = round2(expiredValue + val);
+    } else if (exp === "expiring_soon") {
+      soonCount += 1;
+      soonValue = round2(soonValue + val);
+    } else {
+      okCount += 1;
+    }
+  }
+
+  return {
+    totalBatches: batches.length,
+    totalQty,
+    totalValue,
+    expiredCount,
+    expiredValue,
+    soonCount,
+    soonValue,
+    okCount,
+    coldChainCount,
+  };
+}
+
+export interface InventoryDrugItemLike {
+  code: string;
+  name: string;
+  unit: string;
+  price: number;
+  stock: number;
+  active?: boolean;
+}
+
+export interface InventoryDrugMetaLike {
+  expiryDate?: string;
+  batchNo?: string;
+  shelfLocation?: string;
+  category?: string;
+  specs?: Record<string, string>;
+}
+
+/**
+ * Merges active inventory drugs (from `/items`) that carry expiry date, batch number,
+ * active ingredient, or cold-chain classification into the FEFO & Smart Alternatives list,
+ * without duplicating manual batches that already reference the same `itemCode`.
+ */
+export function mergeInventoryItemsIntoBatches(
+  items: InventoryDrugItemLike[],
+  itemMeta: Record<string, InventoryDrugMetaLike | undefined>,
+  warehouseBalances: Map<string, number> | null,
+  existingBatches: DrugBatchRecord[],
+): DrugBatchRecord[] {
+  const manualCodes = new Set(
+    existingBatches
+      .map((b) => (b.itemCode ?? "").trim().toUpperCase())
+      .filter(Boolean),
+  );
+  const synced: DrugBatchRecord[] = [];
+  for (const it of items) {
+    if (it.active === false) continue;
+    const codeUpper = it.code.trim().toUpperCase();
+    if (manualCodes.has(codeUpper)) continue;
+    const meta = itemMeta[it.code] ?? itemMeta[codeUpper];
+    if (!meta) continue;
+    const activeIngredient = (meta.specs?.active_ingredient ?? "").trim();
+    const rxClass = (meta.specs?.rx_class ?? "").trim();
+    const isCold =
+      rxClass.includes("ثلاجة") ||
+      rxClass.includes("تبريد") ||
+      (meta.category ?? "").includes("ثلاجة") ||
+      (meta.shelfLocation ?? "").includes("ثلاجة");
+    const hasPharmaMeta = Boolean(meta.expiryDate || meta.batchNo || activeIngredient || isCold);
+    if (!hasPharmaMeta) continue;
+    const qty = warehouseBalances ? Math.max(0, Number(warehouseBalances.get(it.code) ?? it.stock ?? 0)) : Math.max(0, Number(it.stock) || 0);
+    const strength = (meta.specs?.strength ?? "").trim();
+    const formCandidate = (meta.specs?.strength ?? meta.category ?? "");
+    const dosageForm: DosageForm =
+      formCandidate.includes("شراب") ? "شراب" :
+      formCandidate.includes("كبسول") ? "كبسولات" :
+      formCandidate.includes("أمبول") || formCandidate.includes("حقن") ? "أمبول" :
+      formCandidate.includes("مرهم") || formCandidate.includes("كريم") ? "مرهم" :
+      formCandidate.includes("قطر") ? "قطرة" :
+      formCandidate.includes("بخاخ") ? "بخاخ" :
+      formCandidate.includes("لبوس") || formCandidate.includes("تحاميل") ? "لبوس" :
+      formCandidate.includes("محلول") || formCandidate.includes("وريد") ? "محلول وريدي" :
+      "أقراص";
+    synced.push({
+      id: `INV-${it.code}`,
+      itemCode: it.code,
+      source: "inventory",
+      tradeName: it.name,
+      scientificName: activeIngredient || "غير محدد",
+      strength,
+      dosageForm,
+      manufacturer: (meta.specs?.manufacturer ?? "").trim(),
+      batchNo: meta.batchNo?.trim() || `INV-${it.code}`,
+      expiryDate: meta.expiryDate?.trim() || "2099-12-31",
+      quantity: round2(qty),
+      unit: it.unit || "علبة",
+      unitPrice: Math.max(0, Number(it.price) || 0),
+      shelfLocation: meta.shelfLocation?.trim() || "—",
+      coldChain: isCold,
+    });
+  }
+  return sortBatchesFefo([...existingBatches.map((b) => ({ ...b, source: b.source ?? "manual" })), ...synced]);
 }
 
 /** Sorts batches using FEFO (First Expired, First Out). */
@@ -171,6 +315,31 @@ export function formatDosageLabel(input: {
 }): string {
   const base = `${input.drugName || "الدواء"}: ${input.dose || "حبة واحدة"} كل ${input.everyHours || "8"} ساعات ${input.mealTiming}`;
   return input.durationDays?.trim() ? `${base} لمدة ${input.durationDays.trim()} أيام` : base;
+}
+
+function escDosageHtml(v: string): string {
+  return v.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] ?? ch));
+}
+
+export function buildDosageLabelPrintHtml(input: {
+  companyName: string;
+  textAr: string;
+  textEn?: string;
+  patientName?: string;
+  date?: string;
+}): string {
+  const enBlock = input.textEn
+    ? `<div dir="ltr" style="margin-top:6px;padding-top:6px;border-top:1px dashed #94a3b8;font-family:ui-monospace,monospace;font-size:11px;text-align:left;color:#334155">${escDosageHtml(input.textEn)}</div>`
+    : "";
+  const patientBlock = input.patientName?.trim()
+    ? `<div style="font-size:11px;color:#475569;margin-bottom:4px">المريض: <strong>${escDosageHtml(input.patientName.trim())}</strong></div>`
+    : "";
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>ملصق الجرعة</title>
+  <style>@page{size:80mm auto;margin:4mm}body{font-family:system-ui,sans-serif;padding:8px;color:#0f172a;margin:0}
+  .lbl{border:2px solid #0f172a;border-radius:10px;padding:10px;max-width:74mm;margin:auto}
+  .hdr{display:flex;justify-content:space-between;font-size:10px;color:#475569;border-bottom:1px solid #cbd5e1;padding-bottom:4px;margin-bottom:6px}</style></head>
+  <body><div class="lbl"><div class="hdr"><strong>${escDosageHtml(input.companyName)}</strong><span dir="ltr">${escDosageHtml(input.date || "")}</span></div>
+  ${patientBlock}<div style="font-size:13px;font-weight:800;line-height:1.6">${escDosageHtml(input.textAr)}</div>${enBlock}</div></body></html>`;
 }
 
 // =============================================================================
@@ -490,11 +659,13 @@ export function loadHealthState(companyId: string): HealthcareOpsState {
   }
 }
 
-export function saveHealthState(companyId: string, state: HealthcareOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveHealthState(companyId: string, state: HealthcareOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(healthKey(companyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist health-ops state:", err);
+    return false;
   }
 }

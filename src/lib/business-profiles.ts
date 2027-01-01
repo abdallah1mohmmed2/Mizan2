@@ -459,11 +459,17 @@ export const ALL_BUSINESS_PROFILE_LIST: BusinessProfileTemplate[] = [
     sectorId: "retail_food",
     name: "البقالات والتموينات",
     tagline: "تجزئة سريعة وبيع آجل",
-    description: "باركود، تعدد وحدات (حبة/كرتون)، بيع آجل للزبائن، ومتابعة الصلاحية.",
-    highlights: ["باركود", "تعدد وحدات", "بيع آجل للزبائن"],
+    description: "باركود، تعدد وحدات (حبة/كرتون)، بيع بالوزن والمبلغ، تحديث أسعار يومي، بيع آجل للزبائن، ومتابعة الصلاحية.",
+    highlights: ["باركود وميزان", "تعدد وحدات", "بيع آجل وصلاحية"],
     icon: "shopping-basket",
     coreEngines: ["retail_fast", "expiry_batches"],
-    features: { wasteTracking: true, loyaltyOffers: false },
+    features: {
+      wasteTracking: true,
+      quickPriceBoard: true,
+      scaleBarcode: true,
+      sellByAmount: true,
+      loyaltyOffers: false,
+    },
     badgeText: "باركود + كاشير",
     labels: {
       customers: "العملاء وحسابات الآجل",
@@ -474,8 +480,8 @@ export const ALL_BUSINESS_PROFILE_LIST: BusinessProfileTemplate[] = [
       dashboardSubtitle: "نظام محاسبة البقالات والتموينات",
     },
     quickActionIds: ["pos", "sale-modal", "purchase-modal", "receipt-modal", "payment-modal", "inventory", "audit-tools", "cash-banks", "reports"],
-    defaultUnits: ["حبة", "كرتون", "درزن", "كيلو", "باكيت", "شدة", "كيس"],
-    expenseCategories: ["إيجار المحل", "رواتب العمال", "كهرباء وثلاجات", "أكياس وتغليف", "نقل وتنزيل", "توالف ونقص جرد"],
+    defaultUnits: ["حبة", "كرتون", "درزن", "كيلو", "باكيت", "شدة", "كيس", "علبة", "لتر", "قارورة", "جرام", "صندوق"],
+    expenseCategories: ["إيجار المحل", "رواتب العمال", "كهرباء وثلاجات", "أكياس وتغليف", "نقل وتنزيل", "توالف ونقص جرد", "صيانة ثلاجات", "مصاريف توصيل"],
   }),
   defineActivity({
     id: "supermarket",
@@ -611,7 +617,7 @@ export const ALL_BUSINESS_PROFILE_LIST: BusinessProfileTemplate[] = [
     highlights: ["تواريخ انتهاء", "رقم التشغيلة", "بيع بالشريط والحبة"],
     icon: "pill",
     coreEngines: ["retail_fast", "expiry_batches"],
-    features: { quotes: true, insuranceBilling: true },
+    features: { quotes: true, insuranceBilling: true, wasteTracking: true, quickPriceBoard: true },
     badgeText: "صلاحية + باركود",
     labels: {
       customer: "عميل / مريض",
@@ -631,8 +637,8 @@ export const ALL_BUSINESS_PROFILE_LIST: BusinessProfileTemplate[] = [
       dashboardSubtitle: "نظام محاسبة الصيدليات ومراقبة الصلاحية",
     },
     quickActionIds: ["pos", "sale-modal", "purchase-modal", "receipt-modal", "payment-modal", "inventory", "parties", "audit-tools", "reports"],
-    defaultUnits: ["علبة", "شريط", "قرص", "عبوة", "زجاجة", "كرتون", "أمبولة"],
-    expenseCategories: ["إيجار الصيدلية", "رواتب الصيادلة", "كهرباء وتبريد الثلاجات", "توالف ومنتهي الصلاحية", "تراخيص ورسوم", "نظافة ومستلزمات"],
+    defaultUnits: ["علبة", "شريط", "قرص", "كبسولة", "عبوة", "زجاجة", "كرتون", "أمبولة", "كيس", "بخاخ", "أنبوب", "محلول"],
+    expenseCategories: ["إيجار الصيدلية", "رواتب الصيادلة", "كهرباء وتبريد الثلاجات", "توالف ومنتهي الصلاحية", "مرتجع شركات منتهي", "شحن وتوصيل مبرد", "تراخيص ورسوم", "نظافة ومستلزمات"],
   }),
   defineActivity({
     id: "clinic",
@@ -972,15 +978,24 @@ export const ALL_BUSINESS_PROFILE_LIST: BusinessProfileTemplate[] = [
     highlights: ["نيس/كري/بلك/إسمنت", "حسابات السائقين", "بيع بالقلاب والرد"],
     icon: "blocks",
     coreEngines: ["retail_fast"],
-    features: { quotes: true, materialsTripsPartial: true },
+    features: { quotes: true, materialsTripsPartial: true, quickPriceBoard: true, wasteTracking: true },
     labels: {
       customers: "المقاولون والعملاء",
       suppliers: "الكسارات والمصانع والسائقون",
       item: "مادة بناء",
       items: "مواد البناء والردود",
     },
-    defaultUnits: ["قلاب", "رد", "متر مكعب", "كيس", "طن", "ألف بلكة", "سيخ"],
-    expenseCategories: ["ديزل القلابات والمعدات", "أجور السائقين والعمال", "صيانة وإطارات", "إيجار المطرح", "رسوم طريق وميزان"],
+    defaultUnits: ["قلاب", "رد", "متر مكعب", "كيس", "طن", "ألف بلكة", "بلكة", "سيخ", "شاحنة / بابور", "لوري", "صندوق", "برميل"],
+    expenseCategories: [
+      "ديزل القلابات والمعدات",
+      "أجور السائقين والعمال",
+      "تحميل وتنزيل (حمالة)",
+      "صيانة وإطارات",
+      "مغاسل وتشحيم وقطع غيار",
+      "إيجار المطرح",
+      "رسوم طريق وميزان",
+      "عمولات سماسرة ومندوبين",
+    ],
   }),
   defineActivity({
     id: "plumbing_paint",
@@ -1993,7 +2008,11 @@ export function getRetailOpsNavLabel(profile: ResolvedBusinessProfile): string {
     case "supermarket":
       return "العروض والميزان والولاء";
     case "grocery":
-      return "الباركود والأصناف السريعة";
+      return "أدوات البقالة والصلاحية";
+    case "pharmacy":
+      return "الأسعار والتوالف والصلاحية";
+    case "building_materials":
+      return "أسعار اليوم والتالف";
     default:
       return "أدوات التجزئة والغذائيات";
   }

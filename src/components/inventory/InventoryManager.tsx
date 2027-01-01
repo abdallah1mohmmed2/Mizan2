@@ -33,8 +33,10 @@ import {
   type ItemsOptionalSectionFlags,
 } from "@/lib/section-ui-config";
 
+import { classifyPosExpiryDays } from "@/lib/medical-pro-suite";
+
 type Mode = "items" | "inventory";
-type ItemFilter = "all" | "low" | "out" | "loss" | "inactive";
+type ItemFilter = "all" | "low" | "out" | "expiring" | "loss" | "inactive";
 
 function readImageAsDataUrl(file: File, onLoad: (url: string) => void) {
   const reader = new FileReader();
@@ -221,6 +223,11 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       else { if (item.active === false) return false; }
       if (itemFilter === "low" && !(bal > 0 && bal <= item.reorder)) return false;
       if (itemFilter === "out" && bal > 0) return false;
+      if (itemFilter === "expiring") {
+        if (!meta?.expiryDate) return false;
+        const level = classifyPosExpiryDays(meta.expiryDate, localISODate());
+        if (level !== "expired" && level !== "soon") return false;
+      }
       if (itemFilter === "loss" && !(item.price < item.cost)) return false;
       if (effCatFilter && (meta?.category ?? "") !== effCatFilter) return false;
       if (!q) return true;
@@ -607,6 +614,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               ["all", "الكل"],
               ["low", "قريب من النفاد"],
               ["out", "نفد الرصيد"],
+              ...(businessProfile.features.expiryDates ? ([["expiring", "قريب/منتهي الصلاحية"]] as const) : []),
               ["loss", "بيع بأقل من التكلفة"],
               ["inactive", "مؤرشف / غير نشط"],
             ] as const).map(([k, label]) => (
@@ -652,7 +660,13 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                 const spec1Key = sectionCfg.items.customFields[0]?.key;
                 const spec2Key = sectionCfg.items.customFields[1]?.key;
                 const renderExtraCell = (key: ItemsExtraColumnKey) => {
-                  if (key === "expiry") return meta.expiryDate ? fmtDate(meta.expiryDate) : "—";
+                  if (key === "expiry") {
+                    if (!meta.expiryDate) return "—";
+                    const lvl = classifyPosExpiryDays(meta.expiryDate, localISODate());
+                    if (lvl === "expired") return <Badge tone="red">منتهي {fmtDate(meta.expiryDate)}</Badge>;
+                    if (lvl === "soon") return <Badge tone="amber">قريب {fmtDate(meta.expiryDate)}</Badge>;
+                    return fmtDate(meta.expiryDate);
+                  }
                   if (key === "batch") return meta.batchNo || "—";
                   if (key === "shelf") return meta.shelfLocation || "—";
                   if (key === "wholesale") return meta.wholesalePrice ? fmtMoney(meta.wholesalePrice, company.baseCurrency) : "—";
@@ -773,6 +787,15 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                   <div><span className="text-muted">{sectionCfg.items.costLabel}:</span> <b className="num">{fmtMoney(item.cost, company.baseCurrency)}</b></div>
                   <div><span className="text-muted">{sectionCfg.items.priceLabel}:</span> <b className={`num ${loss ? "text-bad" : "text-navy-900"}`}>{fmtMoney(item.price, company.baseCurrency)}</b></div>
                 </div>
+                {meta.expiryDate && businessProfile.features.expiryDates && (() => {
+                  const lvl = classifyPosExpiryDays(meta.expiryDate, localISODate());
+                  if (lvl === "ok") return null;
+                  return (
+                    <Badge tone={lvl === "expired" ? "red" : "amber"}>
+                      {lvl === "expired" ? `منتهي الصلاحية: ${fmtDate(meta.expiryDate)}` : `قريب الانتهاء: ${fmtDate(meta.expiryDate)}`}
+                    </Badge>
+                  );
+                })()}
                 {mode === "inventory" && activeWh.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 text-[10.5px] text-muted">
                     {activeWh.map((w) => (

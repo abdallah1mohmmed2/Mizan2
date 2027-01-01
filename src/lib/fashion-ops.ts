@@ -1470,11 +1470,13 @@ export function loadFashionState(companyId: string): FashionOpsState {
   }
 }
 
-export function saveFashionState(companyId: string, state: FashionOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveFashionState(companyId: string, state: FashionOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(fashionKey(companyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist fashion-ops state:", err);
+    return false;
   }
 }

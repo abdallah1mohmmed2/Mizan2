@@ -1,8 +1,10 @@
 import type { EntryInput } from "./accounting";
 import { round2, type CurCode } from "./format";
 import {
+  computePartialDeliveryBalance,
   computeTechInvoiceSummary,
   type CeramicLotRecord,
+  type ConstructionOpsState,
   type TechProjectInvoiceRecord,
   type TruckTripRecord,
   type WorkshopJobRecord,
@@ -62,6 +64,7 @@ export interface CrusherAccountRecord {
   id: string;
   date: string;
   supplierName: string;
+  supplierPartyId?: string;
   material: string;
   qtyText: string;
   amount: number;
@@ -139,6 +142,114 @@ export function buildPrepaidAdvanceEntry(input: {
       { acc: "1101", dr: amt, cr: 0, memo: `تحصيل مقدم — ${input.customerName}` },
       { acc: "4101", dr: 0, cr: amt, memo: `مبيعات مواد بناء مدفوعة مقدماً (${input.material})` },
     ],
+  };
+}
+
+/** Balanced crusher/factory purchase entry (Dr 1131 Inventory / Cr 1101 Cash paid & Cr 2101 AP balance). */
+export function buildCrusherPurchaseEntry(input: {
+  date: string;
+  supplierName: string;
+  supplierPartyId?: string;
+  material: string;
+  qtyText?: string;
+  amount: number;
+  paidAmount: number;
+  cur?: CurCode;
+}): EntryInput {
+  const total = round2(Math.max(0, input.amount));
+  const paid = round2(Math.min(total, Math.max(0, input.paidAmount)));
+  const due = round2(Math.max(0, total - paid));
+  const desc = `توريد من كسارة/مصنع: ${input.supplierName} — ${input.material}${input.qtyText ? ` (${input.qtyText})` : ""}`;
+  const lines: EntryInput["lines"] = [{ acc: "1131", dr: total, cr: 0, memo: desc }];
+  if (paid > 0) lines.push({ acc: "1101", dr: 0, cr: paid, memo: `دفعة نقدية — ${input.supplierName}` });
+  if (due > 0) {
+    lines.push({
+      acc: "2101",
+      dr: 0,
+      cr: due,
+      ...(input.supplierPartyId ? { party: input.supplierPartyId } : {}),
+      memo: `ذمة كسارة/مصنع — ${input.supplierName}`,
+    });
+  }
+  return {
+    date: input.date,
+    desc,
+    type: "purchase",
+    cur: input.cur ?? "YER",
+    rate: 1,
+    auto: true,
+    lines,
+  };
+}
+
+/** Balanced payment entry settling an open crusher/factory payable (Dr 2101 AP / Cr 1101 Cash). */
+export function buildCrusherPaymentEntry(input: {
+  date: string;
+  supplierName: string;
+  supplierPartyId?: string;
+  amount: number;
+  note?: string;
+  cur?: CurCode;
+}): EntryInput {
+  const amt = round2(Math.max(0, input.amount));
+  const desc = `سداد مستحق كسارة/مصنع: ${input.supplierName}${input.note ? ` — ${input.note}` : ""}`;
+  return {
+    date: input.date,
+    desc,
+    type: "payment",
+    cur: input.cur ?? "YER",
+    rate: 1,
+    auto: true,
+    lines: [
+      {
+        acc: "2101",
+        dr: amt,
+        cr: 0,
+        ...(input.supplierPartyId ? { party: input.supplierPartyId } : {}),
+        memo: desc,
+      },
+      { acc: "1101", dr: 0, cr: amt, memo: `صرف نقدي — ${input.supplierName}` },
+    ],
+  };
+}
+
+export interface BuildingMaterialsOpsSummary {
+  totalTrips: number;
+  totalRevenue: number;
+  totalDriverWages: number;
+  totalVehicleExpenses: number;
+  netFleetProfit: number;
+  unpaidDriverBalance: number;
+  openPrepaidOrders: number;
+  totalCrusherDue: number;
+  totalWeighTickets: number;
+}
+
+/** Aggregates fleet profitability, unpaid driver wages, open partial deliveries, and crusher payables. */
+export function summarizeBuildingMaterialsOps(
+  state: Pick<ConstructionOpsState, "trips" | "vehicleExpenses" | "prepaidOrders">,
+  pro: Pick<ConstructionProState, "driverPayouts" | "crusherAccounts" | "weighTickets">,
+): BuildingMaterialsOpsSummary {
+  const totalRevenue = round2(state.trips.reduce((s, t) => s + Math.max(0, t.tripRevenue), 0));
+  const totalDriverWages = round2(state.trips.reduce((s, t) => s + Math.max(0, t.driverWage), 0));
+  const totalVehicleExpenses = round2(state.vehicleExpenses.reduce((s, e) => s + Math.max(0, e.amount), 0));
+  const netFleetProfit = round2(totalRevenue - totalDriverWages - totalVehicleExpenses);
+  const driverSummary = computeDriverAccountSummary(state.trips, pro.driverPayouts);
+  const unpaidDriverBalance = round2(driverSummary.reduce((s, d) => s + Math.max(0, d.balance), 0));
+  const openPrepaidOrders = state.prepaidOrders.filter((o) => !computePartialDeliveryBalance(o).completed).length;
+  const totalCrusherDue = round2(
+    pro.crusherAccounts.reduce((s, c) => s + Math.max(0, (Number(c.amount) || 0) - (Number(c.paidAmount) || 0)), 0),
+  );
+  return {
+    totalTrips: state.trips.length,
+    totalRevenue,
+    totalDriverWages,
+    totalVehicleExpenses,
+    netFleetProfit,
+    unpaidDriverBalance,
+    openPrepaidOrders,
+    totalCrusherDue,
+    totalWeighTickets: pro.weighTickets.length,
   };
 }
 
@@ -854,11 +965,13 @@ export function loadConstructionProState(companyId: string): ConstructionProStat
   }
 }
 
-export function saveConstructionProState(companyId: string, state: ConstructionProState): void {
-  if (typeof window === "undefined") return;
+export function saveConstructionProState(companyId: string, state: ConstructionProState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(proKey(companyId), JSON.stringify(state));
-  } catch {
-    // ignore storage quota errors
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist construction-pro state:", err);
+    return false;
   }
 }

@@ -565,11 +565,13 @@ export function loadAgriState(companyId: string): AgriOpsState {
   }
 }
 
-export function saveAgriState(companyId: string, state: AgriOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveAgriState(companyId: string, state: AgriOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(agriKey(companyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist agri-ops state:", err);
+    return false;
   }
 }

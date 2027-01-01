@@ -1227,11 +1227,13 @@ export function loadAutoState(companyId: string): AutoOpsState {
   }
 }
 
-export function saveAutoState(companyId: string, state: AutoOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveAutoState(companyId: string, state: AutoOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(autoKey(companyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist auto-ops state:", err);
+    return false;
   }
 }

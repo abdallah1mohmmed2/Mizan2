@@ -1199,11 +1199,13 @@ export function loadTechState(companyId: string): TechOpsState {
   }
 }
 
-export function saveTechState(companyId: string, state: TechOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveTechState(companyId: string, state: TechOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(techKey(companyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist tech-ops state:", err);
+    return false;
   }
 }

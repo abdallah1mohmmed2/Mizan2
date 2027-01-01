@@ -35,6 +35,30 @@ export function generateInternalBarcode(seed: string | number): string {
   return `${first12}${ean13CheckDigit(first12)}`;
 }
 
+/** Generates a guaranteed-unique internal EAN-13 barcode against a set of existing barcodes. */
+export function generateUniqueInternalBarcode(
+  seed: string | number,
+  existingBarcodes: Set<string>,
+  offset = 0,
+): string {
+  const digitsOnly = String(seed).replace(/\D/g, "");
+  let counter = Number(digitsOnly.slice(-9)) || 1;
+  counter = (counter + Math.max(0, offset)) % 999_999_999;
+  for (let tries = 0; tries < 5000; tries++) {
+    const num = ((counter + tries) % 999_999_999) || 1;
+    const candidate = generateInternalBarcode(num);
+    if (!existingBarcodes.has(candidate)) {
+      return candidate;
+    }
+  }
+  return generateInternalBarcode(`${Date.now()}${offset}`);
+}
+
+/** Returns active items missing a valid trimmed barcode. */
+export function findItemsMissingBarcode<T extends { active?: boolean; barcode?: string }>(items: T[]): T[] {
+  return items.filter((it) => it.active !== false && !(it.barcode ?? "").trim());
+}
+
 /**
  * Parses variable-weight or variable-price EAN-13 scale barcodes:
  * - Prefix "20" or "22": 5-digit weight in grams (e.g. 01500 => 1.500 kg)
@@ -169,10 +193,16 @@ export function buildWasteEntryInput(input: {
   unitCost: number;
   reason: string;
   baseCurrency: CurCode;
+  /** Optional itemCode + warehouseId attach a stockOut document so real warehouse balance updates atomically. */
+  itemCode?: string;
+  warehouseId?: string;
 }): EntryInput | null {
   const total = round2(Math.max(0, input.quantity) * Math.max(0, input.unitCost));
   if (total <= 0) return null;
-  const desc = `سند تالف/هالك: ${input.itemName} (${input.quantity} ${input.unit}) — ${input.reason || "تلف يومي"}`;
+  const cleanUnit = input.unit.trim() || "حبة";
+  const desc = `سند تالف/هالك: ${input.itemName} (${input.quantity} ${cleanUnit}) — ${input.reason || "تلف يومي"}`;
+  const cleanCode = input.itemCode?.trim().toUpperCase();
+  const cleanWh = input.warehouseId?.trim();
   return {
     date: input.date,
     type: "adjustment",
@@ -184,7 +214,174 @@ export function buildWasteEntryInput(input: {
       { acc: "5210", dr: total, cr: 0, memo: desc },
       { acc: "1131", dr: 0, cr: total, memo: desc },
     ],
+    ...(cleanCode && cleanWh
+      ? {
+          document: {
+            kind: "stockOut" as const,
+            partyId: "",
+            partyName: "تسوية تالف وهالك",
+            paidAmount: 0,
+            dueAmount: 0,
+            warehouseId: cleanWh,
+            lines: [
+              {
+                itemCode: cleanCode,
+                itemName: input.itemName,
+                unit: cleanUnit,
+                quantity: round2(Math.max(0, input.quantity)),
+                unitPrice: round2(Math.max(0, input.unitCost)),
+                lineTotal: total,
+                costTotal: total,
+              },
+            ],
+          },
+        }
+      : {}),
   };
+}
+
+// =============================================================================
+// 4b. Grocery / Retail Expiry Classification & Price Margin Analysis
+// =============================================================================
+export type ExpiryStatus = "expired" | "critical" | "soon" | "ok";
+
+export interface ExpiryItemInput {
+  code: string;
+  name: string;
+  unit: string;
+  barcode?: string;
+  cost: number;
+  price: number;
+  stock?: number;
+  active?: boolean;
+}
+
+export interface ExpiryMetaLike {
+  expiryDate?: string;
+  category?: string;
+  shelfLocation?: string;
+  batchNo?: string;
+}
+
+export interface ExpiryItemRow {
+  code: string;
+  name: string;
+  unit: string;
+  barcode: string;
+  category: string;
+  shelfLocation: string;
+  batchNo: string;
+  expiryDate: string;
+  daysLeft: number;
+  status: ExpiryStatus;
+  stock: number;
+  cost: number;
+  price: number;
+  stockValue: number;
+}
+
+export interface ExpiryClassificationResult {
+  expired: ExpiryItemRow[];
+  critical: ExpiryItemRow[];
+  soon: ExpiryItemRow[];
+  ok: ExpiryItemRow[];
+  missingExpiry: ExpiryItemInput[];
+  expiredValue: number;
+  criticalValue: number;
+  soonValue: number;
+}
+
+export function classifyExpiryItems(
+  items: ExpiryItemInput[],
+  metaMap: Record<string, ExpiryMetaLike | undefined>,
+  todayIso: string,
+  options?: {
+    criticalDays?: number;
+    soonDays?: number;
+    balanceMap?: Record<string, number>;
+  },
+): ExpiryClassificationResult {
+  const criticalDays = Math.max(1, options?.criticalDays ?? 7);
+  const soonDays = Math.max(criticalDays, options?.soonDays ?? 30);
+  const todayMs = Date.parse(`${todayIso.trim()}T00:00:00Z`);
+  const expired: ExpiryItemRow[] = [];
+  const critical: ExpiryItemRow[] = [];
+  const soon: ExpiryItemRow[] = [];
+  const ok: ExpiryItemRow[] = [];
+  const missingExpiry: ExpiryItemInput[] = [];
+
+  for (const it of items) {
+    if (it.active === false) continue;
+    const meta = metaMap[it.code];
+    const exp = (meta?.expiryDate ?? "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) {
+      missingExpiry.push(it);
+      continue;
+    }
+    const expMs = Date.parse(`${exp}T00:00:00Z`);
+    if (!Number.isFinite(expMs) || !Number.isFinite(todayMs)) {
+      missingExpiry.push(it);
+      continue;
+    }
+    const daysLeft = Math.round((expMs - todayMs) / 86_400_000);
+    const rawStock = options?.balanceMap ? (options.balanceMap[it.code] ?? 0) : (it.stock ?? 0);
+    const stock = round2(Math.max(0, Number(rawStock) || 0));
+    const cost = Math.max(0, Number(it.cost) || 0);
+    const price = Math.max(0, Number(it.price) || 0);
+    const status: ExpiryStatus =
+      daysLeft < 0 ? "expired" : daysLeft <= criticalDays ? "critical" : daysLeft <= soonDays ? "soon" : "ok";
+    const row: ExpiryItemRow = {
+      code: it.code,
+      name: it.name,
+      unit: it.unit,
+      barcode: it.barcode ?? "",
+      category: meta?.category ?? "",
+      shelfLocation: meta?.shelfLocation ?? "",
+      batchNo: meta?.batchNo ?? "",
+      expiryDate: exp,
+      daysLeft,
+      status,
+      stock,
+      cost,
+      price,
+      stockValue: round2(stock * cost),
+    };
+    if (status === "expired") expired.push(row);
+    else if (status === "critical") critical.push(row);
+    else if (status === "soon") soon.push(row);
+    else ok.push(row);
+  }
+
+  const byDays = (a: ExpiryItemRow, b: ExpiryItemRow) => a.daysLeft - b.daysLeft;
+  expired.sort(byDays);
+  critical.sort(byDays);
+  soon.sort(byDays);
+  ok.sort(byDays);
+
+  return {
+    expired,
+    critical,
+    soon,
+    ok,
+    missingExpiry,
+    expiredValue: round2(expired.reduce((s, r) => s + r.stockValue, 0)),
+    criticalValue: round2(critical.reduce((s, r) => s + r.stockValue, 0)),
+    soonValue: round2(soon.reduce((s, r) => s + r.stockValue, 0)),
+  };
+}
+
+export interface PriceMarginInfo {
+  marginAmount: number;
+  marginPct: number;
+  isLoss: boolean;
+}
+
+export function computePriceMargin(cost: number, price: number): PriceMarginInfo {
+  const c = Math.max(0, Number(cost) || 0);
+  const p = Math.max(0, Number(price) || 0);
+  const marginAmount = round2(p - c);
+  const marginPct = c > 0 ? round2(((p - c) / c) * 100) : p > 0 ? 100 : 0;
+  return { marginAmount, marginPct, isLoss: p < c };
 }
 
 // =============================================================================
@@ -489,11 +686,13 @@ export function loadRetailState(companyId: string): RetailOpsState {
   }
 }
 
-export function saveRetailState(companyId: string, state: RetailOpsState): void {
-  if (typeof window === "undefined") return;
+export function saveRetailState(companyId: string, state: RetailOpsState): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(retailKey(companyId), JSON.stringify(state));
-  } catch {
-    // Ignore storage quota.
+    return true;
+  } catch (err) {
+    console.warn("[mizan] Failed to persist retail-ops state:", err);
+    return false;
   }
 }

@@ -47,16 +47,17 @@ interface Props {
   companyId: string;
   companyName: string;
   emr: ClinicEmrState;
-  persistEmr: (next: ClinicEmrState) => void;
+  patients?: Array<{ id: string; name: string; phone?: string }>;
+  persistEmr: (next: ClinicEmrState) => boolean;
   today: string;
-  prefill?: { patientName: string; patientPhone?: string; doctorName?: string; department?: MedicalDepartmentType } | null;
+  prefill?: { patientId?: string; patientName: string; patientPhone?: string; doctorName?: string; department?: MedicalDepartmentType } | null;
   toast: (kind: "success" | "error" | "warn" | "info", msg: string) => void;
 }
 
 const makeId = (prefix: string) =>
   `${prefix}-${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Math.random().toString(36).slice(2, 10)}`;
 
-export function IntegratedClinicEmrTab({ companyId, companyName, emr, persistEmr, today, prefill, toast }: Props) {
+export function IntegratedClinicEmrTab({ companyId, companyName, emr, patients = [], persistEmr, today, prefill, toast }: Props) {
   const [showConfig, setShowConfig] = useState(false);
 
   const enabledDepts = useMemo(
@@ -195,17 +196,40 @@ export function IntegratedClinicEmrTab({ companyId, companyName, emr, persistEmr
   };
 
   const saveVisit = () => {
-    if (!patientName.trim()) {
+    const cleanName = patientName.trim();
+    const cleanPhone = patientPhone.trim();
+    if (!cleanName) {
       toast("warn", "أدخل اسم المريض أولاً.");
       return;
     }
+    const matchedPatient =
+      (prefill?.patientId && prefill.patientName.trim() === cleanName
+        ? patients.find((p) => p.id === prefill.patientId)
+        : undefined) ??
+      patients.find(
+        (p) =>
+          p.name.trim() === cleanName &&
+          (!cleanPhone || !p.phone?.trim() || p.phone.trim() === cleanPhone),
+      );
+    const existingVisitPatientId =
+      cleanPhone
+        ? emr.visits.find(
+            (v) => v.patientName.trim() === cleanName && v.patientPhone?.trim() === cleanPhone,
+          )?.patientId
+        : undefined;
+    const resolvedPatientId =
+      matchedPatient?.id ??
+      (prefill?.patientId && prefill.patientName.trim() === cleanName ? prefill.patientId : undefined) ??
+      existingVisitPatientId ??
+      makeId("PT");
+
     const doc = emr.doctors.find((d) => d.id === doctorId) ?? emr.doctors[0];
     const visitId = makeId("VIS");
     const visit: MedicalVisitRecord = {
       id: visitId,
-      patientId: `PT-${patientName.trim().slice(0, 8)}`,
-      patientName: patientName.trim(),
-      patientPhone: patientPhone.trim() || undefined,
+      patientId: resolvedPatientId,
+      patientName: cleanName,
+      patientPhone: cleanPhone || undefined,
       doctorId: doc?.id ?? "DOC-0",
       doctorName: doc?.name ?? "الطبيب المعالج",
       departmentType: department,
@@ -230,16 +254,17 @@ export function IntegratedClinicEmrTab({ companyId, companyName, emr, persistEmr
       createdAt: today,
     }));
 
-    persistEmr({
+    const saved = persistEmr({
       ...emr,
       visits: [visit, ...emr.visits],
       orders: [...createdOrders, ...emr.orders],
     });
+    if (!saved) return;
     setDraftOrders([]);
     setComplaint("");
     setDiagnosis("");
     setPrintView({ mode: createdOrders.some((o) => o.orderType === "rx") ? "rx" : "report", visit, orders: createdOrders });
-    toast("success", `تم حفظ الزيارة السريرية (${visitId}) وربطها بجداول SQLite (medical_visits / prescriptions_and_orders).`);
+    toast("success", `تم حفظ الزيارة السريرية (${visitId}) محلياً بنجاح؛ وتُدرج تلقائياً في نسخة SQLite عند التصدير أو المزامنة.`);
   };
 
   const openPrint = (mode: "rx" | "report", visit: MedicalVisitRecord, orders: ClinicalOrderRecord[]) => {
@@ -541,7 +566,7 @@ export function IntegratedClinicEmrTab({ companyId, companyName, emr, persistEmr
           </div>
 
           <Btn variant="primary" className="btn-3d-primary w-full justify-center" onClick={saveVisit}>
-            <CheckCircle2 size={16} /> حفظ الزيارة والروشتة والطلبات في السجل الطبي (SQLite)
+            <CheckCircle2 size={16} /> حفظ الزيارة والروشتة والطلبات في السجل الطبي
           </Btn>
         </div>
 

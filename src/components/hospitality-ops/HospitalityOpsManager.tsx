@@ -65,9 +65,10 @@ export function HospitalityOpsManager() {
     return () => window.clearTimeout(t);
   }, [activeCompanyId]);
 
-  const persist = (next: HospitalityOpsState) => {
-    setState(next);
-    saveHospitalityState(activeCompanyId, next);
+  const persist = (next: HospitalityOpsState): boolean => {
+    const ok = saveHospitalityState(activeCompanyId, next);
+    if (ok) setState(next);
+    return ok;
   };
 
   const visibleTabs = useMemo(() => {

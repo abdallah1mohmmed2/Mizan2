@@ -866,7 +866,7 @@ export function PosManager() {
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">{sectionCfg.pos.pageTitle}</h1>
-          {sectionCfg.pos.modeChips.slice(0, 4).map((chip) => (
+          {sectionCfg.pos.modeChips.slice(0, 5).map((chip) => (
             <Badge key={chip} tone="blue">{chip}</Badge>
           ))}
         </div>

@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import type { EntryInput } from "@/lib/accounting";
 import { Badge, Btn, Field, inputCls } from "@/components/ui/ui";
-import { round2 } from "@/lib/format";
+import { round2, type CurCode } from "@/lib/format";
 import type {
   CeramicLotRecord,
   ConstructionOpsState,
@@ -28,6 +28,8 @@ import {
   PLUMBING_UNIT_PRESETS,
   PROCESSING_OP_LABELS,
   WEATHER_LABELS,
+  buildCrusherPaymentEntry,
+  buildCrusherPurchaseEntry,
   buildDispatchSlipHtml,
   buildDriverPayoutEntry,
   buildProcessingOrderHtml,
@@ -90,6 +92,9 @@ export function BuildingMaterialsProPanel({
   toast,
   submitEntry,
   onDeleteExpense,
+  baseCurrency = "YER",
+  supplierParties = [],
+  onProUpdated,
 }: {
   companyId: string;
   companyName: string;
@@ -99,6 +104,9 @@ export function BuildingMaterialsProPanel({
   toast: ToastFn;
   submitEntry: SubmitFn;
   onDeleteExpense: (expenseId: string) => void;
+  baseCurrency?: CurCode;
+  supplierParties?: { id: string; name: string }[];
+  onProUpdated?: () => void;
 }) {
   const [pro, setPro] = useState<ConstructionProState>(() => loadConstructionProState(companyId));
   useEffect(() => {
@@ -108,6 +116,7 @@ export function BuildingMaterialsProPanel({
   const save = (next: ConstructionProState) => {
     setPro(next);
     saveConstructionProState(companyId, next);
+    onProUpdated?.();
   };
 
   // Weighbridge
@@ -128,19 +137,74 @@ export function BuildingMaterialsProPanel({
   const [dpAmtMap, setDpAmtMap] = useState<Record<string, string>>({});
 
   // Crusher / Supplier accounts
+  const [crPartyId, setCrPartyId] = useState("");
   const [crSup, setCrSup] = useState("");
   const [crMat, setCrMat] = useState("رمل ناعم");
   const [crQty, setCrQty] = useState("");
   const [crAmt, setCrAmt] = useState("");
   const [crPaid, setCrPaid] = useState("0");
+  const [crPayAmtMap, setCrPayAmtMap] = useState<Record<string, string>>({});
+
+  const addCrusherMovement = (postEntry: boolean) => {
+    const amt = Number(crAmt) || 0;
+    const paid = round2(Math.min(amt, Math.max(0, Number(crPaid) || 0)));
+    const supName = crSup.trim() || supplierParties.find((s) => s.id === crPartyId)?.name || "";
+    if (!supName || amt <= 0) {
+      toast("warn", "أدخل اسم الكسارة/المصنع والمبلغ الإجمالي.");
+      return;
+    }
+    if (postEntry) {
+      const res = submitEntry(
+        buildCrusherPurchaseEntry({
+          date: today,
+          supplierName: supName,
+          supplierPartyId: crPartyId || undefined,
+          material: crMat.trim() || "مواد",
+          qtyText: crQty.trim() || undefined,
+          amount: amt,
+          paidAmount: paid,
+          cur: baseCurrency,
+        }),
+        "post",
+      );
+      if (!res.ok) {
+        toast("error", res.errors[0] || "تعذر ترحيل قيد توريد الكسارة.");
+        return;
+      }
+      toast("success", `تم تسجيل حركة الكسارة وترحيل القيد #${res.entry?.no ?? ""}`);
+    } else {
+      toast("success", "تم تسجيل حركة الكسارة/المصنع بالسجل.");
+    }
+    save({
+      ...pro,
+      crusherAccounts: [
+        {
+          id: makeId("CR"),
+          date: today,
+          supplierName: supName,
+          supplierPartyId: crPartyId || undefined,
+          material: crMat.trim() || "مواد",
+          qtyText: crQty.trim() || "—",
+          amount: amt,
+          paidAmount: paid,
+        },
+        ...pro.crusherAccounts,
+      ],
+    });
+    setCrSup("");
+    setCrPartyId("");
+    setCrQty("");
+    setCrAmt("");
+    setCrPaid("0");
+  };
 
   return (
     <div className="space-y-5">
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
         {/* Weighbridge + Dispatch Slip */}
         <div className="surface-card space-y-3 p-5">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <Scale size={16} className="text-amber-600" /> تذكرة ميزان بسكول وبوليصة تحميل القلاب
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
+            <Scale size={16} className="text-warn" /> تذكرة ميزان بسكول وبوليصة تحميل القلاب
           </h3>
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             <Field label="رقم اللوحة"><input className={inputCls} value={wbPlate} onChange={(e) => setWbPlate(e.target.value)} placeholder="مثال: أ 4512" /></Field>
@@ -149,7 +213,7 @@ export function BuildingMaterialsProPanel({
             <Field label="الكسارة / المورد"><input className={inputCls} value={wbSupplier} onChange={(e) => setWbSupplier(e.target.value)} /></Field>
             <Field label="وجهة التفريغ"><input className={inputCls} value={wbDest} onChange={(e) => setWbDest(e.target.value)} /></Field>
             <div className="flex items-end pb-1">
-              <div className="w-full rounded-xl bg-amber-50 px-3 py-2 text-center text-xs font-extrabold text-amber-800">
+              <div className="w-full rounded-xl bg-warn-soft px-3 py-2 text-center text-xs font-extrabold text-warn">
                 الصافي: {wbNet.toLocaleString("en-US")} كجم
               </div>
             </div>
@@ -185,15 +249,15 @@ export function BuildingMaterialsProPanel({
             </div>
           </div>
 
-          <div className="max-h-52 space-y-2 overflow-y-auto border-t border-slate-100 pt-2.5 text-xs">
+          <div className="max-h-52 space-y-2 overflow-y-auto border-t border-line pt-2.5 text-xs">
             {pro.weighTickets.length === 0 ? (
-              <div className="py-3 text-center text-slate-400">لا توجد تذاكر ميزان مسجلة بعد.</div>
+              <div className="rounded-xl border border-dashed border-line py-3 text-center text-muted">لا توجد تذاكر ميزان مسجلة بعد.</div>
             ) : (
               pro.weighTickets.map((w) => (
-                <div key={w.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2">
+                <div key={w.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-2 px-3 py-2">
                   <div>
-                    <strong>{w.plateNo}</strong> — {w.material} ({w.netKg.toLocaleString("en-US")} كجم)
-                    <div className="text-[10px] text-slate-500">{w.date} • السائق: {w.driverName} • المورد: {w.supplierOrCrusher}</div>
+                    <strong className="text-navy-900">{w.plateNo}</strong> — {w.material} ({w.netKg.toLocaleString("en-US")} كجم)
+                    <div className="text-[10px] text-muted">{w.date} • السائق: {w.driverName} • المورد: {w.supplierOrCrusher}</div>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Btn
@@ -221,7 +285,7 @@ export function BuildingMaterialsProPanel({
                       type="button"
                       aria-label="حذف"
                       onClick={() => save({ ...pro, weighTickets: pro.weighTickets.filter((x) => x.id !== w.id) })}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      className="rounded-lg p-1.5 text-muted hover:bg-bad-soft hover:text-bad"
                     >
                       <Trash2 size={13} />
                     </button>
@@ -234,27 +298,27 @@ export function BuildingMaterialsProPanel({
 
         {/* Driver Account Statement & Payout */}
         <div className="surface-card space-y-3 p-5">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <Users size={16} className="text-sky-600" /> كشف حساب السائقين وتصفية الأجور
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
+            <Users size={16} className="text-accent" /> كشف حساب السائقين وتصفية الأجور
           </h3>
           {driverRows.length === 0 ? (
-            <div className="rounded-xl bg-slate-50 py-5 text-center text-xs text-slate-400">
+            <div className="rounded-xl border border-dashed border-line bg-surface-2 py-5 text-center text-xs text-muted">
               ستظهر حسابات السائقين وأجورهم تلقائياً فور تسجيل نقلات القلابات.
             </div>
           ) : (
             <div className="space-y-2 text-xs">
               {driverRows.map((d) => (
-                <div key={d.driverName} className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                <div key={d.driverName} className="rounded-xl border border-line bg-surface-2 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <strong className="text-slate-900">{d.driverName}</strong>
-                      <span className="mr-2 text-[10px] text-slate-500">({d.tripsCount} نقلات)</span>
+                      <strong className="text-navy-900">{d.driverName}</strong>
+                      <span className="mr-2 text-[10px] text-muted">({d.tripsCount} نقلات)</span>
                     </div>
                     <Badge tone={d.balance > 0 ? "amber" : "green"}>
                       {d.balance > 0 ? `مستحق له ${money(d.balance)}` : "مصفّى"}
                     </Badge>
                   </div>
-                  <div className="mt-1 text-[11px] text-slate-600">
+                  <div className="mt-1 text-[11px] text-sub">
                     إجمالي الأجر: {money(d.earned)} • المصروف: {money(d.paid)}
                   </div>
                   <div className="mt-2 grid grid-cols-[1fr_auto] gap-2">
@@ -272,7 +336,7 @@ export function BuildingMaterialsProPanel({
                         const amt = Number(dpAmtMap[d.driverName]) || d.balance;
                         if (amt <= 0) return;
                         const res = submitEntry(
-                          buildDriverPayoutEntry({ date: today, driverName: d.driverName, amount: amt }),
+                          buildDriverPayoutEntry({ date: today, driverName: d.driverName, amount: amt, cur: baseCurrency }),
                           "post",
                         );
                         if (!res.ok) {
@@ -303,26 +367,28 @@ export function BuildingMaterialsProPanel({
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
         {/* Detailed Vehicle Expenses Log */}
         <div className="surface-card space-y-3 p-5">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <Truck size={16} className="text-rose-600" /> سجل مصاريف القلابات التفصيلي (الديزل / الزيت / الصيانة)
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
+            <Truck size={16} className="text-bad" /> سجل مصاريف القلابات التفصيلي (الديزل / الزيت / الصيانة)
           </h3>
           {state.vehicleExpenses.length === 0 ? (
-            <div className="py-4 text-center text-xs text-slate-400">لا توجد مصاريف آليات مسجلة بعد.</div>
+            <div className="rounded-xl border border-dashed border-line bg-surface-2 py-4 text-center text-xs text-muted">
+              لا توجد مصاريف آليات مسجلة بعد.
+            </div>
           ) : (
             <div className="max-h-52 space-y-1.5 overflow-y-auto text-xs">
               {state.vehicleExpenses.map((e) => (
-                <div key={e.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 px-3 py-2">
+                <div key={e.id} className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2 px-3 py-2">
                   <div>
-                    <strong>{e.plateNo}</strong> — {e.desc}
-                    <div className="text-[10px] text-slate-500">{e.date}</div>
+                    <strong className="text-navy-900">{e.plateNo}</strong> — {e.desc}
+                    <div className="text-[10px] text-muted">{e.date}</div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <strong className="text-rose-700">{money(e.amount)}</strong>
+                    <strong className="num text-bad">{money(e.amount)}</strong>
                     <button
                       type="button"
                       aria-label="حذف"
                       onClick={() => onDeleteExpense(e.id)}
-                      className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      className="rounded p-1 text-muted hover:bg-bad-soft hover:text-bad"
                     >
                       <Trash2 size={13} />
                     </button>
@@ -335,65 +401,128 @@ export function BuildingMaterialsProPanel({
 
         {/* Crushers & Factory Accounts */}
         <div className="surface-card space-y-3 p-5">
-          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <ClipboardList size={16} className="text-emerald-600" /> حسابات الكسارات والمصانع والموردين
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
+            <ClipboardList size={16} className="text-ok" /> حسابات الكسارات والمصانع والموردين
           </h3>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            <input className={inputCls} value={crSup} onChange={(e) => setCrSup(e.target.value)} placeholder="اسم الكسارة / المصنع" />
-            <input className={inputCls} value={crMat} onChange={(e) => setCrMat(e.target.value)} placeholder="المادة" />
-            <input className={inputCls} value={crQty} onChange={(e) => setCrQty(e.target.value)} placeholder="الكمية (مثال: 10 ردود)" />
-            <input type="number" className={inputCls} value={crAmt} onChange={(e) => setCrAmt(e.target.value)} placeholder="الإجمالي" />
-            <input type="number" className={inputCls} value={crPaid} onChange={(e) => setCrPaid(e.target.value)} placeholder="المدفوع" />
-            <Btn
-              variant="secondary"
-              onClick={() => {
-                if (!crSup.trim() || (Number(crAmt) || 0) <= 0) return;
-                save({
-                  ...pro,
-                  crusherAccounts: [
-                    {
-                      id: makeId("CR"),
-                      date: today,
-                      supplierName: crSup.trim(),
-                      material: crMat.trim() || "مواد",
-                      qtyText: crQty.trim() || "—",
-                      amount: Number(crAmt) || 0,
-                      paidAmount: Number(crPaid) || 0,
-                    },
-                    ...pro.crusherAccounts,
-                  ],
-                });
-                setCrSup("");
-                setCrAmt("");
-                toast("success", "تم تسجيل حركة الكسارة/المصنع.");
-              }}
-            >
-              إضافة حركة
+            {supplierParties.length > 0 && (
+              <Field label="مورد مسجل">
+                <select
+                  className={inputCls}
+                  value={crPartyId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setCrPartyId(id);
+                    const found = supplierParties.find((s) => s.id === id);
+                    if (found) setCrSup(found.name);
+                  }}
+                >
+                  <option value="">اختر مورداً...</option>
+                  {supplierParties.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            <Field label="اسم الكسارة / المصنع">
+              <input className={inputCls} value={crSup} onChange={(e) => setCrSup(e.target.value)} placeholder="مثال: كسارة بني حشيش" />
+            </Field>
+            <Field label="المادة">
+              <input className={inputCls} value={crMat} onChange={(e) => setCrMat(e.target.value)} placeholder="كري / رمل / إسمنت" />
+            </Field>
+            <Field label="الكمية">
+              <input className={inputCls} value={crQty} onChange={(e) => setCrQty(e.target.value)} placeholder="مثال: 10 ردود" />
+            </Field>
+            <Field label="الإجمالي">
+              <input type="number" className={inputCls} value={crAmt} onChange={(e) => setCrAmt(e.target.value)} placeholder="0" />
+            </Field>
+            <Field label="المدفوع">
+              <input type="number" className={inputCls} value={crPaid} onChange={(e) => setCrPaid(e.target.value)} placeholder="0" />
+            </Field>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Btn variant="primary" size="sm" onClick={() => addCrusherMovement(true)}>
+              <Plus size={13} /> تسجيل وترحيل
+            </Btn>
+            <Btn variant="secondary" size="sm" onClick={() => addCrusherMovement(false)}>
+              حفظ فقط
             </Btn>
           </div>
-          <div className="max-h-44 space-y-1.5 overflow-y-auto text-xs">
-            {pro.crusherAccounts.map((c) => {
-              const rem = round2(Math.max(0, c.amount - c.paidAmount));
-              return (
-                <div key={c.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 px-3 py-2">
-                  <div>
-                    <strong>{c.supplierName}</strong> — {c.material} ({c.qtyText})
-                    <div className="text-[10px] text-slate-500">{c.date} • مدفوع {money(c.paidAmount)}</div>
+          <div className="max-h-56 space-y-2 overflow-y-auto text-xs">
+            {pro.crusherAccounts.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-line bg-surface-2 py-4 text-center text-muted">
+                لا توجد حركات كسارات أو مصانع مسجلة بعد.
+              </div>
+            ) : (
+              pro.crusherAccounts.map((c) => {
+                const rem = round2(Math.max(0, c.amount - c.paidAmount));
+                return (
+                  <div key={c.id} className="space-y-2 rounded-lg border border-line bg-surface-2 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <strong className="text-navy-900">{c.supplierName}</strong> — {c.material} ({c.qtyText})
+                        <div className="text-[10px] text-muted">{c.date} • الإجمالي {money(c.amount)} • مدفوع {money(c.paidAmount)}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Badge tone={rem > 0 ? "amber" : "green"}>{rem > 0 ? `متبقي ${money(rem)}` : "مسدد"}</Badge>
+                        <button
+                          type="button"
+                          aria-label="حذف"
+                          onClick={() => save({ ...pro, crusherAccounts: pro.crusherAccounts.filter((x) => x.id !== c.id) })}
+                          className="rounded p-1 text-muted hover:bg-bad-soft hover:text-bad"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                    {rem > 0 && (
+                      <div className="grid grid-cols-[1fr_auto] gap-2">
+                        <input
+                          type="number"
+                          className={inputCls}
+                          placeholder={`دفعة سداد (حتى ${rem})`}
+                          value={crPayAmtMap[c.id] || ""}
+                          onChange={(e) => setCrPayAmtMap((p) => ({ ...p, [c.id]: e.target.value }))}
+                        />
+                        <Btn
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            const pay = round2(Math.min(rem, Number(crPayAmtMap[c.id]) || rem));
+                            if (pay <= 0) return;
+                            const res = submitEntry(
+                              buildCrusherPaymentEntry({
+                                date: today,
+                                supplierName: c.supplierName,
+                                supplierPartyId: c.supplierPartyId,
+                                amount: pay,
+                                note: `${c.material} (${c.qtyText})`,
+                                cur: baseCurrency,
+                              }),
+                              "post",
+                            );
+                            if (!res.ok) {
+                              toast("error", res.errors[0] || "تعذر ترحيل قيد السداد.");
+                              return;
+                            }
+                            save({
+                              ...pro,
+                              crusherAccounts: pro.crusherAccounts.map((x) =>
+                                x.id === c.id ? { ...x, paidAmount: round2(x.paidAmount + pay) } : x,
+                              ),
+                            });
+                            setCrPayAmtMap((p) => ({ ...p, [c.id]: "" }));
+                            toast("success", `تم سداد ${money(pay)} للمورد ${c.supplierName} وترحيل القيد.`);
+                          }}
+                        >
+                          <Wallet size={12} /> تسديد دفعة
+                        </Btn>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Badge tone={rem > 0 ? "amber" : "green"}>{rem > 0 ? `متبقي ${money(rem)}` : "مسدد"}</Badge>
-                    <button
-                      type="button"
-                      aria-label="حذف"
-                      onClick={() => save({ ...pro, crusherAccounts: pro.crusherAccounts.filter((x) => x.id !== c.id) })}
-                      className="rounded p-1 text-slate-400 hover:text-rose-600"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </div>
       </div>
