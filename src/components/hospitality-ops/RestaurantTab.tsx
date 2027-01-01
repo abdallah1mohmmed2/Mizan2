@@ -20,11 +20,11 @@ import { useApp } from "@/components/AppProvider";
 import { Btn, Field, Modal, inputCls, printModal } from "@/components/ui/ui";
 import { PendingOpsReconcileBar } from "@/components/ui/PendingOpsReconcileBar";
 import {
+  cancelPendingOp,
   executeTwoPhaseOp,
   loadPendingOps,
   makeOpKey,
   reconcilePendingOp,
-  removePendingOp,
   type PendingOpRecord,
 } from "@/lib/op-tx";
 import { round2 } from "@/lib/format";
@@ -428,6 +428,10 @@ export function RestaurantTab({
     setSettleService("");
     setSettleTip("");
     setSettleTaxRate("");
+    if (result.phase === "committed_cleanup_failed") {
+      toast("warn", `تم التحصيل وترحيل القيد #${result.entry.no}`, result.warning);
+      return;
+    }
     toast(
       "success",
       result.reusedExisting
@@ -441,6 +445,7 @@ export function RestaurantTab({
       scopeId: activeCompanyId,
       op,
       entries,
+      retrySubmitEntry: submitEntry,
       applyFinal: (_entry, pending) => {
         const tableId = (pending.payload as { tableId?: string } | undefined)?.tableId;
         if (!tableId) return true;
@@ -449,21 +454,25 @@ export function RestaurantTab({
     });
     refreshPendingOps();
     if (!res.ok) {
-      toast("error", res.error);
+      toast(res.phase === "cleanup_failed" ? "warn" : "error", res.error);
       return;
     }
     toast(
       "success",
-      res.matchedEntry
-        ? `تمت المصالحة وإغلاق الطاولة دون تكرار القيد (#${res.matchedEntry.no}).`
-        : "تم إغلاق السجل المعلّق بنجاح.",
+      res.reposted
+        ? `تم ترحيل القيد (#${res.matchedEntry.no}) وإغلاق الطاولة بنجاح.`
+        : `تمت المصالحة وإغلاق الطاولة دون تكرار القيد (#${res.matchedEntry.no}).`,
     );
   };
 
-  const handleDismissPending = (op: PendingOpRecord) => {
-    removePendingOp(activeCompanyId, op.opKey);
+  const handleCancelPending = (op: PendingOpRecord, reason: string) => {
+    const res = cancelPendingOp({ scopeId: activeCompanyId, op, entries, reason });
     refreshPendingOps();
-    toast("info", "تم تجاهل إشعار العملية المعلّقة.");
+    if (!res.ok) {
+      toast("error", res.error);
+      return;
+    }
+    toast("info", "تم إلغاء العملية غير المرحّلة وتوثيق السبب في السجل.");
   };
 
   const handleAddReservation = () => {
@@ -498,8 +507,9 @@ export function RestaurantTab({
     <div className="space-y-4">
       <PendingOpsReconcileBar
         pendingOps={pendingOps}
+        entries={entries}
         onReconcile={handleReconcilePending}
-        onDismiss={handleDismissPending}
+        onCancel={handleCancelPending}
       />
       {/* Sub-navigation segmented bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">

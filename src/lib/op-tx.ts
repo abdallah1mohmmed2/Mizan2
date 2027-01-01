@@ -15,7 +15,20 @@ export interface PendingOpRecord<TPayload = unknown> {
   status: "pending" | "journal_posted";
   entryId?: string;
   entryNo?: string;
+  /** Stored during Phase 1 so crash-recovery can safely retry posting if no entry exists yet. */
+  entryInput?: EntryInput;
   payload?: TPayload;
+}
+
+export interface CancelledOpAudit {
+  opKey: string;
+  module: PendingOpModule;
+  kind: string;
+  label: string;
+  amount?: number;
+  reason: string;
+  cancelledAt: string;
+  originalCreatedAt: string;
 }
 
 export interface StorageLike {
@@ -38,9 +51,20 @@ export function pendingOpsStorageKey(scopeId: string): string {
   return `mizan-pending-ops:${scopeId || "primary"}`;
 }
 
+export function cancelledOpsStorageKey(scopeId: string): string {
+  return `mizan-cancelled-ops:${scopeId || "primary"}`;
+}
+
 export function makeOpKey(module: PendingOpModule, kind: string, recordId: string): string {
   const cleanId = (recordId || "").trim() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   return `op:${module}:${kind}:${cleanId}`;
+}
+
+export function findMatchingEntry(entries: JEntry[], op: Pick<PendingOpRecord, "opKey" | "entryId">): JEntry | undefined {
+  return (
+    entries.find((e) => e.opKey === op.opKey) ??
+    (op.entryId ? entries.find((e) => e.id === op.entryId) : undefined)
+  );
 }
 
 export function loadPendingOps(scopeId: string, storage?: StorageLike | null): PendingOpRecord[] {
@@ -55,6 +79,19 @@ export function loadPendingOps(scopeId: string, storage?: StorageLike | null): P
       (item): item is PendingOpRecord =>
         Boolean(item && typeof item === "object" && typeof item.opKey === "string" && typeof item.module === "string"),
     );
+  } catch {
+    return [];
+  }
+}
+
+export function loadCancelledOps(scopeId: string, storage?: StorageLike | null): CancelledOpAudit[] {
+  const s = getBrowserStorage(storage);
+  if (!s) return [];
+  try {
+    const raw = s.getItem(cancelledOpsStorageKey(scopeId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
@@ -90,16 +127,93 @@ export function upsertPendingOp<TPayload = unknown>(
   return savePendingOps(scopeId, next, storage);
 }
 
+/**
+ * Safely deletes a pending op by opKey.
+ * Uses setItem fallback only if removeItem throws? No — surfaces failure strictly so callers never hide an uncleaned op.
+ */
 export function removePendingOp(scopeId: string, opKey: string, storage?: StorageLike | null): boolean {
-  const current = loadPendingOps(scopeId, storage);
+  const s = getBrowserStorage(storage);
+  if (!s) return true;
+  const current = loadPendingOps(scopeId, s);
   const next = current.filter((item) => item.opKey !== opKey);
   if (next.length === current.length) return true;
-  return savePendingOps(scopeId, next, storage);
+  return savePendingOps(scopeId, next, s);
+}
+
+/**
+ * Guards against silently dismissing unresolved ops that already have a posted journal entry.
+ */
+export function canCancelPendingOp(
+  op: PendingOpRecord,
+  entries: JEntry[],
+): { allowed: boolean; reason?: string } {
+  const matched = findMatchingEntry(entries, op);
+  if (matched) {
+    return {
+      allowed: false,
+      reason: `لا يمكن إلغاء العملية لأن القيد المحاسبي #${matched.no} مرحّل بالفعل؛ يجب إتمام المصالحة أو عكس القيد محاسبياً أولاً.`,
+    };
+  }
+  if (op.status === "journal_posted") {
+    return {
+      allowed: false,
+      reason: `العملية مسجّلة بأن قيدها ${op.entryNo ? `#${op.entryNo} ` : ""}قد رُحّل؛ يُمنع تجاهلها قبل التحقق من دفتر القيود.`,
+    };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Performs a documented cancellation of an unposted pending op.
+ * Writes an audit record BEFORE removing the pending op; never cancels if a journal entry exists.
+ */
+export function cancelPendingOp(args: {
+  scopeId: string;
+  op: PendingOpRecord;
+  entries: JEntry[];
+  reason: string;
+  storage?: StorageLike | null;
+  now?: string;
+}): { ok: true; audit: CancelledOpAudit } | { ok: false; error: string } {
+  const { scopeId, op, entries, reason, storage, now = new Date().toISOString() } = args;
+  const cleanReason = reason.trim();
+  if (!cleanReason) {
+    return { ok: false, error: "يجب إدخال سبب واضح لإلغاء العملية المعلّقة وتوثيقه." };
+  }
+  const guard = canCancelPendingOp(op, entries);
+  if (!guard.allowed) {
+    return { ok: false, error: guard.reason || "لا يمكن إلغاء هذه العملية." };
+  }
+  const s = getBrowserStorage(storage);
+  const audit: CancelledOpAudit = {
+    opKey: op.opKey,
+    module: op.module,
+    kind: op.kind,
+    label: op.label,
+    amount: op.amount,
+    reason: cleanReason,
+    cancelledAt: now,
+    originalCreatedAt: op.createdAt,
+  };
+  if (s) {
+    try {
+      const existing = loadCancelledOps(scopeId, s);
+      s.setItem(cancelledOpsStorageKey(scopeId), JSON.stringify([audit, ...existing]));
+    } catch (err) {
+      console.warn(`[mizan] Failed to record cancelled op audit for ${scopeId}:`, err);
+      return { ok: false, error: "تعذر توثيق سجل الإلغاء محلياً — تم الإبقاء على العملية المعلّقة." };
+    }
+  }
+  const removed = removePendingOp(scopeId, op.opKey, storage);
+  if (!removed) {
+    return { ok: false, error: "تم توثيق سبب الإلغاء لكن تعذر إزالة العملية من قائمة المعلّقات — أعد المحاولة بعد تحرير مساحة التخزين." };
+  }
+  return { ok: true, audit };
 }
 
 export type SubmitEntryResult = { ok: boolean; errors: string[]; entry?: JEntry };
 
-export interface TwoPhaseOpArgs<TPayload = Record<string, unknown>> {
+export interface TwoPhaseOpArgs<TPayload = unknown> {
   scopeId: string;
   opKey: string;
   module: PendingOpModule;
@@ -119,20 +233,21 @@ export interface TwoPhaseOpArgs<TPayload = Record<string, unknown>> {
 
 export type TwoPhaseOpResult =
   | { ok: true; phase: "committed"; opKey: string; entry: JEntry; reusedExisting: boolean }
+  | { ok: true; phase: "committed_cleanup_failed"; opKey: string; entry: JEntry; reusedExisting: boolean; warning: string }
   | { ok: false; phase: "pending_save_failed"; opKey: string; error: string }
   | { ok: false; phase: "journal_failed"; opKey: string; errors: string[] }
   | { ok: false; phase: "finalize_failed"; opKey: string; entry: JEntry; error: string };
 
 /**
  * Executes a two-phase operational + journal transaction with idempotent opKey protection:
- *  1) Saves a durable `pending` intent (and optional pending domain state) BEFORE touching the journal.
- *     If local storage is full here, nothing is posted — preventing orphan journal entries.
+ *  1) Saves a durable `pending` intent (including entryInput) BEFORE touching the journal.
+ *     If local storage fails here, nothing is posted — preventing orphan journal entries.
  *  2) Reuses an existing posted entry matching `opKey` if already present, otherwise posts with `opKey`.
  *     If journal posting fails, rolls back the pending state and clears the intent.
- *  3) Records `journal_posted` on the intent, persists the finalized domain state, and clears the intent.
- *     If Phase 3 storage fails, the pending intent remains ready for one-click reconciliation without double posting.
+ *  3) Records `journal_posted` on the intent, persists the finalized domain state, and removes the intent.
+ *     If Phase 3 save or cleanup fails, the intent remains safely visible for idempotent reconciliation.
  */
-export function executeTwoPhaseOp<TPayload = Record<string, unknown>>(
+export function executeTwoPhaseOp<TPayload = unknown>(
   args: TwoPhaseOpArgs<TPayload>,
 ): TwoPhaseOpResult {
   const {
@@ -153,9 +268,9 @@ export function executeTwoPhaseOp<TPayload = Record<string, unknown>>(
     now = new Date().toISOString(),
   } = args;
 
-  const existingEntry = entries.find((e) => e.opKey === opKey);
+  const existingEntry = findMatchingEntry(entries, { opKey });
 
-  // Phase 1: Durably persist pending intent BEFORE posting to ledger (unless reconciling an existing entry)
+  // Phase 1: Durably persist pending intent (with entryInput for crash recovery) BEFORE posting to ledger
   const pendingRecord: PendingOpRecord<TPayload> = {
     opKey,
     module,
@@ -165,6 +280,7 @@ export function executeTwoPhaseOp<TPayload = Record<string, unknown>>(
     createdAt: now,
     status: existingEntry ? "journal_posted" : "pending",
     ...(existingEntry ? { entryId: existingEntry.id, entryNo: existingEntry.no } : {}),
+    entryInput: { ...entryInput, opKey },
     payload,
   };
 
@@ -233,7 +349,18 @@ export function executeTwoPhaseOp<TPayload = Record<string, unknown>>(
     };
   }
 
-  removePendingOp(scopeId, opKey, storage);
+  const cleaned = removePendingOp(scopeId, opKey, storage);
+  if (!cleaned) {
+    return {
+      ok: true,
+      phase: "committed_cleanup_failed",
+      opKey,
+      entry: postedEntry,
+      reusedExisting,
+      warning: `تم ترحيل القيد #${postedEntry.no} وحفظ السجل بنجاح، لكن تعذر حذف العملية من قائمة المعلّقات — عند إعادة المصالحة لن يتكرر القيد أو السجل.`,
+    };
+  }
+
   return {
     ok: true,
     phase: "committed",
@@ -243,26 +370,109 @@ export function executeTwoPhaseOp<TPayload = Record<string, unknown>>(
   };
 }
 
+export type ReconcileResult =
+  | { ok: true; cleared: true; reposted: boolean; matchedEntry: JEntry }
+  | {
+      ok: false;
+      phase: "missing_journal" | "needs_manual_action" | "journal_failed" | "finalize_failed" | "cleanup_failed";
+      error: string;
+      errors?: string[];
+      matchedEntry?: JEntry;
+    };
+
 /**
- * Reconciles a single pending op against the current journal entries without re-posting.
- * Returns whether the operational side was completed and cleared.
+ * Strictly reconciles a pending op against the accounting ledger:
+ *  - Entry EXISTS: completes the operational record WITHOUT posting a duplicate journal entry.
+ *  - Entry MISSING + status `journal_posted`: halts reconciliation and demands manual ledger check.
+ *  - Entry MISSING + status `pending` + saved `entryInput` + `retrySubmitEntry`: safely re-posts with original `opKey`,
+ *    then completes the operational record.
+ *  - Entry MISSING + no safe retry data: halts reconciliation (NEVER completes an operational record without an entry!).
+ *  - Cleanup failure when removing the pending op is reported explicitly as `cleanup_failed` instead of silently dropped.
  */
-export function reconcilePendingOp<TPayload = Record<string, unknown>>(args: {
+export function reconcilePendingOp<TPayload = unknown>(args: {
   scopeId: string;
   op: PendingOpRecord<TPayload>;
   entries: JEntry[];
-  applyFinal: (entry: JEntry | undefined, op: PendingOpRecord<TPayload>) => boolean;
+  retrySubmitEntry?: (inp: EntryInput, mode: "post" | "draft") => SubmitEntryResult;
+  applyFinal: (entry: JEntry, op: PendingOpRecord<TPayload>) => boolean;
   storage?: StorageLike | null;
-}): { ok: true; cleared: boolean; matchedEntry?: JEntry } | { ok: false; error: string } {
-  const { scopeId, op, entries, applyFinal, storage } = args;
-  const matchedEntry =
-    entries.find((e) => e.opKey === op.opKey) ??
-    (op.entryId ? entries.find((e) => e.id === op.entryId) : undefined);
+}): ReconcileResult {
+  const { scopeId, op, entries, retrySubmitEntry, applyFinal, storage } = args;
+  let matchedEntry = findMatchingEntry(entries, op);
+  let reposted = false;
 
-  const ok = applyFinal(matchedEntry, op);
-  if (!ok) {
-    return { ok: false, error: "ما زال التخزين المحلي لا يسمح بإتمام الحفظ؛ يرجى تحرير مساحة ثم إعادة المحاولة." };
+  if (!matchedEntry) {
+    // Never finalize a journal_posted op if its ledger entry is missing!
+    if (op.status === "journal_posted") {
+      return {
+        ok: false,
+        phase: "missing_journal",
+        error: `العملية تشير إلى ترحيل القيد ${op.entryNo ? `#${op.entryNo} ` : ""}لكنه غير موجود في دفتر القيود الحالي — أُوقفت المصالحة لحماية التطابق. يرجى التحقق من النسخة الاحتياطية أو مراجعة القيود يدوياً.`,
+      };
+    }
+
+    // Pending op with no journal entry yet: retry safely only if entryInput & submitter exist
+    if (op.entryInput && retrySubmitEntry) {
+      const postRes = retrySubmitEntry({ ...op.entryInput, opKey: op.opKey }, "post");
+      if (!postRes.ok || !postRes.entry) {
+        return {
+          ok: false,
+          phase: "journal_failed",
+          errors: postRes.errors,
+          error: postRes.errors[0] || "تعذرت إعادة ترحيل القيد للعملية المعلّقة؛ بقيت العملية محفوظة بانتظار المعالجة.",
+        };
+      }
+      matchedEntry = postRes.entry;
+      reposted = true;
+      upsertPendingOp(
+        scopeId,
+        {
+          ...op,
+          status: "journal_posted",
+          entryId: matchedEntry.id,
+          entryNo: matchedEntry.no,
+        },
+        storage,
+      );
+    } else {
+      return {
+        ok: false,
+        phase: "needs_manual_action",
+        error: "لا يوجد قيد محاسبي مقابل لهذه العملية المعلّقة ولا تتوفر بيانات القيد لإعادة الترحيل الآمن — لم يُستكمل السجل التشغيلي. يمكنك إعادة الإدخال أو الإلغاء الموثّق.",
+      };
+    }
+  } else if (op.status !== "journal_posted" || !op.entryNo) {
+    upsertPendingOp(
+      scopeId,
+      {
+        ...op,
+        status: "journal_posted",
+        entryId: matchedEntry.id,
+        entryNo: matchedEntry.no,
+      },
+      storage,
+    );
   }
-  removePendingOp(scopeId, op.opKey, storage);
-  return { ok: true, cleared: true, matchedEntry };
+
+  const applied = applyFinal(matchedEntry, op);
+  if (!applied) {
+    return {
+      ok: false,
+      phase: "finalize_failed",
+      matchedEntry,
+      error: `تم التحقق من القيد #${matchedEntry.no} لكن ما زال التخزين المحلي يمنع إتمام السجل التشغيلي؛ أعد المحاولة بعد تحرير مساحة.`,
+    };
+  }
+
+  const removed = removePendingOp(scopeId, op.opKey, storage);
+  if (!removed) {
+    return {
+      ok: false,
+      phase: "cleanup_failed",
+      matchedEntry,
+      error: `تمت مطابقة القيد #${matchedEntry.no} واستكمال السجل، لكن تعذر حذف العملية من قائمة المعلّقات — ستبقى ظاهرة لحمايتك، ولن يتكرر القيد أو السجل عند إعادة المحاولة.`,
+    };
+  }
+
+  return { ok: true, cleared: true, reposted, matchedEntry };
 }

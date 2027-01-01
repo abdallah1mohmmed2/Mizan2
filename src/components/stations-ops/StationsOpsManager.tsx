@@ -12,11 +12,11 @@ import { SectorStockAndDocsBar } from "@/components/shared/SectorStockAndDocsBar
 import { Badge, Btn, Field, inputCls } from "@/components/ui/ui";
 import { PendingOpsReconcileBar } from "@/components/ui/PendingOpsReconcileBar";
 import {
+  cancelPendingOp,
   executeTwoPhaseOp,
   loadPendingOps,
   makeOpKey,
   reconcilePendingOp,
-  removePendingOp,
   type PendingOpRecord,
 } from "@/lib/op-tx";
 import { localISODate, round2 } from "@/lib/format";
@@ -162,25 +162,30 @@ export function StationsOpsManager() {
       scopeId: activeCompanyId,
       op,
       entries,
+      retrySubmitEntry: submitEntry,
       applyFinal: (_entry, pending) => applyPendingStationRecord(pending),
     });
+    refreshPendingOps();
+    if (!res.ok) {
+      toast(res.phase === "cleanup_failed" ? "warn" : "error", res.error);
+      return;
+    }
+    toast(
+      "success",
+      res.reposted
+        ? `تم ترحيل القيد (#${res.matchedEntry.no}) واستكمال السجل بنجاح.`
+        : `تمت المصالحة واستكمال السجل دون تكرار القيد (#${res.matchedEntry.no}).`,
+    );
+  };
+
+  const handleCancelPending = (op: PendingOpRecord, reason: string) => {
+    const res = cancelPendingOp({ scopeId: activeCompanyId, op, entries, reason });
     refreshPendingOps();
     if (!res.ok) {
       toast("error", res.error);
       return;
     }
-    toast(
-      "success",
-      res.matchedEntry
-        ? `تمت المصالحة واستكمال السجل دون تكرار القيد (#${res.matchedEntry.no}).`
-        : "تم استكمال السجل المعلّق بنجاح.",
-    );
-  };
-
-  const handleDismissPending = (op: PendingOpRecord) => {
-    removePendingOp(activeCompanyId, op.opKey);
-    refreshPendingOps();
-    toast("info", "تم تجاهل إشعار العملية المعلّقة.");
+    toast("info", "تم إلغاء العملية غير المرحّلة وتوثيق السبب في السجل.");
   };
 
   const visibleTabs = useMemo(() => {
@@ -331,7 +336,8 @@ export function StationsOpsManager() {
       else toast("error", `تم ترحيل القيد #${opRes.entry.no} وبانتظار المصالحة`, opRes.error);
       return;
     }
-    toast("success", `تم تسجيل الجلسة وترحيل القيد #${opRes.entry.no}`);
+    if (opRes.phase === "committed_cleanup_failed") toast("warn", `تم تسجيل الجلسة والقيد #${opRes.entry.no}`, opRes.warning);
+    else toast("success", `تم تسجيل الجلسة وترحيل القيد #${opRes.entry.no}`);
     setPumpCustomer("");
   };
 
@@ -496,7 +502,8 @@ export function StationsOpsManager() {
       else toast("error", `تم ترحيل قيد الوردية #${opRes.entry.no} وبانتظار المصالحة`, opRes.error);
       return;
     }
-    toast("success", `تم ترحيل قيد الوردية #${opRes.entry.no}`);
+    if (opRes.phase === "committed_cleanup_failed") toast("warn", `تم ترحيل قيد الوردية #${opRes.entry.no}`, opRes.warning);
+    else toast("success", `تم ترحيل قيد الوردية #${opRes.entry.no}`);
   };
 
   const addFuelCoupon = () => {
@@ -659,7 +666,8 @@ export function StationsOpsManager() {
       else toast("error", `تم ترحيل قيد سيارة ${rec.driverName} (#${opRes.entry.no}) وبانتظار المصالحة`, opRes.error);
       return;
     }
-    toast("success", `تم ترحيل قيد سيارة ${rec.driverName} (#${opRes.entry.no}) وتحديث مخزون الأسطوانات.`);
+    if (opRes.phase === "committed_cleanup_failed") toast("warn", `تم ترحيل قيد سيارة ${rec.driverName} (#${opRes.entry.no})`, opRes.warning);
+    else toast("success", `تم ترحيل قيد سيارة ${rec.driverName} (#${opRes.entry.no}) وتحديث مخزون الأسطوانات.`);
     setGtDriver("");
   };
 
@@ -719,8 +727,9 @@ export function StationsOpsManager() {
     <div className="space-y-5">
       <PendingOpsReconcileBar
         pendingOps={pendingOps}
+        entries={entries}
         onReconcile={handleReconcilePending}
-        onDismiss={handleDismissPending}
+        onCancel={handleCancelPending}
       />
       {/* Header */}
       <div className="surface-card flex flex-wrap items-center justify-between gap-4 p-5">
