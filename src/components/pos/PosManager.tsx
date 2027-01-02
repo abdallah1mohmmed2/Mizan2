@@ -231,7 +231,10 @@ export function PosManager() {
         entries,
         applyFinal: (_entry, pending) => {
           if (!pending.payload) return false;
-          const commitRes = commitPosRetailCycleWithOpKey(activeCompanyId, pending.payload);
+          const commitRes = commitPosRetailCycleWithOpKey(activeCompanyId, {
+            ...pending.payload,
+            opCreatedAt: pending.payload.opCreatedAt ?? pending.createdAt,
+          });
           if (!commitRes.ok) return false;
           if (commitRes.state) setRetailCycle(commitRes.state);
           return true;
@@ -268,7 +271,10 @@ export function PosManager() {
             entries,
             applyFinal: (_entry, pending) => {
               if (!pending.payload) return false;
-              const commitRes = commitPosRetailCycleWithOpKey(activeCompanyId, pending.payload);
+              const commitRes = commitPosRetailCycleWithOpKey(activeCompanyId, {
+                ...pending.payload,
+                opCreatedAt: pending.payload.opCreatedAt ?? pending.createdAt,
+              });
               if (!commitRes.ok) return false;
               if (commitRes.state) setRetailCycle(commitRes.state);
               return true;
@@ -808,13 +814,15 @@ export function PosManager() {
             }
           : {}),
       };
+      const intentCreatedAt = new Date().toISOString();
+      retailPayload.opCreatedAt = intentCreatedAt;
       const intentSaved = upsertPendingOp<PosPendingRetailPayload>(activeCompanyId, {
         opKey: posOpKey,
         module: "pos",
         kind: "sale",
         label: `فاتورة نقطة بيع${cust ? ` — ${cust.name}` : ""}`,
         amount: total,
-        createdAt: new Date().toISOString(),
+        createdAt: intentCreatedAt,
         status: "pending",
         payload: retailPayload,
       });
@@ -1022,13 +1030,15 @@ export function PosManager() {
                 }
               : {}),
           };
+          const finalCreatedAt = retailPayload.opCreatedAt ?? new Date().toISOString();
+          finalPayload.opCreatedAt = finalCreatedAt;
           upsertPendingOp<PosPendingRetailPayload>(activeCompanyId, {
             opKey: posOpKey,
             module: "pos",
             kind: "sale",
             label: `فاتورة نقطة بيع #${res.entry.no}${cust ? ` — ${cust.name}` : ""}`,
             amount: res.total ?? total,
-            createdAt: new Date().toISOString(),
+            createdAt: finalCreatedAt,
             status: "journal_posted",
             entryId: res.entry.id,
             entryNo: res.entry.no,

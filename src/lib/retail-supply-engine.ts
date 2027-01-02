@@ -12,7 +12,7 @@ export const RETAIL_CYCLE_BACKUP_PREFIX = "mizan-retail-cycle-backup:";
 export const RETAIL_CYCLE_CORRUPT_PREFIX = "mizan-retail-cycle-corrupt:";
 export const RETAIL_CYCLE_SYNC_BASE_PREFIX = "mizan-retail-cycle-sync-base:";
 const RETAIL_DEVICE_ID_KEY = "mizan-device-id";
-const MAX_APPLIED_OP_KEYS = 200;
+export const MAX_APPLIED_OP_KEYS = 1000;
 
 export interface RetailStorageLike {
   getItem(key: string): string | null;
@@ -126,6 +126,113 @@ export interface RetailCycleState {
   updatedByDevice?: string;
   /** Recently applied operational keys for idempotent crash-recovery (prevents double batch/loyalty updates). */
   appliedOpKeys?: string[];
+  /** ISO timestamps for retained applied opKeys so eviction advances the watermark oldest-first. */
+  appliedOpKeyTimestamps?: Record<string, string>;
+  /**
+   * Monotonic ISO timestamp watermark of the newest evicted opKey.
+   * Any delayed op with missing timestamp or createdAt <= cutoff is blocked from automatic replay.
+   */
+  appliedOpKeyCutoffAt?: string;
+}
+
+function maxIso(a?: string, b?: string): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) return tb >= ta ? b : a;
+  return b >= a ? b : a;
+}
+
+function minIso(a?: string, b?: string): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) return tb <= ta ? b : a;
+  return tb <= ta ? b : a;
+}
+
+function normalizeAppliedOpLedger(args: {
+  keys?: string[];
+  timestamps?: Record<string, string>;
+  cutoffAt?: string;
+  limit?: number;
+  fallbackNowIso?: string;
+}): {
+  appliedOpKeys?: string[];
+  appliedOpKeyTimestamps?: Record<string, string>;
+  appliedOpKeyCutoffAt?: string;
+} {
+  const limit = args.limit ?? MAX_APPLIED_OP_KEYS;
+  const cleanKeys = Array.from(
+    new Set((args.keys ?? []).filter((k): k is string => typeof k === "string" && k.trim().length > 0).map((k) => k.trim())),
+  );
+  const tsIn = args.timestamps ?? {};
+  const tsMap = new Map<string, string>();
+  for (const k of cleanKeys) {
+    const t = tsIn[k];
+    if (typeof t === "string" && t.trim() && Number.isFinite(Date.parse(t))) {
+      tsMap.set(k, t);
+    }
+  }
+  let cutoff = typeof args.cutoffAt === "string" && Number.isFinite(Date.parse(args.cutoffAt)) ? args.cutoffAt : undefined;
+  let retained = cleanKeys;
+  if (cleanKeys.length > limit) {
+    // Evict oldest keys first; keys without timestamps are treated as oldest relative to dated keys,
+    // and trigger a conservative cutoff advance if evicted.
+    const indexed = cleanKeys.map((k, idx) => {
+      const t = tsMap.get(k);
+      const ms = t ? Date.parse(t) : Number.NEGATIVE_INFINITY;
+      return { k, idx, t, ms };
+    });
+    indexed.sort((a, b) => (a.ms !== b.ms ? a.ms - b.ms : a.idx - b.idx));
+    const evictCount = indexed.length - limit;
+    const evicted = indexed.slice(0, evictCount);
+    const kept = indexed.slice(evictCount);
+    let sawEvictedWithoutTs = false;
+    for (const e of evicted) {
+      if (e.t) cutoff = maxIso(cutoff, e.t);
+      else sawEvictedWithoutTs = true;
+    }
+    if (sawEvictedWithoutTs && !cutoff) {
+      // Conservative watermark when legacy timestamp-less keys are evicted.
+      cutoff = args.fallbackNowIso ?? new Date().toISOString();
+    } else if (sawEvictedWithoutTs && kept[0]?.t) {
+      cutoff = maxIso(cutoff, kept[0].t);
+    }
+    retained = kept.map((x) => x.k);
+  }
+  const retainedTs: Record<string, string> = {};
+  for (const k of retained) {
+    const t = tsMap.get(k);
+    if (t) retainedTs[k] = t;
+  }
+  return {
+    ...(retained.length > 0 ? { appliedOpKeys: retained } : {}),
+    ...(Object.keys(retainedTs).length > 0 ? { appliedOpKeyTimestamps: retainedTs } : {}),
+    ...(cutoff ? { appliedOpKeyCutoffAt: cutoff } : {}),
+  };
+}
+
+export type OpKeyLedgerStatus = "applied" | "evicted_unknown" | "new";
+
+export function checkOpKeyLedger(
+  state: Pick<RetailCycleState, "appliedOpKeys" | "appliedOpKeyCutoffAt">,
+  opKey: string,
+  opCreatedAt?: string,
+): OpKeyLedgerStatus {
+  const cleanKey = opKey.trim();
+  if (!cleanKey) return "new";
+  if ((state.appliedOpKeys ?? []).includes(cleanKey)) return "applied";
+  if (state.appliedOpKeyCutoffAt) {
+    const cutoffMs = Date.parse(state.appliedOpKeyCutoffAt);
+    const opMs = opCreatedAt ? Date.parse(opCreatedAt) : Number.NaN;
+    if (!Number.isFinite(opMs) || opMs <= cutoffMs) {
+      return "evicted_unknown";
+    }
+  }
+  return "new";
 }
 
 export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
@@ -219,13 +326,13 @@ export function parseValidRetailCycleState(raw: string): RetailCycleState | null
     ...(typeof parsed.updatedByDevice === "string" && parsed.updatedByDevice
       ? { updatedByDevice: parsed.updatedByDevice }
       : {}),
-    ...(Array.isArray(parsed.appliedOpKeys)
-      ? {
-          appliedOpKeys: parsed.appliedOpKeys
-            .filter((k): k is string => typeof k === "string" && k.trim().length > 0)
-            .slice(-MAX_APPLIED_OP_KEYS),
-        }
-      : {}),
+    ...normalizeAppliedOpLedger({
+      keys: Array.isArray(parsed.appliedOpKeys) ? (parsed.appliedOpKeys as string[]) : undefined,
+      timestamps: isPlainObject(parsed.appliedOpKeyTimestamps)
+        ? (parsed.appliedOpKeyTimestamps as Record<string, string>)
+        : undefined,
+      cutoffAt: typeof parsed.appliedOpKeyCutoffAt === "string" ? parsed.appliedOpKeyCutoffAt : undefined,
+    }),
   };
 }
 
@@ -451,9 +558,12 @@ export function saveRetailCycleStateChecked(
     loyaltyConfig: { ...DEFAULT_LOYALTY_CONFIG, ...(state.loyaltyConfig ?? {}) },
     loyaltyAccounts: state.loyaltyAccounts && typeof state.loyaltyAccounts === "object" ? state.loyaltyAccounts : {},
     purchases: Array.isArray(state.purchases) ? state.purchases : [],
-    ...(Array.isArray(state.appliedOpKeys) && state.appliedOpKeys.length > 0
-      ? { appliedOpKeys: Array.from(new Set(state.appliedOpKeys.filter(Boolean))).slice(-MAX_APPLIED_OP_KEYS) }
-      : {}),
+    ...normalizeAppliedOpLedger({
+      keys: state.appliedOpKeys,
+      timestamps: state.appliedOpKeyTimestamps,
+      cutoffAt: state.appliedOpKeyCutoffAt,
+      fallbackNowIso: opts?.nowIso,
+    }),
     revision: nextRevision,
     updatedAt: opts?.nowIso ?? new Date().toISOString(),
     updatedByDevice: opts?.deviceId ?? getOrCreateRetailDeviceId(store),
@@ -569,6 +679,8 @@ export function clearRetailCycleSyncBase(
 
 export interface PosPendingRetailPayload {
   opKey: string;
+  /** Original creation timestamp of the operation; required to verify safety after opKey eviction. */
+  opCreatedAt?: string;
   allocations: FefoAllocationItem[];
   loyalty?: {
     partyId: string;
@@ -584,21 +696,46 @@ export interface PosPendingRetailPayload {
 
 /**
  * Pure, idempotent updater applying POS FEFO batch deductions and loyalty
- * mutations exactly once per `opKey`.
+ * mutations exactly once per `opKey`, guarded by both retained keys and
+ * eviction watermark (`appliedOpKeyCutoffAt`).
  */
 export function applyPosRetailCycleDelta(
   state: RetailCycleState,
   payload: PosPendingRetailPayload,
-): { state: RetailCycleState; alreadyApplied: boolean; earnedPoints: number } {
+  opts?: { nowIso?: string; maxAppliedKeys?: number },
+): {
+  state: RetailCycleState;
+  alreadyApplied: boolean;
+  blockedByEviction?: boolean;
+  batchError?: string;
+  earnedPoints: number;
+} {
   const opKey = payload.opKey.trim();
-  const prevKeys = state.appliedOpKeys ?? [];
-  if (opKey && prevKeys.includes(opKey)) {
+  const status = checkOpKeyLedger(state, opKey, payload.opCreatedAt);
+  if (status === "applied") {
     return { state, alreadyApplied: true, earnedPoints: 0 };
   }
-  const nextBatches =
-    payload.allocations.length > 0
-      ? deductBatchesFefo(state.batches, payload.allocations)
-      : state.batches;
+  if (status === "evicted_unknown") {
+    return {
+      state,
+      alreadyApplied: false,
+      blockedByEviction: true,
+      earnedPoints: 0,
+    };
+  }
+  let nextBatches = state.batches;
+  if (payload.allocations.length > 0) {
+    const dedRes = deductBatchesFefoChecked(state.batches, payload.allocations);
+    if (!dedRes.ok) {
+      return {
+        state,
+        alreadyApplied: false,
+        batchError: dedRes.error,
+        earnedPoints: 0,
+      };
+    }
+    nextBatches = dedRes.batches;
+  }
   let nextLoyalty = state.loyaltyAccounts;
   let earnedPoints = 0;
   if (payload.loyalty && payload.loyalty.partyId.trim()) {
@@ -612,13 +749,25 @@ export function applyPosRetailCycleDelta(
       earnedPoints = lylRes.earnedPoints;
     }
   }
-  const nextKeys = opKey ? [...prevKeys, opKey].slice(-MAX_APPLIED_OP_KEYS) : prevKeys;
+  const stamp =
+    payload.opCreatedAt && Number.isFinite(Date.parse(payload.opCreatedAt))
+      ? payload.opCreatedAt
+      : opts?.nowIso ?? new Date().toISOString();
+  const ledger = normalizeAppliedOpLedger({
+    keys: opKey ? [...(state.appliedOpKeys ?? []), opKey] : state.appliedOpKeys,
+    timestamps: opKey
+      ? { ...(state.appliedOpKeyTimestamps ?? {}), [opKey]: stamp }
+      : state.appliedOpKeyTimestamps,
+    cutoffAt: state.appliedOpKeyCutoffAt,
+    limit: opts?.maxAppliedKeys ?? MAX_APPLIED_OP_KEYS,
+    fallbackNowIso: stamp,
+  });
   return {
     state: {
       ...state,
       batches: nextBatches,
       loyaltyAccounts: nextLoyalty,
-      ...(nextKeys.length > 0 ? { appliedOpKeys: nextKeys } : {}),
+      ...ledger,
     },
     alreadyApplied: false,
     earnedPoints,
@@ -630,18 +779,25 @@ export interface CommitPosRetailCycleResult {
   alreadyApplied: boolean;
   state?: RetailCycleState;
   earnedPoints: number;
-  reason: "ok" | "already_applied" | "corrupt_blocked" | "storage_error" | "conflict";
+  reason:
+    | "ok"
+    | "already_applied"
+    | "corrupt_blocked"
+    | "storage_error"
+    | "conflict"
+    | "opkey_evicted"
+    | "insufficient_batch_qty";
   error?: string;
 }
 
 /**
  * Persists a POS sale's FEFO batch deductions and loyalty updates idempotently
- * using optimistic concurrency + one automatic 3-way conflict-merge retry.
+ * using optimistic concurrency + one automatic conflict retry.
  */
 export function commitPosRetailCycleWithOpKey(
   scopeId: string,
   payload: PosPendingRetailPayload,
-  opts?: { storage?: RetailStorageLike | null; deviceId?: string; nowIso?: string },
+  opts?: { storage?: RetailStorageLike | null; deviceId?: string; nowIso?: string; maxAppliedKeys?: number },
 ): CommitPosRetailCycleResult {
   const load = loadRetailCycleStateSafe(scopeId, opts?.storage);
   if (load.status === "corrupt_blocked") {
@@ -653,7 +809,10 @@ export function commitPosRetailCycleWithOpKey(
       error: "سجل الدفعات/الولاء المحلي تالف؛ أُوقفت الكتابة لحماية البيانات القديمة.",
     };
   }
-  const firstDelta = applyPosRetailCycleDelta(load.state, payload);
+  const firstDelta = applyPosRetailCycleDelta(load.state, payload, {
+    nowIso: opts?.nowIso,
+    maxAppliedKeys: opts?.maxAppliedKeys,
+  });
   if (firstDelta.alreadyApplied) {
     return {
       ok: true,
@@ -661,6 +820,25 @@ export function commitPosRetailCycleWithOpKey(
       state: load.state,
       earnedPoints: 0,
       reason: "already_applied",
+    };
+  }
+  if (firstDelta.blockedByEviction) {
+    return {
+      ok: false,
+      alreadyApplied: false,
+      earnedPoints: 0,
+      reason: "opkey_evicted",
+      error:
+        "تجاوزت هذه العملية نافذة المفاتيح المحتفظ بها محلياً (أقدم من آخر عملية مُرحّلة)؛ أُوقفت إعادة التطبيق التلقائي لمنع تكرار الخصم — راجع الدفعات وكشف العميل يدوياً.",
+    };
+  }
+  if (firstDelta.batchError) {
+    return {
+      ok: false,
+      alreadyApplied: false,
+      earnedPoints: 0,
+      reason: "insufficient_batch_qty",
+      error: firstDelta.batchError,
     };
   }
   const saveRes = saveRetailCycleStateChecked(scopeId, firstDelta.state, {
@@ -679,7 +857,10 @@ export function commitPosRetailCycleWithOpKey(
     };
   }
   if (saveRes.reason === "conflict" && saveRes.latestState) {
-    const retryDelta = applyPosRetailCycleDelta(saveRes.latestState, payload);
+    const retryDelta = applyPosRetailCycleDelta(saveRes.latestState, payload, {
+      nowIso: opts?.nowIso,
+      maxAppliedKeys: opts?.maxAppliedKeys,
+    });
     if (retryDelta.alreadyApplied) {
       return {
         ok: true,
@@ -687,6 +868,25 @@ export function commitPosRetailCycleWithOpKey(
         state: saveRes.latestState,
         earnedPoints: 0,
         reason: "already_applied",
+      };
+    }
+    if (retryDelta.blockedByEviction) {
+      return {
+        ok: false,
+        alreadyApplied: false,
+        earnedPoints: 0,
+        reason: "opkey_evicted",
+        error:
+          "تجاوزت هذه العملية نافذة المفاتيح المحتفظ بها محلياً بعد التحديث المتزامن؛ أُوقفت إعادة التطبيق التلقائي لمنع تكرار الخصم.",
+      };
+    }
+    if (retryDelta.batchError) {
+      return {
+        ok: false,
+        alreadyApplied: false,
+        earnedPoints: 0,
+        reason: "insufficient_batch_qty",
+        error: retryDelta.batchError,
       };
     }
     const retrySave = saveRetailCycleStateChecked(scopeId, retryDelta.state, {
@@ -744,7 +944,17 @@ export function restoreRetailCycleChecked(
       error: err instanceof Error ? err.message : "تعذر قراءة سجل الدفعات الحالي قبل الاستعادة.",
     };
   }
-  const saved = saveRetailCycleStateChecked(scopeId, nextState, {
+  let stateToSave = nextState;
+  if (previousRaw) {
+    const prevParsed = parseValidRetailCycleState(previousRaw);
+    if (prevParsed?.appliedOpKeyCutoffAt) {
+      const mergedCutoff = maxIso(prevParsed.appliedOpKeyCutoffAt, nextState.appliedOpKeyCutoffAt);
+      if (mergedCutoff) {
+        stateToSave = { ...nextState, appliedOpKeyCutoffAt: mergedCutoff };
+      }
+    }
+  }
+  const saved = saveRetailCycleStateChecked(scopeId, stateToSave, {
     forceRecover: true,
     storage: store,
   });
@@ -911,9 +1121,19 @@ export function mergeRetailCycleStates(
     };
   }
 
-  const mergedOpKeys = Array.from(
-    new Set([...(local.appliedOpKeys ?? []), ...(remote.appliedOpKeys ?? [])].filter(Boolean)),
-  ).slice(-MAX_APPLIED_OP_KEYS);
+  const mergedTimestamps: Record<string, string> = {};
+  for (const [k, v] of Object.entries(local.appliedOpKeyTimestamps ?? {})) {
+    mergedTimestamps[k] = v;
+  }
+  for (const [k, v] of Object.entries(remote.appliedOpKeyTimestamps ?? {})) {
+    mergedTimestamps[k] = minIso(mergedTimestamps[k], v) ?? v;
+  }
+  const mergedLedger = normalizeAppliedOpLedger({
+    keys: [...(local.appliedOpKeys ?? []), ...(remote.appliedOpKeys ?? [])],
+    timestamps: mergedTimestamps,
+    cutoffAt: maxIso(local.appliedOpKeyCutoffAt, remote.appliedOpKeyCutoffAt),
+    fallbackNowIso: opts?.nowIso,
+  });
 
   return {
     batches: mergedBatches,
@@ -923,7 +1143,7 @@ export function mergeRetailCycleStates(
       : { ...DEFAULT_LOYALTY_CONFIG, ...(local.loyaltyConfig ?? {}) },
     loyaltyAccounts: mergedLoyalty,
     purchases: mergedPurchases,
-    ...(mergedOpKeys.length > 0 ? { appliedOpKeys: mergedOpKeys } : {}),
+    ...mergedLedger,
     revision: Math.max(local.revision ?? 0, remote.revision ?? 0) + 1,
     updatedAt: opts?.nowIso ?? new Date().toISOString(),
     updatedByDevice: opts?.deviceId ?? local.updatedByDevice ?? remote.updatedByDevice ?? "device-local",
@@ -1228,20 +1448,132 @@ export function allocateFefoBatches(
   };
 }
 
+export interface BatchDeductionShortage {
+  batchId: string;
+  batchNo?: string;
+  requestedQty: number;
+  availableQty: number;
+  reason: "missing_batch" | "insufficient_qty" | "invalid_qty";
+}
+
+export type DeductBatchesResult =
+  | { ok: true; batches: ItemBatch[] }
+  | { ok: false; error: string; shortages: BatchDeductionShortage[] };
+
+/**
+ * Strictly validates and deducts FEFO batch allocations without silently clamping
+ * shortages to zero or ignoring missing batch IDs.
+ */
+export function deductBatchesFefoChecked(
+  batches: ItemBatch[],
+  allocations: FefoAllocationItem[],
+): DeductBatchesResult {
+  if (allocations.length === 0) return { ok: true, batches };
+  const dedMap = new Map<string, { qty: number; batchNo?: string }>();
+  const shortages: BatchDeductionShortage[] = [];
+
+  for (const a of allocations) {
+    if (!Number.isFinite(a.qty) || a.qty < 0) {
+      shortages.push({
+        batchId: a.batchId,
+        batchNo: a.batchNo,
+        requestedQty: a.qty,
+        availableQty: 0,
+        reason: "invalid_qty",
+      });
+      continue;
+    }
+    if (a.qty <= 0) continue;
+    const prev = dedMap.get(a.batchId);
+    dedMap.set(a.batchId, {
+      qty: round2((prev?.qty ?? 0) + a.qty),
+      batchNo: prev?.batchNo || a.batchNo,
+    });
+  }
+
+  const batchMap = new Map(batches.map((b) => [b.id, b]));
+  for (const [batchId, req] of dedMap.entries()) {
+    const found = batchMap.get(batchId);
+    if (!found) {
+      shortages.push({
+        batchId,
+        batchNo: req.batchNo,
+        requestedQty: req.qty,
+        availableQty: 0,
+        reason: "missing_batch",
+      });
+      continue;
+    }
+    if (req.qty > found.qtyRemaining + 0.0001) {
+      shortages.push({
+        batchId,
+        batchNo: found.batchNo,
+        requestedQty: req.qty,
+        availableQty: round2(found.qtyRemaining),
+        reason: "insufficient_qty",
+      });
+    }
+  }
+
+  if (shortages.length > 0) {
+    const first = shortages[0];
+    const label = first.batchNo || first.batchId;
+    const error =
+      first.reason === "missing_batch"
+        ? `الدفعة (${label}) غير موجودة في السجل الحالي — رُفض الخصم لمنع فقدان الدقة المخزنية.`
+        : first.reason === "invalid_qty"
+          ? `كمية الخصم للدفعة (${label}) غير صالحة.`
+          : `رصيد الدفعة (${label}) غير كافٍ: المطلوب ${first.requestedQty} والمتاح ${first.availableQty}.`;
+    return { ok: false, error, shortages };
+  }
+
+  return {
+    ok: true,
+    batches: batches.map((b) => {
+      const req = dedMap.get(b.id);
+      if (!req) return b;
+      const nextQty = round2(b.qtyRemaining - req.qty);
+      return { ...b, qtyRemaining: nextQty <= 0.0001 ? 0 : nextQty };
+    }),
+  };
+}
+
 export function deductBatchesFefo(batches: ItemBatch[], allocations: FefoAllocationItem[]): ItemBatch[] {
-  if (allocations.length === 0) return batches;
-  const dedMap = new Map<string, number>();
-  for (const a of allocations) dedMap.set(a.batchId, round2((dedMap.get(a.batchId) ?? 0) + a.qty));
-  return batches.map((b) => {
-    const d = dedMap.get(b.id);
-    return d ? { ...b, qtyRemaining: round2(Math.max(0, b.qtyRemaining - d)) } : b;
-  });
+  const res = deductBatchesFefoChecked(batches, allocations);
+  if (!res.ok) throw new Error(res.error);
+  return res.batches;
+}
+
+export function deductSpecificBatchChecked(
+  batches: ItemBatch[],
+  batchId: string,
+  qty: number,
+): DeductBatchesResult {
+  if (!batchId) {
+    return {
+      ok: false,
+      error: "معرّف الدفعة مطلوب لإتمام الخصم.",
+      shortages: [{ batchId: "", requestedQty: qty, availableQty: 0, reason: "missing_batch" }],
+    };
+  }
+  if (!Number.isFinite(qty) || qty < 0) {
+    return {
+      ok: false,
+      error: "كمية الخصم المحددة غير صالحة.",
+      shortages: [{ batchId, requestedQty: qty, availableQty: 0, reason: "invalid_qty" }],
+    };
+  }
+  const cleanQty = round2(qty);
+  if (cleanQty <= 0) return { ok: true, batches };
+  return deductBatchesFefoChecked(batches, [
+    { batchId, batchNo: "", expiryDate: "", qty: cleanQty, unitCost: 0, expired: false },
+  ]);
 }
 
 export function deductSpecificBatch(batches: ItemBatch[], batchId: string, qty: number): ItemBatch[] {
-  const cleanQty = round2(Math.max(0, qty));
-  if (!batchId || cleanQty <= 0) return batches;
-  return batches.map((b) => (b.id === batchId ? { ...b, qtyRemaining: round2(Math.max(0, b.qtyRemaining - cleanQty)) } : b));
+  const res = deductSpecificBatchChecked(batches, batchId, qty);
+  if (!res.ok) throw new Error(res.error);
+  return res.batches;
 }
 
 export function restoreBatchQty(

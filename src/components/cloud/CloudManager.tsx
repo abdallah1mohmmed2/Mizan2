@@ -72,6 +72,7 @@ export function CloudManager() {
   const [diff, setDiff] = useState<SyncDiffState | null>(null);
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
 
   // Member invite state
   const [memberUid, setMemberUid] = useState("");
@@ -171,7 +172,9 @@ export function CloudManager() {
         newWsName.trim() || company.name,
         snap,
       );
+      const hasRetailPayload = Boolean(snap.retailCycle);
       const savedBase = saveRetailCycleSyncBase(activeCompanyId, created.workspaceId, snap.retailCycle);
+      const baselineMissing = hasRetailPayload && !savedBase;
       saveSyncAnchor(activeCompanyId, {
         workspaceId: created.workspaceId,
         version: created.version,
@@ -182,7 +185,15 @@ export function CloudManager() {
       setNewWsName("");
       await refreshWorkspaces();
       setSelectedWorkspaceId(created.workspaceId);
-      toast("success", "تم إنشاء مساحة العمل السحابية", "تم رفع اللقطة الأولى بأمان.");
+      if (baselineMissing) {
+        const msg =
+          "تم رفع اللقطة الأولى لكن تعذر حفظ نقطة الأساس المحلية للدفعات والعروض؛ ستستخدم المزامنة التالية دمجاً ثنائياً محافظاً حتى تتحرر مساحة التخزين وتُعاد المزامنة.";
+        setSyncWarning(msg);
+        toast("warn", "اكتمل الإنشاء جزئياً — نقطة الأساس لم تُحفظ", msg);
+      } else {
+        setSyncWarning(null);
+        toast("success", "تم إنشاء مساحة العمل السحابية", "تم رفع اللقطة الأولى بأمان.");
+      }
     } catch (err) {
       setErrors([err instanceof Error ? err.message : "تعذر إنشاء مساحة العمل."]);
     } finally {
@@ -223,7 +234,9 @@ export function CloudManager() {
         expectedCloudVersion: check.workspace.version,
         isConflictOverwrite: forceOverwrite,
       });
+      const hasRetailPayload = Boolean(localSnap.retailCycle);
       const savedBase = saveRetailCycleSyncBase(activeCompanyId, workspace.id, localSnap.retailCycle);
+      const baselineMissing = hasRetailPayload && !savedBase;
       saveSyncAnchor(activeCompanyId, {
         workspaceId: workspace.id,
         version: pushed.version,
@@ -232,7 +245,15 @@ export function CloudManager() {
         hasRetailBase: savedBase,
       });
       await loadWorkspaceDetails(workspace.id);
-      toast("success", "اكتمل الرفع إلى السحابة", `الإصدار الحالي: v${pushed.version}`);
+      if (baselineMissing) {
+        const msg =
+          `تم رفع الإصدار v${pushed.version} لكن تعذر حفظ نقطة الأساس المحلية؛ المزامنة غير مكتملة بالكامل وقد تستخدم المزامنة القادمة دمجاً ثنائياً محافظاً. وفّر مساحة تخزين وأعد المزامنة.`;
+        setSyncWarning(msg);
+        toast("warn", "رفع جزئي — تعذر حفظ نقطة الأساس المحلية", msg);
+      } else {
+        setSyncWarning(null);
+        toast("success", "اكتمل الرفع إلى السحابة", `الإصدار الحالي: v${pushed.version}`);
+      }
     } catch (err) {
       setErrors([err instanceof Error ? err.message : "تعذر رفع البيانات إلى السحابة."]);
     } finally {
@@ -272,7 +293,9 @@ export function CloudManager() {
         isConflictOverwrite: false,
         note: `${mergeModeNote} للدفعات (${counts.batches}) والعروض (${counts.promos}) والولاء (${counts.loyaltyAccounts}).`,
       });
+      const hasRetailPayload = Boolean(mergedSnap.retailCycle);
       const savedBase = saveRetailCycleSyncBase(activeCompanyId, workspace.id, mergedSnap.retailCycle);
+      const baselineMissing = hasRetailPayload && !savedBase;
       saveSyncAnchor(activeCompanyId, {
         workspaceId: workspace.id,
         version: pushed.version,
@@ -281,11 +304,19 @@ export function CloudManager() {
         hasRetailBase: savedBase,
       });
       await loadWorkspaceDetails(workspace.id);
-      toast(
-        "success",
-        baseRc ? "تم الدمج الثلاثي للدفعات والعروض والولاء بنجاح" : "تم الدمج المحافظ للدفعات والعروض والولاء",
-        `الإصدار الجديد: v${pushed.version} (${counts.batches} دفعة · ${counts.promos} عرض · ${counts.loyaltyAccounts} عميل ولاء)`,
-      );
+      if (baselineMissing) {
+        const msg =
+          `تم دمج ورفع الإصدار v${pushed.version} لكن تعذر حفظ نقطة الأساس المحلية؛ المزامنة غير مكتملة بالكامل وستعود المزامنة القادمة للدمج الثنائي المحافظ حتى إعادة الحفظ.`;
+        setSyncWarning(msg);
+        toast("warn", "دمج جزئي — تعذر حفظ نقطة الأساس المحلية", msg);
+      } else {
+        setSyncWarning(null);
+        toast(
+          "success",
+          baseRc ? "تم الدمج الثلاثي للدفعات والعروض والولاء بنجاح" : "تم الدمج المحافظ للدفعات والعروض والولاء",
+          `الإصدار الجديد: v${pushed.version} (${counts.batches} دفعة · ${counts.promos} عرض · ${counts.loyaltyAccounts} عميل ولاء)`,
+        );
+      }
     } catch (err) {
       setErrors([err instanceof Error ? err.message : "تعذر تنفيذ الدمج الذكي بين الجهاز والسحابة."]);
     } finally {
@@ -304,7 +335,9 @@ export function CloudManager() {
         setErrors([res.error ?? "تعذر تطبيق النسخة السحابية محلياً."]);
         return;
       }
+      const hasRetailPayload = Boolean(pulled.snapshot.retailCycle);
       const savedBase = saveRetailCycleSyncBase(activeCompanyId, pulled.workspace.id, pulled.snapshot.retailCycle);
+      const baselineMissing = hasRetailPayload && !savedBase;
       saveSyncAnchor(activeCompanyId, {
         workspaceId: pulled.workspace.id,
         version: pulled.workspace.version,
@@ -317,10 +350,20 @@ export function CloudManager() {
         workspaceId: pulled.workspace.id,
         action: "pull",
         version: pulled.workspace.version,
-        note: `سحب النسخة السحابية v${pulled.workspace.version} مع حفظ نسخة أمان محلية.`,
+        note: baselineMissing
+          ? `سحب النسخة السحابية v${pulled.workspace.version} مع تحذير: تعذر حفظ نقطة الأساس المحلية.`
+          : `سحب النسخة السحابية v${pulled.workspace.version} مع حفظ نسخة أمان محلية.`,
       });
       await loadWorkspaceDetails(pulled.workspace.id);
-      toast("success", "تمت المزامنة من السحابة", `تم حفظ نسخة أمان محلية قبل تطبيق v${pulled.workspace.version}.`);
+      if (baselineMissing) {
+        const msg =
+          `تم سحب v${pulled.workspace.version} لكن تعذر حفظ نقطة الأساس المحلية؛ المزامنة غير مكتملة بالكامل وقد تستخدم المزامنة القادمة دمجاً ثنائياً محافظاً.`;
+        setSyncWarning(msg);
+        toast("warn", "سحب جزئي — تعذر حفظ نقطة الأساس المحلية", msg);
+      } else {
+        setSyncWarning(null);
+        toast("success", "تمت المزامنة من السحابة", `تم حفظ نسخة أمان محلية قبل تطبيق v${pulled.workspace.version}.`);
+      }
     } catch (err) {
       setErrors([err instanceof Error ? err.message : "تعذر سحب البيانات من السحابة."]);
     } finally {
@@ -596,7 +639,31 @@ export function CloudManager() {
                     (آخر مزامنة مرجعية: v{anchor.version})
                   </span>
                 )}
+                {anchor && anchor.workspaceId === workspace.id && anchor.hasRetailBase !== undefined && (
+                  <span className="ms-2 inline-block">
+                    <Badge tone={anchor.hasRetailBase ? "green" : "amber"}>
+                      {anchor.hasRetailBase ? "نقطة الأساس محفوظة (دمج ثلاثي)" : "نقطة الأساس مفقودة (دمج ثنائي محافظ)"}
+                    </Badge>
+                  </span>
+                )}
               </div>
+
+              {(syncWarning || (anchor && anchor.workspaceId === workspace.id && anchor.hasRetailBase === false)) && (
+                <div
+                  role="alert"
+                  data-testid="sync-baseline-warning"
+                  className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900"
+                >
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-600" />
+                  <div>
+                    <div>تحذير: المزامنة غير مكتملة بالكامل — لم تُحفظ نقطة الأساس المحلية للدفعات والعروض</div>
+                    <p className="mt-0.5 font-normal text-amber-800">
+                      {syncWarning ||
+                        "ستستخدم المزامنة التالية دمجاً ثنائياً محافظاً بدلاً من الدمج الثلاثي الدقيق حتى تتحرر مساحة التخزين وتُعاد المزامنة (رفع أو سحب)."}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               <div className="scroll-thin overflow-x-auto">
                 <table className="w-full min-w-[560px] text-xs">

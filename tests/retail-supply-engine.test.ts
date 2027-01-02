@@ -18,6 +18,7 @@ import {
   buildStocktakeVarianceEntries,
   buildSupplierPurchasePlan,
   buildSupplierSummaryReport,
+  checkOpKeyLedger,
   classifyBatchAlerts,
   commitPosRetailCycleWithOpKey,
   computeFefoCost,
@@ -25,9 +26,13 @@ import {
   computeRemainingReturnableQty,
   createEmptyRetailCycleState,
   deductBatchesFefo,
+  deductBatchesFefoChecked,
   deductSpecificBatch,
+  deductSpecificBatchChecked,
   evaluateCartPromotions,
   listOriginalSaleBatches,
+  loadRetailCycleStateSafe,
+  MAX_APPLIED_OP_KEYS,
   mergeRetailCycleStates,
   readRetailCycleSyncBase,
   restoreBatchQty,
@@ -666,3 +671,285 @@ test("14. restoreRetailCycleChecked halts on storage failure and rolls back clea
   if (okRes.ok) okRes.rollback();
   assert.equal(JSON.parse(store.getItem("mizan-retail-cycle:test-restore")!).promos[0].id, "OLD");
 });
+
+test("15. Evicted opKeys advance appliedOpKeyCutoffAt watermark and block delayed or post-restore replay", () => {
+  assert.ok(MAX_APPLIED_OP_KEYS >= 1000);
+  const store = createMemStore();
+  const scope = "test-evict";
+  const seed: RetailCycleState = {
+    ...createEmptyRetailCycleState(),
+    batches: [
+      { id: "B-E1", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "E1", expiryDate: "2027-12-01", receivedDate: "2027-01-01", qtyReceived: 100, qtyRemaining: 100, unitCost: 100 },
+    ],
+  };
+  assert.equal(saveRetailCycleStateChecked(scope, seed, { storage: store }).ok, true);
+
+  // Use a small maxAppliedKeys=3 to exercise eviction deterministically.
+  const ops = [
+    { key: makeOpKey("pos", "sale", "OLD-1"), at: "2027-01-10T08:00:00Z" },
+    { key: makeOpKey("pos", "sale", "OLD-2"), at: "2027-01-10T08:05:00Z" },
+    { key: makeOpKey("pos", "sale", "OLD-3"), at: "2027-01-10T08:10:00Z" },
+    { key: makeOpKey("pos", "sale", "NEW-4"), at: "2027-01-10T08:15:00Z" },
+  ];
+  for (const o of ops) {
+    const r = commitPosRetailCycleWithOpKey(
+      scope,
+      {
+        opKey: o.key,
+        opCreatedAt: o.at,
+        allocations: [{ batchId: "B-E1", batchNo: "E1", expiryDate: "2027-12-01", qty: 1, unitCost: 100, expired: false }],
+      },
+      { storage: store, nowIso: o.at, maxAppliedKeys: 3 },
+    );
+    assert.equal(r.ok, true);
+  }
+
+  const afterEvict = loadRetailCycleStateSafe(scope, store).state;
+  assert.equal(afterEvict.batches[0].qtyRemaining, 96);
+  assert.equal(afterEvict.appliedOpKeys?.length, 3);
+  assert.equal(afterEvict.appliedOpKeyCutoffAt, "2027-01-10T08:00:00Z");
+  assert.equal(checkOpKeyLedger(afterEvict, ops[0].key, ops[0].at), "evicted_unknown");
+  assert.equal(checkOpKeyLedger(afterEvict, ops[0].key, undefined), "evicted_unknown");
+
+  // Replaying evicted OLD-1 (with old timestamp OR missing timestamp) is strictly BLOCKED!
+  const replayWithTs = commitPosRetailCycleWithOpKey(
+    scope,
+    {
+      opKey: ops[0].key,
+      opCreatedAt: ops[0].at,
+      allocations: [{ batchId: "B-E1", batchNo: "E1", expiryDate: "2027-12-01", qty: 1, unitCost: 100, expired: false }],
+    },
+    { storage: store, maxAppliedKeys: 3 },
+  );
+  assert.equal(replayWithTs.ok, false);
+  assert.equal(replayWithTs.reason, "opkey_evicted");
+
+  const replayNoTs = commitPosRetailCycleWithOpKey(
+    scope,
+    {
+      opKey: ops[0].key,
+      allocations: [{ batchId: "B-E1", batchNo: "E1", expiryDate: "2027-12-01", qty: 1, unitCost: 100, expired: false }],
+    },
+    { storage: store, maxAppliedKeys: 3 },
+  );
+  assert.equal(replayNoTs.ok, false);
+  assert.equal(replayNoTs.reason, "opkey_evicted");
+  assert.equal(loadRetailCycleStateSafe(scope, store).state.batches[0].qtyRemaining, 96);
+
+  // Restoring an older backup with no cutoff MUST preserve the newer local cutoff so stale ops still cannot replay.
+  const olderBackup: RetailCycleState = {
+    ...seed,
+    appliedOpKeys: [],
+  };
+  assert.equal(restoreRetailCycleChecked(scope, olderBackup, store).ok, true);
+  const afterRestore = loadRetailCycleStateSafe(scope, store).state;
+  assert.equal(afterRestore.appliedOpKeyCutoffAt, "2027-01-10T08:00:00Z");
+  assert.equal(checkOpKeyLedger(afterRestore, ops[0].key, ops[0].at), "evicted_unknown");
+
+  // Genuinely newer op (created strictly after cutoff) still commits cleanly.
+  const brandNew = commitPosRetailCycleWithOpKey(
+    scope,
+    {
+      opKey: makeOpKey("pos", "sale", "BRAND-NEW"),
+      opCreatedAt: "2027-01-10T09:00:00Z",
+      allocations: [{ batchId: "B-E1", batchNo: "E1", expiryDate: "2027-12-01", qty: 2, unitCost: 100, expired: false }],
+    },
+    { storage: store, maxAppliedKeys: 3 },
+  );
+  assert.equal(brandNew.ok, true);
+  assert.equal(brandNew.state?.batches[0].qtyRemaining, 98);
+});
+
+test("16. deductBatchesFefo and deductSpecificBatch strictly reject shortages, missing batches, and invalid qty", () => {
+  const batches: ItemBatch[] = [
+    { id: "B-10", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "LOT-10", expiryDate: "2027-09-01", receivedDate: "2027-01-01", qtyReceived: 10, qtyRemaining: 5, unitCost: 100 },
+  ];
+
+  // Over-deduction rejected without silent clamping
+  const over = deductBatchesFefoChecked(batches, [
+    { batchId: "B-10", batchNo: "LOT-10", expiryDate: "2027-09-01", qty: 6, unitCost: 100, expired: false },
+  ]);
+  assert.equal(over.ok, false);
+  if (!over.ok) {
+    assert.equal(over.shortages[0].reason, "insufficient_qty");
+    assert.equal(over.shortages[0].requestedQty, 6);
+    assert.equal(over.shortages[0].availableQty, 5);
+  }
+  assert.throws(() => deductBatchesFefo(batches, [
+    { batchId: "B-10", batchNo: "LOT-10", expiryDate: "2027-09-01", qty: 6, unitCost: 100, expired: false },
+  ]));
+  assert.throws(() => deductSpecificBatch(batches, "B-10", 6));
+  assert.equal(batches[0].qtyRemaining, 5);
+
+  // Missing batch rejected
+  const missing = deductBatchesFefoChecked(batches, [
+    { batchId: "B-MISSING", batchNo: "GHOST", expiryDate: "", qty: 1, unitCost: 100, expired: false },
+  ]);
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.equal(missing.shortages[0].reason, "missing_batch");
+
+  // Negative / NaN qty rejected
+  assert.equal(deductSpecificBatchChecked(batches, "B-10", -1).ok, false);
+  assert.equal(deductSpecificBatchChecked(batches, "B-10", Number.NaN).ok, false);
+
+  // commitPosRetailCycleWithOpKey surfaces insufficient_batch_qty instead of clamping to zero
+  const store = createMemStore();
+  saveRetailCycleStateChecked("test-shortage", { ...createEmptyRetailCycleState(), batches }, { storage: store });
+  const commitOver = commitPosRetailCycleWithOpKey(
+    "test-shortage",
+    {
+      opKey: makeOpKey("pos", "sale", "OVER-1"),
+      opCreatedAt: "2027-01-15T10:00:00Z",
+      allocations: [{ batchId: "B-10", batchNo: "LOT-10", expiryDate: "2027-09-01", qty: 8, unitCost: 100, expired: false }],
+    },
+    { storage: store },
+  );
+  assert.equal(commitOver.ok, false);
+  assert.equal(commitOver.reason, "insufficient_batch_qty");
+  assert.equal(loadRetailCycleStateSafe("test-shortage", store).state.batches[0].qtyRemaining, 5);
+});
+
+test("17. Two-device offline/reconnect simulation preserves exact stock, loyalty, opKeys & warns on baseline failure", () => {
+  const storeA = createMemStore();
+  const storeB = createMemStore();
+  const scope = "comp-two-dev";
+  const wsId = "ws-two-dev";
+
+  const v1: RetailCycleState = {
+    ...createEmptyRetailCycleState(),
+    batches: [
+      { id: "B-SHARED", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "SH-1", expiryDate: "2027-10-01", receivedDate: "2027-01-01", qtyReceived: 100, qtyRemaining: 100, unitCost: 100 },
+    ],
+    loyaltyAccounts: {
+      [CUSTOMER.id]: {
+        partyId: CUSTOMER.id,
+        partyName: CUSTOMER.name,
+        pointsEarned: 20,
+        pointsRedeemed: 0,
+        pointsBalance: 20,
+        history: [{ id: "LYL-SEED", date: "2027-01-01", type: "earn", points: 20, amountValue: 2000 }],
+      },
+    },
+    revision: 1,
+    updatedAt: "2027-01-15T08:00:00Z",
+  };
+  let cloudState: RetailCycleState = structuredClone(v1);
+
+  // Both devices sync v1 online and save their local baseline.
+  assert.equal(saveRetailCycleStateChecked(scope, v1, { storage: storeA, deviceId: "DEV-A", nowIso: "2027-01-15T08:00:00Z" }).ok, true);
+  assert.equal(saveRetailCycleSyncBase(scope, wsId, v1, storeA), true);
+  assert.equal(saveRetailCycleStateChecked(scope, v1, { storage: storeB, deviceId: "DEV-B", nowIso: "2027-01-15T08:00:00Z" }).ok, true);
+  assert.equal(saveRetailCycleSyncBase(scope, wsId, v1, storeB), true);
+
+  // --- BOTH DEVICES GO OFFLINE ---
+  // Device A makes 2 offline sales: qty 7 + 3 = 10, earns 10 points (netSale 1000)
+  const opA1: PosPendingRetailPayload = {
+    opKey: makeOpKey("pos", "sale", "A-1"),
+    opCreatedAt: "2027-01-15T09:00:00Z",
+    allocations: [{ batchId: "B-SHARED", batchNo: "SH-1", expiryDate: "2027-10-01", qty: 7, unitCost: 100, expired: false }],
+    loyalty: { partyId: CUSTOMER.id, partyName: CUSTOMER.name, date: "2027-01-15", netSaleAmount: 700, redeemedPoints: 0, redeemedDiscount: 0, entryNo: "A-001" },
+  };
+  const opA2: PosPendingRetailPayload = {
+    opKey: makeOpKey("pos", "sale", "A-2"),
+    opCreatedAt: "2027-01-15T09:05:00Z",
+    allocations: [{ batchId: "B-SHARED", batchNo: "SH-1", expiryDate: "2027-10-01", qty: 3, unitCost: 100, expired: false }],
+    loyalty: { partyId: CUSTOMER.id, partyName: CUSTOMER.name, date: "2027-01-15", netSaleAmount: 300, redeemedPoints: 0, redeemedDiscount: 0, entryNo: "A-002" },
+  };
+  assert.equal(commitPosRetailCycleWithOpKey(scope, opA1, { storage: storeA, deviceId: "DEV-A", nowIso: opA1.opCreatedAt }).ok, true);
+  assert.equal(commitPosRetailCycleWithOpKey(scope, opA2, { storage: storeA, deviceId: "DEV-A", nowIso: opA2.opCreatedAt }).ok, true);
+
+  // Device B makes 2 offline sales: qty 12 (redeems 10 pts) + qty 5 (crashes before commit, recovered via pending op!)
+  const opB1: PosPendingRetailPayload = {
+    opKey: makeOpKey("pos", "sale", "B-1"),
+    opCreatedAt: "2027-01-15T09:02:00Z",
+    allocations: [{ batchId: "B-SHARED", batchNo: "SH-1", expiryDate: "2027-10-01", qty: 12, unitCost: 100, expired: false }],
+    loyalty: { partyId: CUSTOMER.id, partyName: CUSTOMER.name, date: "2027-01-15", netSaleAmount: 0, redeemedPoints: 10, redeemedDiscount: 10, entryNo: "B-001" },
+  };
+  const opB2: PosPendingRetailPayload = {
+    opKey: makeOpKey("pos", "sale", "B-2"),
+    opCreatedAt: "2027-01-15T09:08:00Z",
+    allocations: [{ batchId: "B-SHARED", batchNo: "SH-1", expiryDate: "2027-10-01", qty: 5, unitCost: 100, expired: false }],
+  };
+  assert.equal(commitPosRetailCycleWithOpKey(scope, opB1, { storage: storeB, deviceId: "DEV-B", nowIso: opB1.opCreatedAt }).ok, true);
+  // Simulate crash after posting B-2 intent before committing retailCycle
+  const entriesB: JEntry[] = [];
+  const b2Entry = postEntry(entriesB, {
+    date: "2027-01-15", type: "sales", cur: "YER", rate: 1, auto: true, opKey: opB2.opKey, desc: "بيع منقطع ب",
+    lines: [
+      { acc: "1101", dr: 750, cr: 0, memo: "نقدي" },
+      { acc: "4101", dr: 0, cr: 750, memo: "مبيعات" },
+    ],
+  }, "JE-B2");
+  upsertPendingOp(scope, {
+    opKey: opB2.opKey, module: "pos", kind: "sale", label: "B-2", amount: 750,
+    createdAt: opB2.opCreatedAt!, status: "journal_posted", entryId: b2Entry.id, entryNo: b2Entry.no, payload: opB2,
+  }, storeB);
+  const recB2 = reconcilePendingOp<PosPendingRetailPayload>({
+    scopeId: scope,
+    op: loadPendingOps(scope, storeB)[0] as import("../src/lib/op-tx").PendingOpRecord<PosPendingRetailPayload>,
+    entries: entriesB,
+    storage: storeB,
+    applyFinal: (_e, p) => commitPosRetailCycleWithOpKey(scope, p.payload!, { storage: storeB, deviceId: "DEV-B", nowIso: opB2.opCreatedAt }).ok,
+  });
+  assert.equal(recB2.ok, true);
+  assert.equal(loadRetailCycleStateSafe(scope, storeB).state.batches[0].qtyRemaining, 83); // 100 - 12 - 5
+
+  // --- RECONNECT: Device A pushes v2 ---
+  cloudState = loadRetailCycleStateSafe(scope, storeA).state;
+  assert.equal(cloudState.batches[0].qtyRemaining, 90);
+  assert.equal(saveRetailCycleSyncBase(scope, wsId, cloudState, storeA), true);
+
+  // --- RECONNECT: Device B merges 3-way against saved v1 baseline and pushes v3 ---
+  const baseB = readRetailCycleSyncBase(scope, wsId, storeB);
+  assert.ok(baseB);
+  const mergedV3 = mergeRetailCycleStates(
+    loadRetailCycleStateSafe(scope, storeB).state,
+    cloudState,
+    baseB,
+    { deviceId: "DEV-B", nowIso: "2027-01-15T10:00:00Z" },
+  );
+  // Exact sum of independent offline sales: 100 - (7+3) - (12+5) = 73!
+  assert.equal(mergedV3.batches[0].qtyRemaining, 73);
+  // Exact loyalty: base 20 + A earned 10 - B redeemed 10 = 20!
+  assert.equal(mergedV3.loyaltyAccounts[CUSTOMER.id].pointsBalance, 20);
+  // All 4 opKeys preserved!
+  for (const k of [opA1.opKey, opA2.opKey, opB1.opKey, opB2.opKey]) {
+    assert.ok(mergedV3.appliedOpKeys?.includes(k), `Missing opKey after 3-way merge: ${k}`);
+  }
+  cloudState = mergedV3;
+  assert.equal(saveRetailCycleStateChecked(scope, mergedV3, { storage: storeB, deviceId: "DEV-B" }).ok, true);
+  assert.equal(saveRetailCycleSyncBase(scope, wsId, mergedV3, storeB), true);
+
+  // --- Device A pulls v3 & tries re-reconciling its old ops -> ZERO double-deduction ---
+  assert.equal(restoreRetailCycleChecked(scope, cloudState, storeA).ok, true);
+  assert.equal(saveRetailCycleSyncBase(scope, wsId, cloudState, storeA), true);
+  const replayA = commitPosRetailCycleWithOpKey(scope, opA1, { storage: storeA, deviceId: "DEV-A" });
+  assert.equal(replayA.ok, true);
+  assert.equal(replayA.alreadyApplied, true);
+  assert.equal(loadRetailCycleStateSafe(scope, storeA).state.batches[0].qtyRemaining, 73);
+
+  // --- Second offline round: A sells 3, B sells 4 -> next 3-way merge yields EXACT 66 ---
+  assert.equal(commitPosRetailCycleWithOpKey(scope, {
+    opKey: makeOpKey("pos", "sale", "A-3"),
+    opCreatedAt: "2027-01-15T11:00:00Z",
+    allocations: [{ batchId: "B-SHARED", batchNo: "SH-1", expiryDate: "2027-10-01", qty: 3, unitCost: 100, expired: false }],
+  }, { storage: storeA, deviceId: "DEV-A" }).ok, true);
+  assert.equal(commitPosRetailCycleWithOpKey(scope, {
+    opKey: makeOpKey("pos", "sale", "B-3"),
+    opCreatedAt: "2027-01-15T11:01:00Z",
+    allocations: [{ batchId: "B-SHARED", batchNo: "SH-1", expiryDate: "2027-10-01", qty: 4, unitCost: 100, expired: false }],
+  }, { storage: storeB, deviceId: "DEV-B" }).ok, true);
+  const round2Merged = mergeRetailCycleStates(
+    loadRetailCycleStateSafe(scope, storeA).state,
+    loadRetailCycleStateSafe(scope, storeB).state,
+    readRetailCycleSyncBase(scope, wsId, storeA),
+    { deviceId: "DEV-A", nowIso: "2027-01-15T11:10:00Z" },
+  );
+  assert.equal(round2Merged.batches[0].qtyRemaining, 66);
+
+  // --- Quota error when saving sync baseline returns false cleanly (triggers partial-sync warning in CloudManager) ---
+  storeA.failSet = true;
+  assert.equal(saveRetailCycleSyncBase(scope, wsId, round2Merged, storeA), false);
+  storeA.failSet = false;
+});
+
