@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle, ArrowLeft, Barcode, CakeSlice, CheckCircle2, Clock, Coins, Layers,
-  Package, Percent, Pin, Plus, Scale, Scissors, Search, Sparkles, Store,
+  AlertTriangle, ArrowLeft, Barcode, BarChart3, CakeSlice, CheckCircle2, ClipboardCheck, Clock, Coins, Layers,
+  Package, PackagePlus, Percent, Pin, Plus, Scale, Scissors, Search, Sparkles, Store,
   Trash2, Truck, Users,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
@@ -43,8 +43,11 @@ import {
   type QualityMetaRecord,
   type RetailOpsState,
 } from "@/lib/retail-food-ops";
+import { RetailSupplyCyclePanel, type RetailSupplyTab } from "./RetailSupplyCyclePanel";
 
-type TabId = "expiry" | "qat" | "disassembly" | "waste" | "prices" | "barcode" | "offers" | "bakery" | "blends";
+type TabId =
+  | RetailSupplyTab
+  | "expiry" | "qat" | "disassembly" | "waste" | "prices" | "barcode" | "offers" | "bakery" | "blends";
 
 interface TabDef {
   id: TabId;
@@ -53,13 +56,17 @@ interface TabDef {
 }
 
 const ALL_TABS: Record<TabId, TabDef> = {
+  purchases: { id: "purchases", label: "المشتريات والدفعات", icon: PackagePlus },
+  stocktake_returns: { id: "stocktake_returns", label: "الجرد والمرتجعات", icon: ClipboardCheck },
+  promos_loyalty: { id: "promos_loyalty", label: "العروض والولاء الحية", icon: Percent },
+  reports: { id: "reports", label: "التقارير والربحية", icon: BarChart3 },
   expiry: { id: "expiry", label: "الصلاحية والمنتهي", icon: Clock },
   qat: { id: "qat", label: "دورة السوق والتصفية", icon: Coins },
   disassembly: { id: "disassembly", label: "التفكيك والتقطيع", icon: Scissors },
   waste: { id: "waste", label: "التالف والهالك", icon: AlertTriangle },
   prices: { id: "prices", label: "تحديث الأسعار", icon: Scale },
   barcode: { id: "barcode", label: "الباركود والأصناف السريعة", icon: Barcode },
-  offers: { id: "offers", label: "العروض والولاء", icon: Percent },
+  offers: { id: "offers", label: "حاسبة العروض", icon: Percent },
   bakery: { id: "bakery", label: "المناديب والحجوزات", icon: CakeSlice },
   blends: { id: "blends", label: "الخلطات والجودة", icon: Sparkles },
 };
@@ -92,7 +99,7 @@ export function RetailOpsManager() {
 
   const visibleTabs = useMemo<TabDef[]>(() => {
     const f = businessProfile.features;
-    const list: TabId[] = [];
+    const list: TabId[] = ["purchases", "stocktake_returns", "promos_loyalty", "reports"];
     if (f.dailyMarketCycle) list.push("qat");
     if (f.disassembly) list.push("disassembly");
     if (f.expiryDates) list.push("expiry");
@@ -103,9 +110,6 @@ export function RetailOpsManager() {
     if (f.repSettlement || businessProfile.id === "bakery") list.push("bakery");
     if (businessProfile.id === "spices_honey" || (f.manufacturing && f.sellByAmount && businessProfile.id !== "butchery")) {
       list.push("blends");
-    }
-    if (list.length === 0) {
-      list.push("prices", "waste", "barcode", "offers");
     }
     return list.map((id) => ALL_TABS[id]);
   }, [businessProfile]);
@@ -741,6 +745,14 @@ export function RetailOpsManager() {
           })}
         </div>
       </div>
+
+      {(currentTab === "purchases" || currentTab === "stocktake_returns" || currentTab === "promos_loyalty" || currentTab === "reports") && (
+        <RetailSupplyCyclePanel
+          activeTab={currentTab}
+          activeItems={activeItems}
+          itemMeta={itemMeta}
+        />
+      )}
 
       {/* ================================================================= */}
       {/* TAB 0: EXPIRY & NEAR-EXPIRY TRACKER                               */}

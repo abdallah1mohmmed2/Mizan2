@@ -45,6 +45,7 @@ import {
 
 /** Explicit companion Pro suite localStorage key prefixes included in SQLite aggregation. */
 export const PRO_STORE_STORAGE_KEYS: Readonly<Partial<Record<BusinessSectorId, string>>> = {
+  retail_food: "mizan-retail-cycle:",
   health_medical: "mizan-medical-pro:",
   stations_energy_water: "mizan-stations-pro:",
   construction_workshops: "mizan-construction-pro:",

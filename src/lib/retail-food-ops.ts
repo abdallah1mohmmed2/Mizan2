@@ -6,7 +6,7 @@ import type { EntryInput } from "./accounting";
 //    Format (EAN-13): [20|21|22][5-digit PLU][5-digit weight(grams) or price][check]
 // =============================================================================
 export interface ParsedScaleBarcode {
-  prefix: "20" | "21" | "22";
+  prefix: "20" | "21" | "22" | "27" | "28" | "29";
   pluCode: string; // stripped leading zeros also provided
   pluRaw: string;
   mode: "weight" | "price";
@@ -59,23 +59,35 @@ export function findItemsMissingBarcode<T extends { active?: boolean; barcode?: 
   return items.filter((it) => it.active !== false && !(it.barcode ?? "").trim());
 }
 
+const SCALE_WEIGHT_PREFIXES = new Set(["20", "22", "27", "28"]);
+const SCALE_PRICE_PREFIXES = new Set(["21", "29"]);
+
 /**
  * Parses variable-weight or variable-price EAN-13 scale barcodes:
- * - Prefix "20" or "22": 5-digit weight in grams (e.g. 01500 => 1.500 kg)
- * - Prefix "21": 5-digit price in base units (e.g. 03000 => 3000)
+ * - Prefix "20", "22", "27", or "28": 5-digit weight in grams (e.g. 01500 => 1.500 kg)
+ * - Prefix "21" or "29": 5-digit price in base units (e.g. 03000 => 3000)
  */
 export function parseScaleBarcode(raw: string): ParsedScaleBarcode | null {
   const code = raw.trim().replace(/\s+/g, "");
   if (!/^\d{13}$/.test(code)) return null;
   const prefix = code.slice(0, 2);
-  if (prefix !== "20" && prefix !== "21" && prefix !== "22") return null;
+  const isWeight = SCALE_WEIGHT_PREFIXES.has(prefix);
+  const isPrice = SCALE_PRICE_PREFIXES.has(prefix);
+  if (!isWeight && !isPrice) return null;
   const pluRaw = code.slice(2, 7);
   const pluCode = pluRaw.replace(/^0+/, "") || "0";
   const valRaw = Number(code.slice(7, 12));
   if (!Number.isFinite(valRaw) || valRaw <= 0) return null;
-  const mode: "weight" | "price" = prefix === "21" ? "price" : "weight";
+  const mode: "weight" | "price" = isPrice ? "price" : "weight";
   const value = mode === "weight" ? Math.round(valRaw) / 1000 : valRaw;
-  return { prefix, pluCode, pluRaw, mode, value, rawBarcode: code };
+  return {
+    prefix: prefix as ParsedScaleBarcode["prefix"],
+    pluCode,
+    pluRaw,
+    mode,
+    value,
+    rawBarcode: code,
+  };
 }
 
 // =============================================================================
