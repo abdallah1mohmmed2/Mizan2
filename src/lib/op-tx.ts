@@ -3,7 +3,7 @@ import type { JEntry } from "./demo-data";
 
 export type OpSyncStatus = "pending" | "journal_posted" | "posted";
 
-export type PendingOpModule = "restaurant" | "stations" | "construction" | "pos";
+export type PendingOpModule = "restaurant" | "stations" | "construction" | "pos" | "retail";
 
 export interface PendingOpRecord<TPayload = unknown> {
   opKey: string;

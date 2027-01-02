@@ -21,14 +21,17 @@ import {
   checkOpKeyLedger,
   classifyBatchAlerts,
   commitPosRetailCycleWithOpKey,
+  commitRetailPendingOpWithOpKey,
   computeFefoCost,
   computeLoyaltyRedemption,
   computeRemainingReturnableQty,
+  computeRemainingReturnableQtyForBatch,
   createEmptyRetailCycleState,
   deductBatchesFefo,
   deductBatchesFefoChecked,
   deductSpecificBatch,
   deductSpecificBatchChecked,
+  detectOverReturnedSales,
   evaluateCartPromotions,
   listOriginalSaleBatches,
   loadRetailCycleStateSafe,
@@ -40,13 +43,15 @@ import {
   saveRetailCycleStateChecked,
   saveRetailCycleSyncBase,
   validatePurchaseReturnBatch,
+  validateStocktakeBatchAlignment,
   type ItemBatch,
   type PosPendingRetailPayload,
   type PromoRule,
   type RetailCycleState,
+  type RetailPendingPayload,
   type RetailStorageLike,
 } from "../src/lib/retail-supply-engine";
-import { loadPendingOps, makeOpKey, reconcilePendingOp, upsertPendingOp } from "../src/lib/op-tx";
+import { executeTwoPhaseOp, loadPendingOps, makeOpKey, reconcilePendingOp, upsertPendingOp } from "../src/lib/op-tx";
 
 const WH: Warehouse[] = [{ id: "WH-1", name: "المستودع الرئيسي", branch: "رئيسي", active: true }];
 const SUPPLIER: Party = { id: "S01", name: "شركة الوفاء للاستيراد", kind: "supplier", city: "الحديدة", phone: "733 200 301", active: true };
@@ -952,4 +957,403 @@ test("17. Two-device offline/reconnect simulation preserves exact stock, loyalty
   assert.equal(saveRetailCycleSyncBase(scope, wsId, round2Merged, storeA), false);
   storeA.failSet = false;
 });
+
+test("18. Stocktake detects ledger-vs-batch tracking drift before posting and blocks uncovered shortages unless explicitly reconciled", () => {
+  const batches: ItemBatch[] = [
+    { id: "B-STK-1", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "ST-1", expiryDate: "2027-08-01", receivedDate: "2027-01-01", qtyReceived: 10, qtyRemaining: 6, unitCost: 100 },
+  ];
+
+  // Ledger says 10, tracked batches sum to 6 (drift = +4), counted = 5 (shortage = 5, only 6 in batch so covered, yet drift exists)
+  const driftCheck = validateStocktakeBatchAlignment(batches, "WH-1", [
+    { itemCode: "ITM2", itemName: "عصير برتقال 250 مل", unit: "حبة", systemQty: 10, countedQty: 5, unitCost: 100 },
+  ]);
+  assert.equal(driftCheck.ok, false);
+  if (!driftCheck.ok) {
+    assert.equal(driftCheck.mismatches.length, 1);
+    assert.equal(driftCheck.mismatches[0].trackingDiff, 4);
+    assert.equal(driftCheck.mismatches[0].shortageUncovered, 0);
+  }
+
+  // Ledger says 10, tracked batches sum to 6, counted = 2 (shortage = 8 > batchQty 6 -> uncovered shortage = 2)
+  const uncoveredCheck = validateStocktakeBatchAlignment(batches, "WH-1", [
+    { itemCode: "ITM2", itemName: "عصير برتقال 250 مل", unit: "حبة", systemQty: 10, countedQty: 2, unitCost: 100 },
+  ]);
+  assert.equal(uncoveredCheck.ok, false);
+  if (!uncoveredCheck.ok) {
+    assert.equal(uncoveredCheck.mismatches[0].trackingDiff, 4);
+    assert.equal(uncoveredCheck.mismatches[0].shortageUncovered, 2);
+  }
+
+  // Without explicit reconcileBatchToCounted, applyStocktakeToBatches MUST throw on uncovered shortage
+  assert.throws(() =>
+    applyStocktakeToBatches(batches, {
+      warehouseId: "WH-1",
+      date: "2027-01-20",
+      shortageLines: [{ itemCode: "ITM2", diffQty: 8 }],
+      surplusLines: [],
+      items: ITEMS,
+    }),
+  );
+
+  // With explicit user-approved reconciliation, tracked batches align EXACTLY to countedQty (downward: 6 -> 2)
+  const reconciledDown = applyStocktakeToBatches(batches, {
+    warehouseId: "WH-1",
+    date: "2027-01-20",
+    shortageLines: [{ itemCode: "ITM2", diffQty: 8 }],
+    surplusLines: [],
+    items: ITEMS,
+    reconcileBatchToCounted: [{ itemCode: "ITM2", countedQty: 2, unitCost: 100 }],
+  });
+  assert.equal(reconciledDown.reduce((s, b) => s + b.qtyRemaining, 0), 2);
+
+  // Pure tracking-drift upward reconciliation (6 -> 9) creates STK-TRK batch and matches countedQty exactly
+  const reconciledUp = applyStocktakeToBatches(batches, {
+    warehouseId: "WH-1",
+    date: "2027-01-20",
+    shortageLines: [],
+    surplusLines: [],
+    items: ITEMS,
+    reconcileBatchToCounted: [{ itemCode: "ITM2", countedQty: 9, unitCost: 100 }],
+  });
+  assert.equal(reconciledUp.reduce((s, b) => s + b.qtyRemaining, 0), 9);
+  assert.ok(reconciledUp.some((b) => b.batchNo.startsWith("STK-TRK-")));
+});
+
+test("19. Durable two-phase opKey recovery for purchase, spoilage, stocktake, sales_return, and purchase_return prevents double mutations", () => {
+  const store = createMemStore();
+  const scope = "comp-retail-rec";
+  const entries: JEntry[] = [];
+
+  saveRetailCycleStateChecked(scope, {
+    ...createEmptyRetailCycleState(),
+    batches: [
+      { id: "B-BASE", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "LOT-BASE", expiryDate: "2027-11-01", receivedDate: "2027-01-01", qtyReceived: 20, qtyRemaining: 20, unitCost: 100 },
+    ],
+  }, { storage: store, nowIso: "2027-01-20T08:00:00Z" });
+
+  // 1) Purchase: crash right after GL posting, then reconcile twice
+  const purKey = makeOpKey("retail", "purchase", "PUR-CRASH");
+  const purPlan = buildSupplierPurchasePlan({
+    date: "2027-01-20",
+    supplierId: SUPPLIER.id,
+    supplierName: SUPPLIER.name,
+    warehouseId: "WH-1",
+    baseCurrency: "YER",
+    paidAmount: 0,
+    opKey: purKey,
+    lines: [{ itemCode: "ITM1", itemName: "حليب طويل الأجل 1 لتر", unit: "علبة", unitFactor: 1, quantity: 10, unitCost: 400, batchNo: "LOT-P1", expiryDate: "2027-12-01" }],
+  });
+  assert.equal(purPlan.ok, true);
+  const purEntry = postEntry(entries, purPlan.entryInput!, "JE-PUR-CRASH");
+  const purPayload: RetailPendingPayload = {
+    kind: "purchase",
+    opKey: purKey,
+    opCreatedAt: "2027-01-20T09:00:00Z",
+    entryNo: purEntry.no,
+    batchesToAdd: purPlan.batchesToAdd,
+    logRecord: purPlan.logRecord!,
+  };
+  upsertPendingOp(scope, {
+    opKey: purKey, module: "retail", kind: "purchase", label: "فاتورة شراء", amount: purPlan.total,
+    createdAt: purPayload.opCreatedAt, status: "journal_posted", entryId: purEntry.id, entryNo: purEntry.no, payload: purPayload,
+  }, store);
+  const recPur = reconcilePendingOp<RetailPendingPayload>({
+    scopeId: scope,
+    op: loadPendingOps(scope, store)[0] as import("../src/lib/op-tx").PendingOpRecord<RetailPendingPayload>,
+    entries,
+    storage: store,
+    applyFinal: (_e, p) => commitRetailPendingOpWithOpKey(scope, p.payload!, { storage: store, nowIso: p.createdAt }).ok,
+  });
+  assert.equal(recPur.ok, true);
+  assert.equal(loadPendingOps(scope, store).length, 0);
+  // Replay must be idempotent
+  const replayPur = commitRetailPendingOpWithOpKey(scope, purPayload, { storage: store });
+  assert.equal(replayPur.ok, true);
+  assert.equal(replayPur.alreadyApplied, true);
+  const afterPur = loadRetailCycleStateSafe(scope, store).state;
+  assert.equal(afterPur.batches.filter((b) => b.itemCode === "ITM1").length, 1);
+  assert.equal(afterPur.purchases.length, 1);
+
+  // 2) Spoilage via executeTwoPhaseOp + replay
+  const splKey = makeOpKey("retail", "spoilage", "SPL-1");
+  const splPayload: RetailPendingPayload = {
+    kind: "spoilage", opKey: splKey, opCreatedAt: "2027-01-20T09:10:00Z", batchId: "B-BASE", batchNo: "LOT-BASE", qty: 3,
+  };
+  const splEntryInput = buildSpoilageWriteOffEntry({
+    date: "2027-01-20", warehouseId: "WH-1", itemCode: "ITM2", itemName: "عصير", unit: "حبة",
+    quantity: 3, unitCost: 100, reason: "كسر", batchNo: "LOT-BASE", baseCurrency: "YER", opKey: splKey,
+  })!;
+  const splRes = executeTwoPhaseOp<RetailPendingPayload>({
+    scopeId: scope,
+    opKey: splKey,
+    module: "retail",
+    kind: "spoilage",
+    label: "شطب تالف",
+    amount: 300,
+    payload: splPayload,
+    entryInput: splEntryInput,
+    entries,
+    now: splPayload.opCreatedAt,
+    storage: store,
+    submitEntry: (inp) => {
+      const built = buildEntry(entries, inp, "post", "tester");
+      if (built.ok) {
+        entries.push(built.entry);
+        return { ok: true, entry: built.entry, errors: [] };
+      }
+      return { ok: false, errors: built.errors };
+    },
+    persistFinal: () =>
+      commitRetailPendingOpWithOpKey(scope, splPayload, { storage: store, nowIso: splPayload.opCreatedAt }).ok,
+  });
+  assert.equal(splRes.ok, true);
+  assert.equal(commitRetailPendingOpWithOpKey(scope, splPayload, { storage: store }).alreadyApplied, true);
+  assert.equal(loadRetailCycleStateSafe(scope, store).state.batches.find((b) => b.id === "B-BASE")?.qtyRemaining, 17);
+
+  // 3) Stocktake via crash recovery (shortage 2 on B-BASE -> 15)
+  const stkKey = makeOpKey("retail", "stocktake", "STK-REC");
+  const stkBuilt = buildStocktakeVarianceEntries({
+    date: "2027-01-20", warehouseId: "WH-1", baseCurrency: "YER", opKeyPrefix: stkKey,
+    lines: [{ itemCode: "ITM2", itemName: "عصير", unit: "حبة", systemQty: 17, countedQty: 15, unitCost: 100 }],
+  });
+  const stkEntry = postEntry(entries, stkBuilt.combinedEntry!, "JE-STK-REC");
+  const stkPayload: RetailPendingPayload = {
+    kind: "stocktake",
+    opKey: stkKey,
+    opCreatedAt: "2027-01-20T09:20:00Z",
+    warehouseId: "WH-1",
+    date: "2027-01-20",
+    shortageLines: stkBuilt.shortageLines.map((l) => ({ itemCode: l.itemCode, diffQty: l.diffQty })),
+    surplusLines: [],
+    itemsSnapshot: ITEMS,
+  };
+  upsertPendingOp(scope, {
+    opKey: stkKey, module: "retail", kind: "stocktake", label: "جرد مخزني", amount: 200,
+    createdAt: stkPayload.opCreatedAt, status: "journal_posted", entryId: stkEntry.id, entryNo: stkEntry.no, payload: stkPayload,
+  }, store);
+  assert.equal(reconcilePendingOp<RetailPendingPayload>({
+    scopeId: scope,
+    op: loadPendingOps(scope, store)[0] as import("../src/lib/op-tx").PendingOpRecord<RetailPendingPayload>,
+    entries,
+    storage: store,
+    applyFinal: (_e, p) => commitRetailPendingOpWithOpKey(scope, p.payload!, { storage: store, nowIso: p.createdAt }).ok,
+  }).ok, true);
+  assert.equal(commitRetailPendingOpWithOpKey(scope, stkPayload, { storage: store }).alreadyApplied, true);
+  assert.equal(loadRetailCycleStateSafe(scope, store).state.batches.find((b) => b.id === "B-BASE")?.qtyRemaining, 15);
+
+  // 4) Sales Return (+4 to B-BASE -> 19) & idempotent replay
+  const srtKey = makeOpKey("retail", "sales_return", "SRT-REC");
+  const srtPayload: RetailPendingPayload = {
+    kind: "sales_return", opKey: srtKey, opCreatedAt: "2027-01-20T09:30:00Z",
+    batchId: "B-BASE", itemCode: "ITM2", warehouseId: "WH-1", qty: 4, unitCost: 100, date: "2027-01-20", batchNo: "LOT-BASE",
+  };
+  assert.equal(commitRetailPendingOpWithOpKey(scope, srtPayload, { storage: store }).ok, true);
+  assert.equal(commitRetailPendingOpWithOpKey(scope, srtPayload, { storage: store }).alreadyApplied, true);
+  assert.equal(loadRetailCycleStateSafe(scope, store).state.batches.find((b) => b.id === "B-BASE")?.qtyRemaining, 19);
+
+  // 5) Purchase Return (-5 from B-BASE -> 14) & idempotent replay
+  const prtKey = makeOpKey("retail", "purchase_return", "PRT-REC");
+  const prtPayload: RetailPendingPayload = {
+    kind: "purchase_return", opKey: prtKey, opCreatedAt: "2027-01-20T09:40:00Z",
+    batchId: "B-BASE", batchNo: "LOT-BASE", qty: 5,
+  };
+  assert.equal(commitRetailPendingOpWithOpKey(scope, prtPayload, { storage: store }).ok, true);
+  assert.equal(commitRetailPendingOpWithOpKey(scope, prtPayload, { storage: store }).alreadyApplied, true);
+  assert.equal(loadRetailCycleStateSafe(scope, store).state.batches.find((b) => b.id === "B-BASE")?.qtyRemaining, 14);
+});
+
+test("20. Per-batch returnable qty guard and cross-device over-return detection after merging entries", () => {
+  const entries: JEntry[] = [];
+  const sale = postEntry(entries, {
+    date: "2027-01-21",
+    type: "sales",
+    cur: "YER",
+    rate: 1,
+    auto: true,
+    opKey: makeOpKey("pos", "sale", "MULTI-BAT"),
+    desc: "بيع من دفعتين",
+    lines: [
+      { acc: "1101", dr: 1500, cr: 0, memo: "نقدي" },
+      { acc: "4101", dr: 0, cr: 1500, memo: "مبيعات" },
+    ],
+    document: {
+      kind: "sale",
+      partyId: CUSTOMER.id,
+      partyName: CUSTOMER.name,
+      paidAmount: 1500,
+      dueAmount: 0,
+      warehouseId: "WH-1",
+      lines: [
+        {
+          itemCode: "ITM2",
+          itemName: "عصير برتقال 250 مل",
+          unit: "حبة",
+          quantity: 10,
+          unitPrice: 150,
+          lineTotal: 1500,
+          batchAllocations: [
+            { batchId: "B-A", batchNo: "LA", qty: 4, unitCost: 100 },
+            { batchId: "B-B", batchNo: "LB", qty: 6, unitCost: 100 },
+          ],
+        },
+      ],
+    },
+  }, "JE-SALE-MB");
+
+  // Device A returns 4 from batch B-A (full B-A allocation)
+  const retA = buildSalesReturnEntry({
+    date: "2027-01-21", warehouseId: "WH-1", partyId: CUSTOMER.id, partyName: CUSTOMER.name,
+    itemCode: "ITM2", itemName: "عصير برتقال 250 مل", unit: "حبة", quantity: 4, unitPrice: 150, unitCost: 100,
+    refundMode: "cash", baseCurrency: "YER", originalEntryId: sale.id, originalEntryNo: sale.no,
+    batchId: "B-A", batchNo: "LA",
+    remainingReturnableQty: computeRemainingReturnableQtyForBatch(entries, sale.id, "ITM2", "B-A") ?? undefined,
+  });
+  assert.ok(retA);
+  postEntry(entries, retA!, "JE-RET-A");
+
+  // Batch B-A now has 0 remaining returnable; batch B-B still has 6
+  assert.equal(computeRemainingReturnableQtyForBatch(entries, sale.id, "ITM2", "B-A"), 0);
+  assert.equal(computeRemainingReturnableQtyForBatch(entries, sale.id, "ITM2", "B-B"), 6);
+  assert.equal(detectOverReturnedSales(entries).length, 0);
+
+  // Attempting to build another return from B-A fails the remaining guard
+  assert.equal(
+    buildSalesReturnEntry({
+      date: "2027-01-21", warehouseId: "WH-1", itemCode: "ITM2", itemName: "عصير", unit: "حبة",
+      quantity: 1, unitPrice: 150, unitCost: 100, refundMode: "cash", baseCurrency: "YER",
+      originalEntryId: sale.id, batchId: "B-A", batchNo: "LA",
+      remainingReturnableQty: computeRemainingReturnableQtyForBatch(entries, sale.id, "ITM2", "B-A") ?? undefined,
+    }),
+    null,
+  );
+
+  // Simulate Device B offline returning 3 from B-A AND 5 from B-B (merged entries exceed both B-A [7>4] and invoice? 4+8=12>10)
+  const retB = buildSalesReturnEntry({
+    date: "2027-01-21", warehouseId: "WH-1", partyId: CUSTOMER.id, partyName: CUSTOMER.name,
+    itemCode: "ITM2", itemName: "عصير برتقال 250 مل", unit: "حبة", quantity: 3, unitPrice: 150, unitCost: 100,
+    refundMode: "cash", baseCurrency: "YER", originalEntryId: sale.id, originalEntryNo: sale.no,
+    batchId: "B-A", batchNo: "LA",
+  });
+  postEntry(entries, retB!, "JE-RET-B");
+
+  const violations = detectOverReturnedSales(entries);
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].batchId, "B-A");
+  assert.equal(violations[0].soldQty, 4);
+  assert.equal(violations[0].returnedQty, 7);
+  assert.equal(violations[0].excessQty, 3);
+});
+
+test("21. Improved 2-way merge sums independent concurrent sales via appliedOpDeltas, and MAX_APPLIED_OP_KEYS boundaries hold strictly", () => {
+  const storeA = createMemStore();
+  const storeB = createMemStore();
+  const scope = "comp-2way";
+
+  const seedBatch: ItemBatch = {
+    id: "B-2WAY", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "W2", expiryDate: "2027-10-01",
+    receivedDate: "2027-01-01", qtyReceived: 100, qtyRemaining: 100, unitCost: 100,
+  };
+  saveRetailCycleStateChecked(scope, { ...createEmptyRetailCycleState(), batches: [seedBatch] }, { storage: storeA, deviceId: "DEV-A", nowIso: "2027-01-22T08:00:00Z" });
+  saveRetailCycleStateChecked(scope, { ...createEmptyRetailCycleState(), batches: [seedBatch] }, { storage: storeB, deviceId: "DEV-B", nowIso: "2027-01-22T08:00:00Z" });
+
+  // Device A sells 7; Device B sells 12 independently (NO sync baseline saved!)
+  assert.equal(commitPosRetailCycleWithOpKey(scope, {
+    opKey: makeOpKey("pos", "sale", "W2-A"),
+    opCreatedAt: "2027-01-22T09:00:00Z",
+    allocations: [{ batchId: "B-2WAY", batchNo: "W2", expiryDate: "2027-10-01", qty: 7, unitCost: 100, expired: false }],
+  }, { storage: storeA, deviceId: "DEV-A" }).ok, true);
+  assert.equal(commitPosRetailCycleWithOpKey(scope, {
+    opKey: makeOpKey("pos", "sale", "W2-B"),
+    opCreatedAt: "2027-01-22T09:01:00Z",
+    allocations: [{ batchId: "B-2WAY", batchNo: "W2", expiryDate: "2027-10-01", qty: 12, unitCost: 100, expired: false }],
+  }, { storage: storeB, deviceId: "DEV-B" }).ok, true);
+
+  // 2-way merge (base = null) uses appliedOpDeltas -> 100 - 7 - 12 = 81!
+  const merged2Way = mergeRetailCycleStates(
+    loadRetailCycleStateSafe(scope, storeA).state,
+    loadRetailCycleStateSafe(scope, storeB).state,
+    null,
+    { deviceId: "DEV-A", nowIso: "2027-01-22T10:00:00Z" },
+  );
+  assert.equal(merged2Way.batches[0].qtyRemaining, 81);
+
+  // Legacy fallback WITHOUT appliedOpDeltas stays conservative min(93, 88) = 88
+  const legacyA: RetailCycleState = { ...loadRetailCycleStateSafe(scope, storeA).state, appliedOpDeltas: undefined };
+  const legacyB: RetailCycleState = { ...loadRetailCycleStateSafe(scope, storeB).state, appliedOpDeltas: undefined };
+  const mergedLegacy = mergeRetailCycleStates(legacyA, legacyB, null, { deviceId: "DEV-A", nowIso: "2027-01-22T10:00:00Z" });
+  assert.equal(mergedLegacy.batches[0].qtyRemaining, 88);
+
+  // --- MAX_APPLIED_OP_KEYS boundary tests ---
+  assert.equal(MAX_APPLIED_OP_KEYS, 1000);
+  const mkIso = (i: number) => new Date(Date.UTC(2027, 0, 1, 0, 0, i)).toISOString();
+
+  // Exact 1000: NO eviction, NO cutoff
+  const keys1000 = Array.from({ length: 1000 }, (_, i) => `K-${i}`);
+  const ts1000: Record<string, string> = {};
+  keys1000.forEach((k, i) => { ts1000[k] = mkIso(i); });
+  const storeBound = createMemStore();
+  const s1000 = saveRetailCycleStateChecked("bound-1000", {
+    ...createEmptyRetailCycleState(),
+    appliedOpKeys: keys1000,
+    appliedOpKeyTimestamps: ts1000,
+  }, { storage: storeBound });
+  assert.equal(s1000.ok, true);
+  assert.equal(s1000.state?.appliedOpKeys?.length, 1000);
+  assert.equal(s1000.state?.appliedOpKeyCutoffAt, undefined);
+
+  // 1001: evicts exactly 1 oldest key (K-0) and sets cutoff = ts(K-0)
+  const keys1001 = [...keys1000, "K-1000"];
+  const ts1001 = { ...ts1000, "K-1000": mkIso(1000) };
+  const s1001 = saveRetailCycleStateChecked("bound-1001", {
+    ...createEmptyRetailCycleState(),
+    appliedOpKeys: keys1001,
+    appliedOpKeyTimestamps: ts1001,
+  }, { storage: storeBound });
+  assert.equal(s1001.state?.appliedOpKeys?.length, 1000);
+  assert.equal(s1001.state?.appliedOpKeys?.includes("K-0"), false);
+  assert.equal(s1001.state?.appliedOpKeyCutoffAt, mkIso(0));
+  assert.equal(checkOpKeyLedger(s1001.state!, "K-0", mkIso(0)), "evicted_unknown");
+
+  // 1050: evicts 50 oldest (K-0..K-49), cutoff = ts(K-49)
+  const keys1050 = Array.from({ length: 1050 }, (_, i) => `K-${i}`);
+  const ts1050: Record<string, string> = {};
+  keys1050.forEach((k, i) => { ts1050[k] = mkIso(i); });
+  const s1050 = saveRetailCycleStateChecked("bound-1050", {
+    ...createEmptyRetailCycleState(),
+    appliedOpKeys: keys1050,
+    appliedOpKeyTimestamps: ts1050,
+  }, { storage: storeBound });
+  assert.equal(s1050.state?.appliedOpKeys?.length, 1000);
+  assert.equal(s1050.state?.appliedOpKeyCutoffAt, mkIso(49));
+  assert.equal(checkOpKeyLedger(s1050.state!, "K-25", mkIso(25)), "evicted_unknown");
+  assert.equal(checkOpKeyLedger(s1050.state!, "K-9999", mkIso(2000)), "new");
+
+  // Merge union 600 + 600 disjoint keys = 1200 -> retains 1000 newest & advances cutoff to 200th oldest (index 199)
+  const unionA: RetailCycleState = {
+    ...createEmptyRetailCycleState(),
+    appliedOpKeys: Array.from({ length: 600 }, (_, i) => `UA-${i}`),
+    appliedOpKeyTimestamps: Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`UA-${i}`, mkIso(i)])),
+  };
+  const unionB: RetailCycleState = {
+    ...createEmptyRetailCycleState(),
+    appliedOpKeys: Array.from({ length: 600 }, (_, i) => `UB-${i}`),
+    appliedOpKeyTimestamps: Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`UB-${i}`, mkIso(600 + i)])),
+  };
+  const mergedUnion = mergeRetailCycleStates(unionA, unionB, null, { nowIso: mkIso(2000) });
+  assert.equal(mergedUnion.appliedOpKeys?.length, 1000);
+  assert.equal(mergedUnion.appliedOpKeyCutoffAt, mkIso(199));
+  assert.equal(checkOpKeyLedger(mergedUnion, "UA-10", mkIso(10)), "evicted_unknown");
+  assert.equal(checkOpKeyLedger(mergedUnion, "UB-599", mkIso(1199)), "applied");
+
+  // Legacy timestamp-less array > 1000 sets conservative cutoff watermark and blocks un-dated replay
+  const legacyNoTs = Array.from({ length: 1005 }, (_, i) => `LEG-${i}`);
+  const sLegacy = saveRetailCycleStateChecked("bound-legacy", {
+    ...createEmptyRetailCycleState(),
+    appliedOpKeys: legacyNoTs,
+  }, { storage: storeBound, nowIso: "2027-01-22T12:00:00Z" });
+  assert.equal(sLegacy.state?.appliedOpKeys?.length, 1000);
+  assert.equal(sLegacy.state?.appliedOpKeyCutoffAt, "2027-01-22T12:00:00Z");
+  assert.equal(checkOpKeyLedger(sLegacy.state!, "LEG-0"), "evicted_unknown");
+});
+
 

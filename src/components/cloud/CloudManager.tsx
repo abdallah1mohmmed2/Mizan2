@@ -40,6 +40,7 @@ import {
 } from "@/lib/cloud-sync";
 import { extractRetailCycleCounts, mergeSnapshotsForRetailSync, type SyncDiffState } from "@/lib/cloud-sync-utils";
 import {
+  detectOverReturnedSales,
   loadRetailCycleStateSafe,
   mergeRetailCycleStates,
   readRetailCycleSyncBase,
@@ -303,8 +304,19 @@ export function CloudManager() {
         syncedAt: new Date().toISOString(),
         hasRetailBase: savedBase,
       });
+      const combinedEntriesMap = new Map(pulled.snapshot.entries.map((e) => [e.opKey || e.id, e]));
+      for (const e of localSnap.entries) {
+        const key = e.opKey || e.id;
+        if (!combinedEntriesMap.has(key)) combinedEntriesMap.set(key, e);
+      }
+      const overReturns = detectOverReturnedSales(Array.from(combinedEntriesMap.values()));
       await loadWorkspaceDetails(workspace.id);
-      if (baselineMissing) {
+      if (overReturns.length > 0) {
+        const first = overReturns[0];
+        const msg = `تم رصد ${overReturns.length} مرتجع مبيعات مكرر/زائد بعد دمج الجهازين (أبرزها الفاتورة #${first.originalEntryNo} للصنف ${first.itemCode}: مباع ${first.soldQty} ومرتجع ${first.returnedQty}). راجع المرتجعات فوراً قبل الاعتماد النهائي.`;
+        setSyncWarning(msg);
+        toast("warn", "تنبيه مرتجعات مكررة بين الجهازين", msg);
+      } else if (baselineMissing) {
         const msg =
           `تم دمج ورفع الإصدار v${pushed.version} لكن تعذر حفظ نقطة الأساس المحلية؛ المزامنة غير مكتملة بالكامل وستعود المزامنة القادمة للدمج الثنائي المحافظ حتى إعادة الحفظ.`;
         setSyncWarning(msg);

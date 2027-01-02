@@ -12,7 +12,6 @@ import { localISODate, round2 } from "@/lib/format";
 import { getEffectiveAltUnits, type ItemExtendedMeta } from "@/lib/items-pos-store";
 import type { Item } from "@/lib/demo-data";
 import {
-  applyStocktakeToBatches,
   buildCustomerSummaryReport,
   buildItemMovementReport,
   buildItemProfitabilityReport,
@@ -23,21 +22,31 @@ import {
   buildSupplierPurchasePlan,
   buildSupplierSummaryReport,
   classifyBatchAlerts,
+  commitRetailPendingOpWithOpKey,
   computeRemainingReturnableQty,
-  deductSpecificBatch,
+  computeRemainingReturnableQtyForBatch,
   exportCorruptRetailPayloads,
   listOriginalSaleBatches,
   loadRetailCycleStateSafe,
   mergeRetailCycleStates,
-  restoreBatchQty,
   restoreRetailCycleFromBackup,
   saveRetailCycleStateChecked,
   validatePurchaseReturnBatch,
+  validateStocktakeBatchAlignment,
   type ItemBatch,
   type PromoRule,
   type RetailCycleLoadResult,
   type RetailCycleState,
+  type RetailPendingPayload,
 } from "@/lib/retail-supply-engine";
+import {
+  executeTwoPhaseOp,
+  findMatchingEntry,
+  loadPendingOps,
+  makeOpKey,
+  reconcilePendingOp,
+  type PendingOpRecord,
+} from "@/lib/op-tx";
 
 export type RetailSupplyTab = "purchases" | "stocktake_returns" | "promos_loyalty" | "reports";
 
@@ -69,14 +78,25 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
 
   const [loadInfo, setLoadInfo] = useState<RetailCycleLoadResult>(() => loadRetailCycleStateSafe(activeCompanyId));
   const [syncConflictNote, setSyncConflictNote] = useState<string | null>(null);
+  const [pendingRetailOps, setPendingRetailOps] = useState<PendingOpRecord<RetailPendingPayload>[]>([]);
   const cycle = loadInfo.state;
+
+  const refreshPendingRetailOps = () => {
+    const ops = loadPendingOps(activeCompanyId)
+      .filter((o): o is PendingOpRecord<RetailPendingPayload> => o.module === "retail");
+    setPendingRetailOps(ops);
+    return ops;
+  };
 
   useEffect(() => {
     const sync = () => {
       setLoadInfo(loadRetailCycleStateSafe(activeCompanyId));
+      const ops = loadPendingOps(activeCompanyId)
+        .filter((o): o is PendingOpRecord<RetailPendingPayload> => o.module === "retail");
+      setPendingRetailOps(ops);
     };
     const onStorage = (ev: StorageEvent) => {
-      if (!ev.key || ev.key.includes("mizan-retail-cycle")) sync();
+      if (!ev.key || ev.key.includes("mizan-retail-cycle") || ev.key.includes("mizan-pending-ops")) sync();
     };
     const t = window.setTimeout(sync, 0);
     window.addEventListener("mizan-retail-cycle-updated", sync);
@@ -87,6 +107,76 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
       window.removeEventListener("storage", onStorage);
     };
   }, [activeCompanyId]);
+
+  const handleReconcileRetailOp = (op: PendingOpRecord<RetailPendingPayload>, silent = false): boolean => {
+    const res = reconcilePendingOp<RetailPendingPayload>({
+      scopeId: activeCompanyId,
+      op,
+      entries,
+      retrySubmitEntry: submitEntry,
+      applyFinal: (entry, pending) => {
+        if (!pending.payload) return false;
+        const p: RetailPendingPayload =
+          pending.payload.kind === "purchase"
+            ? { ...pending.payload, entryNo: entry.no }
+            : pending.payload;
+        const commitRes = commitRetailPendingOpWithOpKey(activeCompanyId, p);
+        if (!commitRes.ok) return false;
+        if (commitRes.state) {
+          setLoadInfo({ state: commitRes.state, status: "ok", revision: commitRes.state.revision ?? 0, backupAvailable: true });
+        }
+        return true;
+      },
+    });
+    refreshPendingRetailOps();
+    if (res.ok) {
+      if (!silent) {
+        toast("success", `تمت مصالحة العملية (#${res.matchedEntry.no})`, "اكتمل تحديث الدفعات والسجل دون تكرار القيد.");
+      }
+      return true;
+    }
+    if (!silent) {
+      toast(res.phase === "cleanup_failed" ? "warn" : "error", "تعذر استكمال مصالحة العملية", res.error);
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      const ops = loadPendingOps(activeCompanyId)
+        .filter((o): o is PendingOpRecord<RetailPendingPayload> => o.module === "retail");
+      if (ops.length === 0) {
+        setPendingRetailOps([]);
+        return;
+      }
+      for (const op of ops) {
+        if (op.payload && findMatchingEntry(entries, op)) {
+          reconcilePendingOp<RetailPendingPayload>({
+            scopeId: activeCompanyId,
+            op,
+            entries,
+            applyFinal: (entry, pending) => {
+              if (!pending.payload) return false;
+              const p: RetailPendingPayload =
+                pending.payload.kind === "purchase"
+                  ? { ...pending.payload, entryNo: entry.no }
+                  : pending.payload;
+              const commitRes = commitRetailPendingOpWithOpKey(activeCompanyId, p);
+              if (!commitRes.ok) return false;
+              if (commitRes.state) {
+                setLoadInfo({ state: commitRes.state, status: "ok", revision: commitRes.state.revision ?? 0, backupAvailable: true });
+              }
+              return true;
+            },
+          });
+        }
+      }
+      setPendingRetailOps(
+        loadPendingOps(activeCompanyId).filter((o): o is PendingOpRecord<RetailPendingPayload> => o.module === "retail"),
+      );
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [activeCompanyId, entries]);
 
   const persistCycle = (next: RetailCycleState): boolean => {
     const expectedRev = loadInfo.status === "ok" ? loadInfo.revision : undefined;
@@ -154,39 +244,70 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
     }
   };
 
-  const protectionBanner = (loadInfo.status === "corrupt_blocked" || loadInfo.status === "recovered_backup" || syncConflictNote) ? (
-    <div
-      role="alert"
-      data-testid="retail-cycle-protection-banner"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-bad-soft p-3 text-xs text-bad"
-    >
-      <div className="flex min-w-0 items-start gap-2">
-        <AlertTriangle size={16} className="mt-0.5 shrink-0" />
-        <div className="space-y-0.5">
-          <div className="font-extrabold">
-            {loadInfo.status === "corrupt_blocked"
-              ? "حماية البيانات: تم إيقاف الكتابة فوق سجل تالف"
-              : loadInfo.status === "recovered_backup"
-                ? "تنبيه استعادة: تم تحميل النسخة الاحتياطية مؤقتاً"
-                : "تنبيه تزامن بين تبويبات/أجهزة"}
+  const protectionBanner = (
+    <>
+      {(loadInfo.status === "corrupt_blocked" || loadInfo.status === "recovered_backup" || syncConflictNote) && (
+        <div
+          role="alert"
+          data-testid="retail-cycle-protection-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-bad-soft p-3 text-xs text-bad"
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+            <div className="space-y-0.5">
+              <div className="font-extrabold">
+                {loadInfo.status === "corrupt_blocked"
+                  ? "حماية البيانات: تم إيقاف الكتابة فوق سجل تالف"
+                  : loadInfo.status === "recovered_backup"
+                    ? "تنبيه استعادة: تم تحميل النسخة الاحتياطية مؤقتاً"
+                    : "تنبيه تزامن بين تبويبات/أجهزة"}
+              </div>
+              <div className="opacity-90">{loadInfo.error ?? syncConflictNote}</div>
+            </div>
           </div>
-          <div className="opacity-90">{loadInfo.error ?? syncConflictNote}</div>
+          <div className="flex flex-wrap gap-1.5">
+            {loadInfo.backupAvailable && (
+              <Btn size="sm" variant="primary" onClick={handleRestoreFromBackup}>
+                <RotateCcw size={13} /> استعادة من النسخة الاحتياطية
+              </Btn>
+            )}
+            {(loadInfo.status === "corrupt_blocked" || loadInfo.rawCorruptKey) && (
+              <Btn size="sm" variant="outline" onClick={handleDownloadCorruptRaw}>
+                تنزيل السجل الخام التالف
+              </Btn>
+            )}
+          </div>
         </div>
-      </div>
-      <div className="flex flex-wrap gap-1.5">
-        {loadInfo.backupAvailable && (
-          <Btn size="sm" variant="primary" onClick={handleRestoreFromBackup}>
-            <RotateCcw size={13} /> استعادة من النسخة الاحتياطية
-          </Btn>
-        )}
-        {(loadInfo.status === "corrupt_blocked" || loadInfo.rawCorruptKey) && (
-          <Btn size="sm" variant="outline" onClick={handleDownloadCorruptRaw}>
-            تنزيل السجل الخام التالف
-          </Btn>
-        )}
-      </div>
-    </div>
-  ) : null;
+      )}
+      {pendingRetailOps.length > 0 && (
+        <div
+          role="alert"
+          data-testid="retail-pending-ops-banner"
+          className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900"
+        >
+          <div className="flex items-center gap-2 font-extrabold">
+            <AlertTriangle size={15} className="shrink-0 text-amber-600" />
+            <span>عمليات توريد / جرد / تالف / مرتجع بانتظار المصالحة ({pendingRetailOps.length})</span>
+          </div>
+          <div className="space-y-1.5">
+            {pendingRetailOps.map((op) => (
+              <div key={op.opKey} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5">
+                <div className="min-w-0">
+                  <span className="font-bold text-navy-900">{op.label}</span>
+                  <span className="ms-2 text-[11px] text-muted">
+                    {op.status === "journal_posted" ? `قيد مرحّل #${op.entryNo ?? ""}` : "قيد الانتظار قبل الترحيل"}
+                  </span>
+                </div>
+                <Btn size="sm" variant="primary" onClick={() => handleReconcileRetailOp(op)}>
+                  استكمال ومصالحة
+                </Btn>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </>
+  );
 
   const todayIso = localISODate();
   const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
@@ -245,25 +366,56 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
   }, [activeItems, company.baseCurrency, effPurWhId, purDate, purDiscount, purLines, purNote, purPaid, purSupplierId, purTaxRate, suppliers]);
 
   const handlePostPurchase = () => {
+    if (loadInfo.status === "corrupt_blocked") {
+      toast("error", "تم إيقاف التوريد لحماية البيانات القديمة", loadInfo.error ?? "راجع تنبيه تلف سجل الدفعات أعلى الشاشة.");
+      return;
+    }
     if (!purPreview.ok || !purPreview.entryInput || !purPreview.logRecord) {
       toast("warn", purPreview.error ?? "تحقق من بيانات فاتورة الشراء.");
       return;
     }
-    const res = submitEntry(purPreview.entryInput, "post");
-    if (!res.ok || !res.entry) {
-      toast("error", "تعذر ترحيل فاتورة الشراء", res.errors.join(" — "));
+    const opKey = purPreview.entryInput.opKey || makeOpKey("retail", "purchase", makeId("PUR"));
+    const opCreatedAt = new Date().toISOString();
+    const payload: RetailPendingPayload = {
+      kind: "purchase",
+      opKey,
+      opCreatedAt,
+      batchesToAdd: purPreview.batchesToAdd,
+      logRecord: purPreview.logRecord,
+    };
+    const tx = executeTwoPhaseOp<RetailPendingPayload>({
+      scopeId: activeCompanyId,
+      opKey,
+      module: "retail",
+      kind: "purchase",
+      label: `فاتورة شراء وتوريد — ${purPreview.logRecord.supplierName}`,
+      amount: purPreview.total,
+      payload,
+      entryInput: purPreview.entryInput,
+      entries,
+      submitEntry,
+      persistFinal: (entry) => {
+        const res = commitRetailPendingOpWithOpKey(activeCompanyId, { ...payload, entryNo: entry.no });
+        if (res.ok && res.state) {
+          setLoadInfo({ state: res.state, status: "ok", revision: res.state.revision ?? 0, backupAvailable: true });
+        }
+        return res.ok;
+      },
+      now: opCreatedAt,
+    });
+    refreshPendingRetailOps();
+    if (!tx.ok) {
+      if (tx.phase === "journal_failed") toast("error", "تعذر ترحيل فاتورة الشراء", tx.errors.join(" — "));
+      else toast("error", "تعذر إكمال حفظ الدفعات مع القيد", tx.error);
       return;
     }
-    const entryNo = res.entry.no;
-    const stampedBatches: ItemBatch[] = purPreview.batchesToAdd.map((b) => ({ ...b, entryNo }));
-    persistCycle({
-      ...cycle,
-      batches: [...stampedBatches, ...cycle.batches],
-      purchases: [{ ...purPreview.logRecord, entryNo }, ...cycle.purchases].slice(0, 100),
-    });
     setPurLines([{ id: makeId("PL"), itemCode: "", unit: "حبة", unitFactor: 1, quantity: "1", unitCost: "0", batchNo: "", expiryDate: "" }]);
     setPurPaid("0"); setPurDiscount("0"); setPurNote("");
-    toast("success", `تم توريد البضاعة وترحيل فاتورة الشراء (${entryNo})`, `إجمالي: ${money(purPreview.total)} • دفعات مسجلة: ${stampedBatches.length}`);
+    if (tx.phase === "committed_cleanup_failed") {
+      toast("warn", `تم توريد البضاعة (${tx.entry.no})`, tx.warning);
+    } else {
+      toast("success", `تم توريد البضاعة وترحيل فاتورة الشراء (${tx.entry.no})`, `إجمالي: ${money(purPreview.total)} • دفعات مسجلة: ${purPreview.batchesToAdd.length}`);
+    }
   };
 
   const batchAlerts = useMemo(() => classifyBatchAlerts(cycle.batches, todayIso), [cycle.batches, todayIso]);
@@ -298,24 +450,112 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
     [activeItems, stkCounts, stkWhBal],
   );
 
+  const [reconcileStkTracking, setReconcileStkTracking] = useState(false);
+  const stkAlignment = useMemo(
+    () => validateStocktakeBatchAlignment(cycle.batches, effStkWhId, stkVarianceRows),
+    [cycle.batches, effStkWhId, stkVarianceRows],
+  );
+
   const handlePostStocktake = () => {
+    if (loadInfo.status === "corrupt_blocked") {
+      toast("error", "تم إيقاف الجرد لحماية البيانات القديمة", loadInfo.error ?? "راجع تنبيه التلف أعلى الشاشة.");
+      return;
+    }
+    if (!stkAlignment.ok && !reconcileStkTracking) {
+      toast(
+        "error",
+        "اكتُشف فرق بين الرصيد الدفتري ومجموع الدفعات",
+        `يجب معالجة فرق التتبع (${stkAlignment.mismatches.length} صنف) أو تفعيل خيار «تسوية فرق التتبع صراحةً مع الجرد» قبل الترحيل.`,
+      );
+      return;
+    }
     const built = buildStocktakeVarianceEntries({ date: stkDate, warehouseId: effStkWhId, baseCurrency: company.baseCurrency, note: stkNote, lines: stkVarianceRows });
-    if (!built.combinedEntry) { toast("info", "لا توجد فروقات جرد لترحيلها."); return; }
-    const r = submitEntry(built.combinedEntry, "post");
-    if (!r.ok) { toast("error", "تعذر ترحيل قيد تسوية الجرد الموحّد", r.errors.join(" — ")); return; }
-    const nextBatches = applyStocktakeToBatches(cycle.batches, {
+    const hasTrackingOnlyDiff = !stkAlignment.ok && reconcileStkTracking;
+    if (!built.combinedEntry && !hasTrackingOnlyDiff) {
+      toast("info", "لا توجد فروقات جرد لترحيلها.");
+      return;
+    }
+    const opCreatedAt = new Date().toISOString();
+    const reconcileTargets =
+      hasTrackingOnlyDiff
+        ? stkAlignment.mismatches.map((m) => {
+            const it = activeItems.find((i) => i.code.trim().toUpperCase() === m.itemCode);
+            return { itemCode: m.itemCode, countedQty: m.countedQty, unitCost: it?.cost ?? 0 };
+          })
+        : undefined;
+
+    if (!built.combinedEntry && reconcileTargets) {
+      // Pure tracking drift fix (zero GL variance, explicit user approval).
+      const opKey = makeOpKey("retail", "stocktake_track", makeId("TRK"));
+      const commitRes = commitRetailPendingOpWithOpKey(activeCompanyId, {
+        kind: "stocktake",
+        opKey,
+        opCreatedAt,
+        warehouseId: effStkWhId,
+        date: stkDate,
+        shortageLines: [],
+        surplusLines: [],
+        itemsSnapshot: activeItems.map(({ code, name, unit, cost, price, stock, reorder, sold, prevSold, active, barcode }) => ({
+          code, name, unit, cost, price, stock, reorder, sold, prevSold, active, barcode,
+        })),
+        reconcileBatchToCounted: reconcileTargets,
+      });
+      if (!commitRes.ok) {
+        toast("error", "تعذر تسوية فرق تتبع الدفعات", commitRes.error);
+        return;
+      }
+      if (commitRes.state) setLoadInfo({ state: commitRes.state, status: "ok", revision: commitRes.state.revision ?? 0, backupAvailable: true });
+      setStkCounts({}); setStkNote(""); setReconcileStkTracking(false);
+      toast("success", "تمت مطابقة أرصدة الدفعات مع الجرد الفعلي صراحةً", `عدد الأصناف المسوّاة: ${reconcileTargets.length}`);
+      return;
+    }
+
+    const opKey = built.combinedEntry!.opKey || makeOpKey("retail", "stocktake", makeId("STK"));
+    const payload: RetailPendingPayload = {
+      kind: "stocktake",
+      opKey,
+      opCreatedAt,
       warehouseId: effStkWhId,
       date: stkDate,
       shortageLines: built.shortageLines,
       surplusLines: built.surplusLines,
-      items: activeItems,
+      itemsSnapshot: activeItems.map(({ code, name, unit, cost, price, stock, reorder, sold, prevSold, active, barcode }) => ({
+        code, name, unit, cost, price, stock, reorder, sold, prevSold, active, barcode,
+      })),
+      ...(reconcileTargets ? { reconcileBatchToCounted: reconcileTargets } : {}),
+    };
+    const tx = executeTwoPhaseOp<RetailPendingPayload>({
+      scopeId: activeCompanyId,
+      opKey,
+      module: "retail",
+      kind: "stocktake",
+      label: `تسوية جرد مخزني (${built.shortageLines.length} عجز · ${built.surplusLines.length} فائض)`,
+      payload,
+      entryInput: built.combinedEntry!,
+      entries,
+      submitEntry,
+      persistFinal: () => {
+        const res = commitRetailPendingOpWithOpKey(activeCompanyId, payload);
+        if (res.ok && res.state) {
+          setLoadInfo({ state: res.state, status: "ok", revision: res.state.revision ?? 0, backupAvailable: true });
+        }
+        return res.ok;
+      },
+      now: opCreatedAt,
     });
-    if (nextBatches !== cycle.batches) persistCycle({ ...cycle, batches: nextBatches });
-    setStkCounts({}); setStkNote("");
+    refreshPendingRetailOps();
+    if (!tx.ok) {
+      if (tx.phase === "journal_failed") toast("error", "تعذر ترحيل قيد تسوية الجرد الموحّد", tx.errors.join(" — "));
+      else toast("error", "تم ترحيل القيد وحُفظت تسوية الدفعات للمصالحة", tx.error);
+      return;
+    }
+    setStkCounts({}); setStkNote(""); setReconcileStkTracking(false);
     toast(
-      "success",
-      `تم ترحيل تسوية الجرد بقيد موحّد (${r.entry?.no ?? ""})`,
-      `عجز: ${built.shortageLines.length} • فائض: ${built.surplusLines.length}`,
+      tx.phase === "committed_cleanup_failed" ? "warn" : "success",
+      `تم ترحيل تسوية الجرد بقيد موحّد (${tx.entry.no})`,
+      tx.phase === "committed_cleanup_failed"
+        ? tx.warning
+        : `عجز: ${built.shortageLines.length} • فائض: ${built.surplusLines.length}${reconcileTargets ? ` • مطابقة تتبع: ${reconcileTargets.length}` : ""}`,
     );
   };
 
@@ -326,21 +566,62 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
   const pickedSplBatch = activeBatchesWithQty.find((b) => b.id === splBatchId);
 
   const handlePostBatchSpoilage = () => {
+    if (loadInfo.status === "corrupt_blocked") {
+      toast("error", "تم إيقاف الشطب لحماية البيانات القديمة", loadInfo.error ?? "راجع تنبيه التلف أعلى الشاشة.");
+      return;
+    }
     if (!pickedSplBatch) { toast("warn", "اختر الدفعة المراد إتلافها."); return; }
     const qty = round2(Number(splQty) || 0);
     if (qty <= 0 || qty > pickedSplBatch.qtyRemaining + 0.0001) { toast("warn", "أدخل كمية صحيحة لا تتجاوز رصيد الدفعة المتاح."); return; }
     const it = items.find((i) => i.code === pickedSplBatch.itemCode);
+    const opKey = makeOpKey("retail", "spoilage", makeId("SPL"));
+    const opCreatedAt = new Date().toISOString();
     const entryInp = buildSpoilageWriteOffEntry({
       date: todayIso, warehouseId: pickedSplBatch.warehouseId, itemCode: pickedSplBatch.itemCode,
       itemName: it?.name ?? pickedSplBatch.itemCode, unit: it?.unit ?? "حبة",
-      quantity: qty, unitCost: pickedSplBatch.unitCost, reason: splReason, batchNo: pickedSplBatch.batchNo, baseCurrency: company.baseCurrency,
+      quantity: qty, unitCost: pickedSplBatch.unitCost, reason: splReason, batchNo: pickedSplBatch.batchNo, baseCurrency: company.baseCurrency, opKey,
     });
     if (!entryInp) return;
-    const res = submitEntry(entryInp, "post");
-    if (!res.ok) { toast("error", "تعذر ترحيل شطب الدفعة التالفة", res.errors.join(" — ")); return; }
-    persistCycle({ ...cycle, batches: deductSpecificBatch(cycle.batches, pickedSplBatch.id, qty) });
+    const payload: RetailPendingPayload = {
+      kind: "spoilage",
+      opKey,
+      opCreatedAt,
+      batchId: pickedSplBatch.id,
+      batchNo: pickedSplBatch.batchNo,
+      qty,
+    };
+    const tx = executeTwoPhaseOp<RetailPendingPayload>({
+      scopeId: activeCompanyId,
+      opKey,
+      module: "retail",
+      kind: "spoilage",
+      label: `شطب تالف دفعة ${pickedSplBatch.batchNo}`,
+      amount: round2(qty * pickedSplBatch.unitCost),
+      payload,
+      entryInput: entryInp,
+      entries,
+      submitEntry,
+      persistFinal: () => {
+        const res = commitRetailPendingOpWithOpKey(activeCompanyId, payload);
+        if (res.ok && res.state) {
+          setLoadInfo({ state: res.state, status: "ok", revision: res.state.revision ?? 0, backupAvailable: true });
+        }
+        return res.ok;
+      },
+      now: opCreatedAt,
+    });
+    refreshPendingRetailOps();
+    if (!tx.ok) {
+      if (tx.phase === "journal_failed") toast("error", "تعذر ترحيل شطب الدفعة التالفة", tx.errors.join(" — "));
+      else toast("error", "تم ترحيل الشطب وحُفظ خصم الدفعة للمصالحة", tx.error);
+      return;
+    }
     setSplBatchId(""); setSplQty("1");
-    toast("success", `تم شطب التالف من الدفعة ${pickedSplBatch.batchNo}`, res.entry?.no);
+    toast(
+      tx.phase === "committed_cleanup_failed" ? "warn" : "success",
+      `تم شطب التالف من الدفعة ${pickedSplBatch.batchNo}`,
+      tx.phase === "committed_cleanup_failed" ? tx.warning : tx.entry.no,
+    );
   };
 
   const [retKind, setRetKind] = useState<"sales" | "purchase">("sales");
@@ -426,6 +707,10 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
   };
 
   const handlePostReturn = () => {
+    if (loadInfo.status === "corrupt_blocked") {
+      toast("error", "تم إيقاف المرتجع لحماية البيانات القديمة", loadInfo.error ?? "راجع تنبيه التلف أعلى الشاشة.");
+      return;
+    }
     const it = activeItems.find((i) => i.code === retItemCode);
     if (!it) { toast("warn", "اختر الصنف أولاً."); return; }
     const qty = round2(Number(retQty) || 0);
@@ -441,6 +726,15 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
       }
       const pickedOrigBatch = origSaleBatches.find((b) => b.batchId === retBatchId);
       const pickedFallbackBatch = !pickedOrigBatch && retBatchId ? cycle.batches.find((b) => b.id === retBatchId) : undefined;
+      const targetBatchId = pickedOrigBatch?.batchId ?? pickedFallbackBatch?.id;
+      const targetBatchNo = pickedOrigBatch?.batchNo ?? pickedFallbackBatch?.batchNo;
+      if (selectedOrigSale && targetBatchId) {
+        const batchRem = computeRemainingReturnableQtyForBatch(entries, selectedOrigSale.id, it.code, targetBatchId);
+        if (batchRem !== null && qty > batchRem + 0.0001) {
+          toast("warn", `الكمية المرتجعة (${qty}) تتجاوز المتبقي في الدفعة ${targetBatchNo ?? targetBatchId} (${batchRem}) ضمن الفاتورة ${selectedOrigSale.no}.`);
+          return;
+        }
+      }
       const origLine = selectedOrigSale?.document?.lines.find((l) => l.itemCode.trim().toUpperCase() === it.code.trim().toUpperCase());
       const exactUnitCost = pickedOrigBatch
         ? pickedOrigBatch.unitCost
@@ -449,14 +743,15 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
           : origLine && origLine.quantity > 0 && origLine.costTotal !== undefined
             ? round2(origLine.costTotal / origLine.quantity)
             : it.cost;
-      const targetBatchId = pickedOrigBatch?.batchId ?? pickedFallbackBatch?.id;
-      const targetBatchNo = pickedOrigBatch?.batchNo ?? pickedFallbackBatch?.batchNo;
 
+      const opKey = makeOpKey("retail", "sales_return", makeId("SRT"));
+      const opCreatedAt = new Date().toISOString();
       const entryInp = buildSalesReturnEntry({
         date: retDate, warehouseId: retWhId, partyId: party?.id, partyName: party?.name,
         itemCode: it.code, itemName: it.name, unit: it.unit, quantity: qty, unitPrice: price,
         unitCost: exactUnitCost, taxRate: Number(retTax) || 0, refundMode: retMode, reason: retReason,
         baseCurrency: company.baseCurrency,
+        opKey,
         originalEntryId: selectedOrigSale?.id,
         originalEntryNo: selectedOrigSale?.no,
         batchId: targetBatchId,
@@ -464,9 +759,10 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
         remainingReturnableQty: salesRemainingQty ?? undefined,
       });
       if (!entryInp) { toast("warn", "تعذر بناء قيد مرتجع المبيعات — تحقق من الكمية المتبقية."); return; }
-      const res = submitEntry(entryInp, "post");
-      if (!res.ok) { toast("error", "تعذر ترحيل سند المرتجع", res.errors.join(" — ")); return; }
-      const nextBatches = restoreBatchQty(cycle.batches, {
+      const payload: RetailPendingPayload = {
+        kind: "sales_return",
+        opKey,
+        opCreatedAt,
         batchId: targetBatchId,
         itemCode: it.code,
         warehouseId: retWhId,
@@ -474,10 +770,40 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
         unitCost: exactUnitCost,
         date: retDate,
         batchNo: targetBatchNo,
+        originalEntryId: selectedOrigSale?.id,
+      };
+      const tx = executeTwoPhaseOp<RetailPendingPayload>({
+        scopeId: activeCompanyId,
+        opKey,
+        module: "retail",
+        kind: "sales_return",
+        label: `مرتجع مبيعات — ${it.name}${selectedOrigSale ? ` (${selectedOrigSale.no})` : ""}`,
+        amount: round2(qty * price),
+        payload,
+        entryInput: entryInp,
+        entries,
+        submitEntry,
+        persistFinal: () => {
+          const res = commitRetailPendingOpWithOpKey(activeCompanyId, payload);
+          if (res.ok && res.state) {
+            setLoadInfo({ state: res.state, status: "ok", revision: res.state.revision ?? 0, backupAvailable: true });
+          }
+          return res.ok;
+        },
+        now: opCreatedAt,
       });
-      persistCycle({ ...cycle, batches: nextBatches });
+      refreshPendingRetailOps();
+      if (!tx.ok) {
+        if (tx.phase === "journal_failed") toast("error", "تعذر ترحيل سند المرتجع", tx.errors.join(" — "));
+        else toast("error", "تم ترحيل المرتجع وحُفظ إرجاع الدفعة للمصالحة", tx.error);
+        return;
+      }
       setRetQty("1"); setRetReason(""); setRetBatchId("");
-      toast("success", "تم ترحيل مرتجع المبيعات وإرجاع الكمية لنفس الدفعة", res.entry?.no);
+      toast(
+        tx.phase === "committed_cleanup_failed" ? "warn" : "success",
+        "تم ترحيل مرتجع المبيعات وإرجاع الكمية لنفس الدفعة",
+        tx.phase === "committed_cleanup_failed" ? tx.warning : tx.entry.no,
+      );
       return;
     }
 
@@ -488,22 +814,57 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
       toast("warn", "تحقق من الدفعة المرتجعة للمورد", batchCheck.error);
       return;
     }
+    const opKey = makeOpKey("retail", "purchase_return", makeId("PRT"));
+    const opCreatedAt = new Date().toISOString();
     const entryInp = buildPurchaseReturnEntry({
       date: retDate, warehouseId: defaultWhId, supplierId: party?.id, supplierName: party?.name,
       itemCode: it.code, itemName: it.name, unit: it.unit, quantity: qty, unitCost: price,
       taxRate: Number(retTax) || 0, refundMode: retMode, reason: retReason, baseCurrency: company.baseCurrency,
+      opKey,
       batchId: batchCheck.batch?.id,
       batchNo: batchCheck.batch?.batchNo,
     });
     if (!entryInp) return;
-    const res = submitEntry(entryInp, "post");
-    if (!res.ok) { toast("error", "تعذر ترحيل سند المرتجع", res.errors.join(" — ")); return; }
-    const nextBatches = batchCheck.batch
-      ? deductSpecificBatch(cycle.batches, batchCheck.batch.id, qty)
-      : cycle.batches;
-    persistCycle({ ...cycle, batches: nextBatches });
+    const payload: RetailPendingPayload = {
+      kind: "purchase_return",
+      opKey,
+      opCreatedAt,
+      batchId: batchCheck.batch?.id,
+      batchNo: batchCheck.batch?.batchNo,
+      qty,
+    };
+    const tx = executeTwoPhaseOp<RetailPendingPayload>({
+      scopeId: activeCompanyId,
+      opKey,
+      module: "retail",
+      kind: "purchase_return",
+      label: `مرتجع مشتريات — ${it.name}${batchCheck.batch ? ` [${batchCheck.batch.batchNo}]` : ""}`,
+      amount: round2(qty * price),
+      payload,
+      entryInput: entryInp,
+      entries,
+      submitEntry,
+      persistFinal: () => {
+        const res = commitRetailPendingOpWithOpKey(activeCompanyId, payload);
+        if (res.ok && res.state) {
+          setLoadInfo({ state: res.state, status: "ok", revision: res.state.revision ?? 0, backupAvailable: true });
+        }
+        return res.ok;
+      },
+      now: opCreatedAt,
+    });
+    refreshPendingRetailOps();
+    if (!tx.ok) {
+      if (tx.phase === "journal_failed") toast("error", "تعذر ترحيل سند المرتجع", tx.errors.join(" — "));
+      else toast("error", "تم ترحيل المرتجع وحُفظ خصم الدفعة للمصالحة", tx.error);
+      return;
+    }
     setRetQty("1"); setRetReason(""); setRetBatchId("");
-    toast("success", "تم ترحيل مرتجع المشتريات وتخفيض الدفعة المحددة", res.entry?.no);
+    toast(
+      tx.phase === "committed_cleanup_failed" ? "warn" : "success",
+      "تم ترحيل مرتجع المشتريات وتخفيض الدفعة المحددة",
+      tx.phase === "committed_cleanup_failed" ? tx.warning : tx.entry.no,
+    );
   };
 
   // TAB 3: PROMOTIONS & LOYALTY
@@ -688,6 +1049,51 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+          {!stkAlignment.ok && (
+            <div
+              role="alert"
+              data-testid="stocktake-tracking-mismatch"
+              className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900"
+            >
+              <div className="flex items-center gap-2 font-extrabold">
+                <AlertTriangle size={15} className="shrink-0 text-amber-600" />
+                <span>تم اكتشاف فرق تتبع بين الرصيد الدفتري ومجموع الدفعات المسجلة ({stkAlignment.mismatches.length} صنف)</span>
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-amber-200 bg-white">
+                <table className="w-full min-w-[460px] text-right text-[11px]">
+                  <thead className="bg-amber-100/70 font-bold text-amber-900">
+                    <tr>
+                      <th className="px-2.5 py-1.5">الصنف</th>
+                      <th className="px-2.5 py-1.5">الرصيد الدفتري</th>
+                      <th className="px-2.5 py-1.5">مجموع الدفعات</th>
+                      <th className="px-2.5 py-1.5">فرق التتبع</th>
+                      <th className="px-2.5 py-1.5">الجرد الفعلي</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-amber-100">
+                    {stkAlignment.mismatches.map((m) => (
+                      <tr key={m.itemCode}>
+                        <td className="px-2.5 py-1 font-bold text-navy-900">{m.itemName}</td>
+                        <td className="num px-2.5 py-1">{m.systemQty}</td>
+                        <td className="num px-2.5 py-1">{m.batchQty}</td>
+                        <td className="num px-2.5 py-1 font-bold text-bad">{m.trackingDiff > 0 ? `+${m.trackingDiff}` : m.trackingDiff}</td>
+                        <td className="num px-2.5 py-1 font-bold text-navy-900">{m.countedQty}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 font-bold text-amber-900">
+                <input
+                  type="checkbox"
+                  checked={reconcileStkTracking}
+                  onChange={(e) => setReconcileStkTracking(e.target.checked)}
+                  className="h-4 w-4 accent-amber-600"
+                />
+                <span>أوافق على تسوية فرق التتبع صراحةً ومطابقة أرصدة الدفعات مع الكمية الفعلية للجرد</span>
+              </label>
             </div>
           )}
         </div>

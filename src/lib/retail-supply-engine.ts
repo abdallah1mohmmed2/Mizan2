@@ -133,6 +133,11 @@ export interface RetailCycleState {
    * Any delayed op with missing timestamp or createdAt <= cutoff is blocked from automatic replay.
    */
   appliedOpKeyCutoffAt?: string;
+  /**
+   * Per-opKey batch quantity deltas retained inside the opKey window so even a
+   * 2-way merge (when sync baseline is missing) sums independent concurrent sales accurately.
+   */
+  appliedOpDeltas?: Record<string, Array<{ batchId: string; delta: number }>>;
 }
 
 function maxIso(a?: string, b?: string): string | undefined {
@@ -156,6 +161,7 @@ function minIso(a?: string, b?: string): string | undefined {
 function normalizeAppliedOpLedger(args: {
   keys?: string[];
   timestamps?: Record<string, string>;
+  deltas?: Record<string, Array<{ batchId: string; delta: number }>>;
   cutoffAt?: string;
   limit?: number;
   fallbackNowIso?: string;
@@ -163,6 +169,7 @@ function normalizeAppliedOpLedger(args: {
   appliedOpKeys?: string[];
   appliedOpKeyTimestamps?: Record<string, string>;
   appliedOpKeyCutoffAt?: string;
+  appliedOpDeltas?: Record<string, Array<{ batchId: string; delta: number }>>;
 } {
   const limit = args.limit ?? MAX_APPLIED_OP_KEYS;
   const cleanKeys = Array.from(
@@ -170,10 +177,20 @@ function normalizeAppliedOpLedger(args: {
   );
   const tsIn = args.timestamps ?? {};
   const tsMap = new Map<string, string>();
+  const deltaIn = args.deltas ?? {};
+  const deltaMap = new Map<string, Array<{ batchId: string; delta: number }>>();
   for (const k of cleanKeys) {
     const t = tsIn[k];
     if (typeof t === "string" && t.trim() && Number.isFinite(Date.parse(t))) {
       tsMap.set(k, t);
+    }
+    const dList = deltaIn[k];
+    if (Array.isArray(dList) && dList.length > 0) {
+      const cleanD = dList.filter(
+        (item): item is { batchId: string; delta: number } =>
+          Boolean(item && typeof item.batchId === "string" && item.batchId.trim() && Number.isFinite(item.delta) && item.delta !== 0),
+      );
+      if (cleanD.length > 0) deltaMap.set(k, cleanD);
     }
   }
   let cutoff = typeof args.cutoffAt === "string" && Number.isFinite(Date.parse(args.cutoffAt)) ? args.cutoffAt : undefined;
@@ -204,14 +221,18 @@ function normalizeAppliedOpLedger(args: {
     retained = kept.map((x) => x.k);
   }
   const retainedTs: Record<string, string> = {};
+  const retainedDeltas: Record<string, Array<{ batchId: string; delta: number }>> = {};
   for (const k of retained) {
     const t = tsMap.get(k);
     if (t) retainedTs[k] = t;
+    const d = deltaMap.get(k);
+    if (d) retainedDeltas[k] = d;
   }
   return {
     ...(retained.length > 0 ? { appliedOpKeys: retained } : {}),
     ...(Object.keys(retainedTs).length > 0 ? { appliedOpKeyTimestamps: retainedTs } : {}),
     ...(cutoff ? { appliedOpKeyCutoffAt: cutoff } : {}),
+    ...(Object.keys(retainedDeltas).length > 0 ? { appliedOpDeltas: retainedDeltas } : {}),
   };
 }
 
@@ -330,6 +351,9 @@ export function parseValidRetailCycleState(raw: string): RetailCycleState | null
       keys: Array.isArray(parsed.appliedOpKeys) ? (parsed.appliedOpKeys as string[]) : undefined,
       timestamps: isPlainObject(parsed.appliedOpKeyTimestamps)
         ? (parsed.appliedOpKeyTimestamps as Record<string, string>)
+        : undefined,
+      deltas: isPlainObject(parsed.appliedOpDeltas)
+        ? (parsed.appliedOpDeltas as Record<string, Array<{ batchId: string; delta: number }>>)
         : undefined,
       cutoffAt: typeof parsed.appliedOpKeyCutoffAt === "string" ? parsed.appliedOpKeyCutoffAt : undefined,
     }),
@@ -561,6 +585,7 @@ export function saveRetailCycleStateChecked(
     ...normalizeAppliedOpLedger({
       keys: state.appliedOpKeys,
       timestamps: state.appliedOpKeyTimestamps,
+      deltas: state.appliedOpDeltas,
       cutoffAt: state.appliedOpKeyCutoffAt,
       fallbackNowIso: opts?.nowIso,
     }),
@@ -753,11 +778,18 @@ export function applyPosRetailCycleDelta(
     payload.opCreatedAt && Number.isFinite(Date.parse(payload.opCreatedAt))
       ? payload.opCreatedAt
       : opts?.nowIso ?? new Date().toISOString();
+  const batchDeltas = payload.allocations
+    .filter((a) => a.qty > 0)
+    .map((a) => ({ batchId: a.batchId, delta: round2(-a.qty) }));
   const ledger = normalizeAppliedOpLedger({
     keys: opKey ? [...(state.appliedOpKeys ?? []), opKey] : state.appliedOpKeys,
     timestamps: opKey
       ? { ...(state.appliedOpKeyTimestamps ?? {}), [opKey]: stamp }
       : state.appliedOpKeyTimestamps,
+    deltas:
+      opKey && batchDeltas.length > 0
+        ? { ...(state.appliedOpDeltas ?? {}), [opKey]: batchDeltas }
+        : state.appliedOpDeltas,
     cutoffAt: state.appliedOpKeyCutoffAt,
     limit: opts?.maxAppliedKeys ?? MAX_APPLIED_OP_KEYS,
     fallbackNowIso: stamp,
@@ -1028,8 +1060,59 @@ export function mergeRetailCycleStates(
       const deltaR = r.qtyRemaining - b.qtyRemaining;
       qtyRemaining = round2(Math.max(0, Math.min(qtyReceived, b.qtyRemaining + deltaL + deltaR)));
     } else {
-      // Conservative 2-way merge: never resurrect sold stock from a stale device copy.
-      qtyRemaining = round2(Math.max(0, Math.min(l.qtyRemaining, r.qtyRemaining)));
+      // Improved 2-way merge: when sync baseline is missing, sum disjoint opKey deltas
+      // recorded on each side so independent concurrent sales on the same batch are not lost.
+      const batchIdKey = l.id || r.id;
+      const localKeySet = new Set(local.appliedOpKeys ?? []);
+      const remoteKeySet = new Set(remote.appliedOpKeys ?? []);
+      let remoteOnlyDelta = 0;
+      let localOnlyDelta = 0;
+      let hasRemoteOnly = false;
+      let hasLocalOnly = false;
+      let deltasComplete = !local.appliedOpKeyCutoffAt && !remote.appliedOpKeyCutoffAt;
+
+      for (const rk of remoteKeySet) {
+        if (localKeySet.has(rk)) continue;
+        const dList = remote.appliedOpDeltas?.[rk];
+        if (!dList) {
+          deltasComplete = false;
+          continue;
+        }
+        for (const d of dList) {
+          if (d.batchId === batchIdKey) {
+            remoteOnlyDelta = round2(remoteOnlyDelta + d.delta);
+            hasRemoteOnly = true;
+          }
+        }
+      }
+      for (const lk of localKeySet) {
+        if (remoteKeySet.has(lk)) continue;
+        const dList = local.appliedOpDeltas?.[lk];
+        if (!dList) {
+          deltasComplete = false;
+          continue;
+        }
+        for (const d of dList) {
+          if (d.batchId === batchIdKey) {
+            localOnlyDelta = round2(localOnlyDelta + d.delta);
+            hasLocalOnly = true;
+          }
+        }
+      }
+
+      if (hasLocalOnly || hasRemoteOnly) {
+        const candFromLocal = round2(l.qtyRemaining + remoteOnlyDelta);
+        const candFromRemote = round2(r.qtyRemaining + localOnlyDelta);
+        if (deltasComplete && Math.abs(candFromLocal - candFromRemote) <= 0.001) {
+          qtyRemaining = round2(Math.max(0, Math.min(qtyReceived, candFromLocal)));
+        } else {
+          // Safe fallback: apply known disjoint deductions from both sides without resurrecting sold stock.
+          qtyRemaining = round2(Math.max(0, Math.min(qtyReceived, Math.min(candFromLocal, candFromRemote, l.qtyRemaining, r.qtyRemaining))));
+        }
+      } else {
+        // Conservative 2-way merge fallback for legacy states without op deltas.
+        qtyRemaining = round2(Math.max(0, Math.min(l.qtyRemaining, r.qtyRemaining)));
+      }
     }
     const pickMeta = (r.updatedAt ?? "") > (l.updatedAt ?? "") || (!l.updatedAt && remoteIsNewer) ? r : l;
     mergedBatches.push({
@@ -1128,9 +1211,17 @@ export function mergeRetailCycleStates(
   for (const [k, v] of Object.entries(remote.appliedOpKeyTimestamps ?? {})) {
     mergedTimestamps[k] = minIso(mergedTimestamps[k], v) ?? v;
   }
+  const mergedDeltas: Record<string, Array<{ batchId: string; delta: number }>> = {};
+  for (const [k, v] of Object.entries(local.appliedOpDeltas ?? {})) {
+    mergedDeltas[k] = v;
+  }
+  for (const [k, v] of Object.entries(remote.appliedOpDeltas ?? {})) {
+    if (!mergedDeltas[k]) mergedDeltas[k] = v;
+  }
   const mergedLedger = normalizeAppliedOpLedger({
     keys: [...(local.appliedOpKeys ?? []), ...(remote.appliedOpKeys ?? [])],
     timestamps: mergedTimestamps,
+    deltas: mergedDeltas,
     cutoffAt: maxIso(local.appliedOpKeyCutoffAt, remote.appliedOpKeyCutoffAt),
     fallbackNowIso: opts?.nowIso,
   });
@@ -1908,9 +1999,59 @@ export function buildStocktakeVarianceEntries(input: {
   };
 }
 
+export interface StocktakeBatchMismatch {
+  itemCode: string;
+  itemName: string;
+  systemQty: number;
+  batchQty: number;
+  countedQty: number;
+  /** systemQty - batchQty (non-zero means tracked batches drifted from ledger balance). */
+  trackingDiff: number;
+  /** Uncovered shortage amount when shortage exceeds available tracked batch total. */
+  shortageUncovered: number;
+}
+
+/**
+ * Detects ANY tracking drift between ledger warehouse balance and tracked FEFO
+ * batch totals BEFORE posting a stocktake entry so mismatches are never passed silently.
+ */
+export function validateStocktakeBatchAlignment(
+  batches: ItemBatch[],
+  warehouseId: string,
+  lines: StocktakeVarianceLine[],
+): { ok: true; mismatches: [] } | { ok: false; mismatches: StocktakeBatchMismatch[] } {
+  const mismatches: StocktakeBatchMismatch[] = [];
+  for (const l of lines) {
+    const code = l.itemCode.trim().toUpperCase();
+    const itemBatches = batches.filter(
+      (b) => b.itemCode.trim().toUpperCase() === code && b.warehouseId === warehouseId,
+    );
+    if (itemBatches.length === 0) continue;
+    const batchQty = round2(itemBatches.reduce((s, b) => s + Math.max(0, b.qtyRemaining), 0));
+    const trackingDiff = round2(l.systemQty - batchQty);
+    const shortage = Math.max(0, round2(l.systemQty - l.countedQty));
+    const shortageUncovered = shortage > batchQty + 0.0001 ? round2(shortage - batchQty) : 0;
+    if (Math.abs(trackingDiff) > 0.0001 || shortageUncovered > 0.0001) {
+      mismatches.push({
+        itemCode: code,
+        itemName: l.itemName,
+        systemQty: round2(l.systemQty),
+        batchQty,
+        countedQty: round2(l.countedQty),
+        trackingDiff,
+        shortageUncovered,
+      });
+    }
+  }
+  if (mismatches.length > 0) return { ok: false, mismatches };
+  return { ok: true, mismatches: [] };
+}
+
 /**
  * Applies physical stocktake variances (both shortages and surpluses) to batch
  * records so remaining batch quantities stay aligned with counted stock.
+ * Throws if a tracked item has an uncovered shortage unless explicit reconciliation
+ * targets (`reconcileBatchToCounted`) are supplied.
  */
 export function applyStocktakeToBatches(
   batches: ItemBatch[],
@@ -1920,12 +2061,55 @@ export function applyStocktakeToBatches(
     shortageLines: { itemCode: string; diffQty: number }[];
     surplusLines: { itemCode: string; diffQty: number }[];
     items: Item[];
+    reconcileBatchToCounted?: Array<{ itemCode: string; countedQty: number; unitCost: number }>;
   },
 ): ItemBatch[] {
   let next = batches;
+  if (params.reconcileBatchToCounted && params.reconcileBatchToCounted.length > 0) {
+    // Explicit user-approved reconciliation: bring tracked batches EXACTLY to countedQty.
+    for (const target of params.reconcileBatchToCounted) {
+      const code = target.itemCode.trim().toUpperCase();
+      const currentBatches = next.filter(
+        (b) => b.itemCode.trim().toUpperCase() === code && b.warehouseId === params.warehouseId,
+      );
+      if (currentBatches.length === 0) continue;
+      const curTotal = round2(currentBatches.reduce((s, b) => s + Math.max(0, b.qtyRemaining), 0));
+      const desired = round2(Math.max(0, target.countedQty));
+      const delta = round2(desired - curTotal);
+      if (Math.abs(delta) <= 0.0001) continue;
+      if (delta < 0) {
+        const alloc = allocateFefoBatches(next, code, params.warehouseId, Math.abs(delta), params.date, { allowExpired: true });
+        if (alloc.untrackedRemainder > 0.0001) {
+          throw new Error(`تعذر تسوية فرق التتبع للصنف ${code}: المتبقي المطلوب خصمه (${alloc.untrackedRemainder}) غير متاح في الدفعات.`);
+        }
+        next = deductBatchesFefo(next, alloc.allocations);
+      } else {
+        next = restoreBatchQty(next, {
+          itemCode: code,
+          warehouseId: params.warehouseId,
+          qty: delta,
+          unitCost: target.unitCost,
+          date: params.date,
+          batchNo: `STK-TRK-${params.date.replace(/-/g, "")}`,
+        });
+      }
+    }
+    return next;
+  }
+
   for (const s of params.shortageLines) {
     if (s.diffQty <= 0.0001) continue;
-    const alloc = allocateFefoBatches(next, s.itemCode, params.warehouseId, s.diffQty, params.date, { allowExpired: true });
+    const code = s.itemCode.trim().toUpperCase();
+    const hasBatches = next.some(
+      (b) => b.itemCode.trim().toUpperCase() === code && b.warehouseId === params.warehouseId,
+    );
+    if (!hasBatches) continue;
+    const alloc = allocateFefoBatches(next, code, params.warehouseId, s.diffQty, params.date, { allowExpired: true });
+    if (alloc.untrackedRemainder > 0.0001) {
+      throw new Error(
+        `فرق تتبع غير معالج للصنف (${code}): عجز الجرد (${s.diffQty}) يتجاوز مجموع الدفعات المتاحة (${alloc.allocatedQty}). عالج فرق التتبع صراحةً قبل الترحيل.`,
+      );
+    }
     if (alloc.allocations.length > 0) {
       next = deductBatchesFefo(next, alloc.allocations);
     }
@@ -1943,6 +2127,259 @@ export function applyStocktakeToBatches(
     });
   }
   return next;
+}
+
+/** Unified durable pending-op payload for RetailSupplyCyclePanel operations (purchase, spoilage, stocktake, returns). */
+export type RetailPendingPayload =
+  | {
+      kind: "purchase";
+      opKey: string;
+      opCreatedAt: string;
+      entryNo?: string;
+      batchesToAdd: ItemBatch[];
+      logRecord: PurchaseReceiptLog;
+    }
+  | {
+      kind: "spoilage";
+      opKey: string;
+      opCreatedAt: string;
+      batchId: string;
+      batchNo?: string;
+      qty: number;
+    }
+  | {
+      kind: "stocktake";
+      opKey: string;
+      opCreatedAt: string;
+      warehouseId: string;
+      date: string;
+      shortageLines: { itemCode: string; diffQty: number }[];
+      surplusLines: { itemCode: string; diffQty: number }[];
+      itemsSnapshot: Array<Pick<Item, "code" | "name" | "unit" | "cost" | "price" | "stock" | "reorder" | "sold" | "prevSold" | "active" | "barcode">>;
+      reconcileBatchToCounted?: Array<{ itemCode: string; countedQty: number; unitCost: number }>;
+    }
+  | {
+      kind: "sales_return";
+      opKey: string;
+      opCreatedAt: string;
+      batchId?: string;
+      itemCode: string;
+      warehouseId: string;
+      qty: number;
+      unitCost: number;
+      date: string;
+      batchNo?: string;
+      originalEntryId?: string;
+    }
+  | {
+      kind: "purchase_return";
+      opKey: string;
+      opCreatedAt: string;
+      batchId?: string;
+      batchNo?: string;
+      qty: number;
+    };
+
+export function applyRetailPendingDelta(
+  state: RetailCycleState,
+  payload: RetailPendingPayload,
+  opts?: { nowIso?: string; maxAppliedKeys?: number },
+): {
+  state: RetailCycleState;
+  alreadyApplied: boolean;
+  blockedByEviction?: boolean;
+  error?: string;
+} {
+  const opKey = payload.opKey.trim();
+  const status = checkOpKeyLedger(state, opKey, payload.opCreatedAt);
+  if (status === "applied") {
+    return { state, alreadyApplied: true };
+  }
+  if (status === "evicted_unknown") {
+    return {
+      state,
+      alreadyApplied: false,
+      blockedByEviction: true,
+      error: "تجاوزت هذه العملية نافذة المفاتيح المحتفظ بها محلياً؛ أُوقفت إعادة التطبيق التلقائي لمنع التكرار.",
+    };
+  }
+
+  let nextBatches = state.batches;
+  let nextPurchases = state.purchases;
+  const batchDeltas: Array<{ batchId: string; delta: number }> = [];
+
+  if (payload.kind === "purchase") {
+    const stamped = payload.batchesToAdd.map((b) => ({
+      ...b,
+      ...(payload.entryNo ? { entryNo: payload.entryNo } : {}),
+      opKey,
+    }));
+    const existingIds = new Set(nextBatches.map((b) => b.id));
+    const uniqueNew = stamped.filter((b) => !existingIds.has(b.id));
+    nextBatches = [...uniqueNew, ...nextBatches];
+    const logItem = payload.entryNo ? { ...payload.logRecord, entryNo: payload.entryNo, opKey } : { ...payload.logRecord, opKey };
+    nextPurchases = [logItem, ...nextPurchases.filter((p) => (p.opKey?.trim() || p.id) !== (logItem.opKey?.trim() || logItem.id))].slice(0, 200);
+  } else if (payload.kind === "spoilage") {
+    const ded = deductSpecificBatchChecked(nextBatches, payload.batchId, payload.qty);
+    if (!ded.ok) return { state, alreadyApplied: false, error: ded.error };
+    nextBatches = ded.batches;
+    batchDeltas.push({ batchId: payload.batchId, delta: round2(-payload.qty) });
+  } else if (payload.kind === "stocktake") {
+    const prevMap = new Map(nextBatches.map((b) => [b.id, b.qtyRemaining]));
+    try {
+      nextBatches = applyStocktakeToBatches(nextBatches, {
+        warehouseId: payload.warehouseId,
+        date: payload.date,
+        shortageLines: payload.shortageLines,
+        surplusLines: payload.surplusLines,
+        items: payload.itemsSnapshot,
+        reconcileBatchToCounted: payload.reconcileBatchToCounted,
+      });
+    } catch (err) {
+      return {
+        state,
+        alreadyApplied: false,
+        error: err instanceof Error ? err.message : "تعذر تحديث دفعات الجرد.",
+      };
+    }
+    for (const b of nextBatches) {
+      const prev = prevMap.get(b.id);
+      if (prev !== undefined) {
+        const diff = round2(b.qtyRemaining - prev);
+        if (Math.abs(diff) > 0.0001) batchDeltas.push({ batchId: b.id, delta: diff });
+      }
+    }
+  } else if (payload.kind === "sales_return") {
+    const prevMap = new Map(nextBatches.map((b) => [b.id, b.qtyRemaining]));
+    nextBatches = restoreBatchQty(nextBatches, {
+      batchId: payload.batchId,
+      itemCode: payload.itemCode,
+      warehouseId: payload.warehouseId,
+      qty: payload.qty,
+      unitCost: payload.unitCost,
+      date: payload.date,
+      batchNo: payload.batchNo,
+    });
+    for (const b of nextBatches) {
+      const prev = prevMap.get(b.id);
+      if (prev !== undefined) {
+        const diff = round2(b.qtyRemaining - prev);
+        if (Math.abs(diff) > 0.0001) batchDeltas.push({ batchId: b.id, delta: diff });
+      }
+    }
+  } else if (payload.kind === "purchase_return" && payload.batchId) {
+    const ded = deductSpecificBatchChecked(nextBatches, payload.batchId, payload.qty);
+    if (!ded.ok) return { state, alreadyApplied: false, error: ded.error };
+    nextBatches = ded.batches;
+    batchDeltas.push({ batchId: payload.batchId, delta: round2(-payload.qty) });
+  }
+
+  const stamp =
+    payload.opCreatedAt && Number.isFinite(Date.parse(payload.opCreatedAt))
+      ? payload.opCreatedAt
+      : opts?.nowIso ?? new Date().toISOString();
+  const ledger = normalizeAppliedOpLedger({
+    keys: opKey ? [...(state.appliedOpKeys ?? []), opKey] : state.appliedOpKeys,
+    timestamps: opKey
+      ? { ...(state.appliedOpKeyTimestamps ?? {}), [opKey]: stamp }
+      : state.appliedOpKeyTimestamps,
+    deltas:
+      opKey && batchDeltas.length > 0
+        ? { ...(state.appliedOpDeltas ?? {}), [opKey]: batchDeltas }
+        : state.appliedOpDeltas,
+    cutoffAt: state.appliedOpKeyCutoffAt,
+    limit: opts?.maxAppliedKeys ?? MAX_APPLIED_OP_KEYS,
+    fallbackNowIso: stamp,
+  });
+  return {
+    state: {
+      ...state,
+      batches: nextBatches,
+      purchases: nextPurchases,
+      ...ledger,
+    },
+    alreadyApplied: false,
+  };
+}
+
+export function commitRetailPendingOpWithOpKey(
+  scopeId: string,
+  payload: RetailPendingPayload,
+  opts?: { storage?: RetailStorageLike | null; deviceId?: string; nowIso?: string; maxAppliedKeys?: number },
+): {
+  ok: boolean;
+  alreadyApplied: boolean;
+  state?: RetailCycleState;
+  reason: "ok" | "already_applied" | "corrupt_blocked" | "storage_error" | "conflict" | "opkey_evicted" | "validation_error";
+  error?: string;
+} {
+  const load = loadRetailCycleStateSafe(scopeId, opts?.storage);
+  if (load.status === "corrupt_blocked") {
+    return {
+      ok: false,
+      alreadyApplied: false,
+      reason: "corrupt_blocked",
+      error: "سجل الدفعات/العروض المحلي تالف؛ أُوقفت الكتابة لحماية البيانات القديمة.",
+    };
+  }
+  const first = applyRetailPendingDelta(load.state, payload, {
+    nowIso: opts?.nowIso,
+    maxAppliedKeys: opts?.maxAppliedKeys,
+  });
+  if (first.alreadyApplied) {
+    return { ok: true, alreadyApplied: true, state: load.state, reason: "already_applied" };
+  }
+  if (first.blockedByEviction) {
+    return { ok: false, alreadyApplied: false, reason: "opkey_evicted", error: first.error };
+  }
+  if (first.error) {
+    return { ok: false, alreadyApplied: false, reason: "validation_error", error: first.error };
+  }
+  const saveRes = saveRetailCycleStateChecked(scopeId, first.state, {
+    expectedRevision: load.status === "ok" ? load.revision : undefined,
+    storage: opts?.storage,
+    deviceId: opts?.deviceId,
+    nowIso: opts?.nowIso,
+  });
+  if (saveRes.ok && saveRes.state) {
+    return { ok: true, alreadyApplied: false, state: saveRes.state, reason: "ok" };
+  }
+  if (saveRes.reason === "conflict" && saveRes.latestState) {
+    const retry = applyRetailPendingDelta(saveRes.latestState, payload, {
+      nowIso: opts?.nowIso,
+      maxAppliedKeys: opts?.maxAppliedKeys,
+    });
+    if (retry.alreadyApplied) {
+      return { ok: true, alreadyApplied: true, state: saveRes.latestState, reason: "already_applied" };
+    }
+    if (retry.blockedByEviction) {
+      return { ok: false, alreadyApplied: false, reason: "opkey_evicted", error: retry.error };
+    }
+    if (retry.error) {
+      return { ok: false, alreadyApplied: false, reason: "validation_error", error: retry.error };
+    }
+    const retrySave = saveRetailCycleStateChecked(scopeId, retry.state, {
+      expectedRevision: saveRes.currentRevision,
+      storage: opts?.storage,
+      deviceId: opts?.deviceId,
+      nowIso: opts?.nowIso,
+    });
+    if (retrySave.ok && retrySave.state) {
+      return { ok: true, alreadyApplied: false, state: retrySave.state, reason: "ok" };
+    }
+    return {
+      ok: false,
+      alreadyApplied: false,
+      reason: retrySave.reason,
+      error: retrySave.error ?? "تعذر حفظ تحديث الدفعات بعد التعارض.",
+    };
+  }
+  return {
+    ok: false,
+    alreadyApplied: false,
+    reason: saveRes.reason,
+    error: saveRes.error ?? "تعذر حفظ تحديث الدفعات محلياً.",
+  };
 }
 
 /** Returns remaining returnable quantity for an item against a specific original posted sale invoice. */
@@ -1967,6 +2404,110 @@ export function computeRemainingReturnableQty(
       .reduce((s, l) => s + l.quantity, 0),
   );
   return round2(Math.max(0, soldQty - alreadyReturned));
+}
+
+/** Returns remaining returnable quantity for a SPECIFIC batch allocation on the original sale invoice. */
+export function computeRemainingReturnableQtyForBatch(
+  entries: JEntry[],
+  originalEntryId: string,
+  itemCode: string,
+  batchId: string,
+): number | null {
+  const code = itemCode.trim().toUpperCase();
+  const orig = entries.find((e) => e.id === originalEntryId && e.status === "posted" && !e.reversedBy);
+  if (!orig || !orig.document || orig.document.kind !== "sale") return null;
+  const allocs = orig.document.lines
+    .filter((l) => l.itemCode.trim().toUpperCase() === code)
+    .flatMap((l) => l.batchAllocations ?? [])
+    .filter((a) => a.batchId === batchId);
+  if (allocs.length === 0) return null;
+  const soldInBatch = round2(allocs.reduce((s, a) => s + a.qty, 0));
+  const returnedInBatch = round2(
+    entries
+      .filter((e) => e.status === "posted" && !e.reversedBy && e.document?.kind === "salesReturn" && e.document.originalEntryId === originalEntryId)
+      .flatMap((e) => e.document?.lines ?? [])
+      .filter((l) => l.itemCode.trim().toUpperCase() === code && (l.batchId === batchId))
+      .reduce((s, l) => s + l.quantity, 0),
+  );
+  return round2(Math.max(0, soldInBatch - returnedInBatch));
+}
+
+export interface OverReturnViolation {
+  originalEntryId: string;
+  originalEntryNo: string;
+  itemCode: string;
+  batchId?: string;
+  soldQty: number;
+  returnedQty: number;
+  excessQty: number;
+}
+
+/**
+ * Audits posted sales returns across combined entries (e.g. after merging two offline
+ * devices) to detect duplicate/over-returns against any original invoice or batch.
+ */
+export function detectOverReturnedSales(entries: JEntry[]): OverReturnViolation[] {
+  const violations: OverReturnViolation[] = [];
+  const postedSales = entries.filter((e) => e.status === "posted" && !e.reversedBy && e.document?.kind === "sale");
+  const activeReturns = entries.filter(
+    (e) => e.status === "posted" && !e.reversedBy && e.document?.kind === "salesReturn" && Boolean(e.document.originalEntryId),
+  );
+
+  for (const sale of postedSales) {
+    const relReturns = activeReturns.filter((r) => r.document?.originalEntryId === sale.id);
+    if (relReturns.length === 0) continue;
+    const soldByItem = new Map<string, number>();
+    const soldByItemBatch = new Map<string, number>();
+    for (const l of sale.document?.lines ?? []) {
+      const code = l.itemCode.trim().toUpperCase();
+      soldByItem.set(code, round2((soldByItem.get(code) ?? 0) + l.quantity));
+      for (const a of l.batchAllocations ?? []) {
+        const bk = `${code}|${a.batchId}`;
+        soldByItemBatch.set(bk, round2((soldByItemBatch.get(bk) ?? 0) + a.qty));
+      }
+    }
+    const retByItem = new Map<string, number>();
+    const retByItemBatch = new Map<string, number>();
+    for (const r of relReturns) {
+      for (const l of r.document?.lines ?? []) {
+        const code = l.itemCode.trim().toUpperCase();
+        retByItem.set(code, round2((retByItem.get(code) ?? 0) + l.quantity));
+        if (l.batchId) {
+          const bk = `${code}|${l.batchId}`;
+          retByItemBatch.set(bk, round2((retByItemBatch.get(bk) ?? 0) + l.quantity));
+        }
+      }
+    }
+    for (const [code, retQty] of retByItem.entries()) {
+      const soldQty = soldByItem.get(code) ?? 0;
+      if (retQty > soldQty + 0.0001) {
+        violations.push({
+          originalEntryId: sale.id,
+          originalEntryNo: sale.no,
+          itemCode: code,
+          soldQty,
+          returnedQty: retQty,
+          excessQty: round2(retQty - soldQty),
+        });
+      }
+    }
+    for (const [bk, retQty] of retByItemBatch.entries()) {
+      const soldQty = soldByItemBatch.get(bk);
+      if (soldQty !== undefined && retQty > soldQty + 0.0001) {
+        const [itemCode, batchId] = bk.split("|");
+        violations.push({
+          originalEntryId: sale.id,
+          originalEntryNo: sale.no,
+          itemCode,
+          batchId,
+          soldQty,
+          returnedQty: retQty,
+          excessQty: round2(retQty - soldQty),
+        });
+      }
+    }
+  }
+  return violations;
 }
 
 /** Lists batch allocations recorded on the original sale entry for a given item. */
