@@ -39,26 +39,30 @@ describe("retail-food-ops: barcodes & weight calculators", () => {
     assert.equal(generated[12], ean13CheckDigit(generated.slice(0, 12)));
   });
 
-  it("parses electronic scale barcodes for weight (20/22) and price (21)", () => {
-    const weight20 = parseScaleBarcode("2000101015005");
+  it("parses electronic scale barcodes for weight (20/22) and price (21) and rejects invalid EAN-13 check digits", () => {
+    const weight20 = parseScaleBarcode("2000101015000");
     assert.ok(weight20);
     assert.equal(weight20.prefix, "20");
     assert.equal(weight20.pluCode, "101");
     assert.equal(weight20.mode, "weight");
     assert.equal(weight20.value, 1.5);
 
-    const weight22 = parseScaleBarcode("2200007002501");
+    const weight22 = parseScaleBarcode("2200007002504");
     assert.ok(weight22);
     assert.equal(weight22.mode, "weight");
     assert.equal(weight22.pluCode, "7");
     assert.equal(weight22.value, 0.25);
 
-    const price21 = parseScaleBarcode("2100042030009");
+    const price21 = parseScaleBarcode("2100042030008");
     assert.ok(price21);
     assert.equal(price21.mode, "price");
     assert.equal(price21.pluCode, "42");
     assert.equal(price21.value, 3000);
 
+    // Invalid EAN-13 check digits must be rejected
+    assert.equal(parseScaleBarcode("2000101015005"), null);
+    assert.equal(parseScaleBarcode("2200007002501"), null);
+    assert.equal(parseScaleBarcode("2100042030009"), null);
     assert.equal(parseScaleBarcode("6281000000012"), null);
     assert.equal(parseScaleBarcode("2000101000000"), null);
     assert.equal(parseScaleBarcode("12345"), null);

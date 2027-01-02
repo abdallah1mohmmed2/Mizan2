@@ -31,17 +31,24 @@ import { parseVoiceItemCommand } from "@/lib/voice-parse";
 import { computeWeightFromAmount, loadRetailState, parseScaleBarcode } from "@/lib/retail-food-ops";
 import {
   allocateFefoBatches,
-  applyLoyaltyAfterSale,
+  commitPosRetailCycleWithOpKey,
   computeFefoCost,
   computeLoyaltyRedemption,
-  deductBatchesFefo,
   evaluateCartPromotions,
   loadRetailCycleStateSafe,
-  mergeRetailCycleStates,
-  saveRetailCycleStateChecked,
   type FefoAllocationItem,
+  type PosPendingRetailPayload,
   type RetailCycleState,
 } from "@/lib/retail-supply-engine";
+import {
+  findMatchingEntry,
+  loadPendingOps,
+  makeOpKey,
+  reconcilePendingOp,
+  removePendingOp,
+  upsertPendingOp,
+  type PendingOpRecord,
+} from "@/lib/op-tx";
 import { CategoryFilterChips } from "./CategoryFilterChips";
 import { DailyCashLogPanel } from "./DailyCashLogPanel";
 import { PosItemCard } from "./PosItemCard";
@@ -207,6 +214,72 @@ export function PosManager() {
       window.removeEventListener("mizan-retail-cycle-updated", syncCycle);
     };
   }, [activeCompanyId, sectionCfg.activityId, sectionCfg.items.suggestedCategories]);
+
+  const [pendingPosOps, setPendingPosOps] = useState<PendingOpRecord<PosPendingRetailPayload>[]>([]);
+  const refreshPendingPosOps = useCallback(() => {
+    const ops = loadPendingOps(activeCompanyId)
+      .filter((o): o is PendingOpRecord<PosPendingRetailPayload> => o.module === "pos");
+    setPendingPosOps(ops);
+    return ops;
+  }, [activeCompanyId]);
+
+  const handleReconcilePosOp = useCallback(
+    (op: PendingOpRecord<PosPendingRetailPayload>, silent = false) => {
+      const res = reconcilePendingOp<PosPendingRetailPayload>({
+        scopeId: activeCompanyId,
+        op,
+        entries,
+        applyFinal: (_entry, pending) => {
+          if (!pending.payload) return false;
+          const commitRes = commitPosRetailCycleWithOpKey(activeCompanyId, pending.payload);
+          if (!commitRes.ok) return false;
+          if (commitRes.state) setRetailCycle(commitRes.state);
+          return true;
+        },
+      });
+      refreshPendingPosOps();
+      if (res.ok) {
+        if (!silent) {
+          toast("success", `تمت مصالحة فاتورة #${res.matchedEntry.no}`, "اكتمل خصم الدفعات وتحديث الولاء دون تكرار.");
+        }
+        return true;
+      }
+      if (!silent) {
+        toast(res.phase === "cleanup_failed" ? "warn" : "error", "تعذر استكمال مصالحة الفاتورة", res.error);
+      }
+      return false;
+    },
+    [activeCompanyId, entries, refreshPendingPosOps, toast],
+  );
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      const ops = loadPendingOps(activeCompanyId)
+        .filter((o): o is PendingOpRecord<PosPendingRetailPayload> => o.module === "pos");
+      if (ops.length === 0) {
+        setPendingPosOps([]);
+        return;
+      }
+      for (const op of ops) {
+        if (op.payload && findMatchingEntry(entries, op)) {
+          reconcilePendingOp<PosPendingRetailPayload>({
+            scopeId: activeCompanyId,
+            op,
+            entries,
+            applyFinal: (_entry, pending) => {
+              if (!pending.payload) return false;
+              const commitRes = commitPosRetailCycleWithOpKey(activeCompanyId, pending.payload);
+              if (!commitRes.ok) return false;
+              if (commitRes.state) setRetailCycle(commitRes.state);
+              return true;
+            },
+          });
+        }
+      }
+      refreshPendingPosOps();
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [activeCompanyId, entries, refreshPendingPosOps]);
 
   const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
   const baseCashAccounts = useMemo(
@@ -700,8 +773,60 @@ export function PosManager() {
       orderRef: effOrderRef,
       priceTier: effPriceTier,
     });
+    const cust = parties.find((p) => p.id === partyId);
+    const allAllocations: FefoAllocationItem[] = fefoByIdx.flatMap((f) => f.allocations);
+    const shouldUpdateLoyalty = Boolean(partyId && retailCycle.loyaltyConfig.enabled);
+    const needsRetailCommit = allAllocations.length > 0 || shouldUpdateLoyalty;
+    let posOpKey: string | undefined;
+    let retailPayload: PosPendingRetailPayload | undefined;
+
+    if (needsRetailCommit) {
+      const preLoad = loadRetailCycleStateSafe(activeCompanyId);
+      if (preLoad.status === "corrupt_blocked") {
+        setErrors(["سجل الدفعات/الولاء المحلي تالف؛ تم إيقاف ترحيل الفاتورة لحماية البيانات القديمة. افتح شاشة التجزئة للاستعادة أولاً."]);
+        return;
+      }
+      const uniqueSaleId =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID().slice(0, 12)
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      posOpKey = makeOpKey("pos", "sale", uniqueSaleId);
+      retailPayload = {
+        opKey: posOpKey,
+        allocations: allAllocations,
+        ...(shouldUpdateLoyalty
+          ? {
+              loyalty: {
+                partyId,
+                partyName: cust?.name ?? partyId,
+                date: saleDate,
+                netSaleAmount: total,
+                redeemedPoints: loyaltyRedeem.pointsToRedeem,
+                redeemedDiscount: loyaltyRedeem.discountAmount,
+                config: preLoad.state.loyaltyConfig,
+              },
+            }
+          : {}),
+      };
+      const intentSaved = upsertPendingOp<PosPendingRetailPayload>(activeCompanyId, {
+        opKey: posOpKey,
+        module: "pos",
+        kind: "sale",
+        label: `فاتورة نقطة بيع${cust ? ` — ${cust.name}` : ""}`,
+        amount: total,
+        createdAt: new Date().toISOString(),
+        status: "pending",
+        payload: retailPayload,
+      });
+      if (!intentSaved) {
+        setErrors(["تعذر تسجيل حالة العملية المعلّقة محلياً — لم يتم ترحيل الفاتورة لحماية تطابق الدفعات والولاء."]);
+        return;
+      }
+    }
+
     const res = checkoutPos({
       shiftId: activeShift?.id,
+      ...(posOpKey ? { opKey: posOpKey } : {}),
       cart: cart.map((r, idx) => ({
         itemCode: r.itemCode,
         quantity: round2(r.quantity * r.unitFactor),
@@ -730,10 +855,12 @@ export function PosManager() {
       allowZeroStock: sectionCfg.pos.allowZeroStockSale,
       contextDesc: contextSummary,
     });
-    if (!res.ok || !res.entry) { setErrors([res.error ?? "تعذر إتمام البيع."]); return; }
+    if (!res.ok || !res.entry) {
+      if (posOpKey) removePendingOp(activeCompanyId, posOpKey);
+      setErrors([res.error ?? "تعذر إتمام البيع."]);
+      return;
+    }
     setErrors([]);
-
-    const cust = parties.find((p) => p.id === partyId);
     let tlvQr = "";
     try {
       tlvQr = encodeTlvQrBase64({
@@ -882,59 +1009,49 @@ export function PosManager() {
           });
           if (tiEntry) submitEntry(tiEntry, "post");
         }
-        const allAllocations: FefoAllocationItem[] = fefoByIdx.flatMap((f) => f.allocations);
-        const shouldUpdateLoyalty = Boolean(partyId && retailCycle.loyaltyConfig.enabled);
-        let earnedPts = 0;
-        if (allAllocations.length > 0 || shouldUpdateLoyalty) {
-          const freshLoad = loadRetailCycleStateSafe(activeCompanyId);
-          const freshCycle = freshLoad.state;
-          const nextBatches = allAllocations.length > 0
-            ? deductBatchesFefo(freshCycle.batches, allAllocations)
-            : freshCycle.batches;
-          let nextLoyalty = freshCycle.loyaltyAccounts;
-          if (shouldUpdateLoyalty) {
-            const lylRes = applyLoyaltyAfterSale(freshCycle.loyaltyAccounts, {
-              partyId,
-              partyName: cust?.name ?? partyId,
-              date: saleDate,
-              netSaleAmount: res.total ?? total,
-              redeemedPoints: loyaltyRedeem.pointsToRedeem,
-              redeemedDiscount: loyaltyRedeem.discountAmount,
-              entryNo: res.entry.no,
-              config: freshCycle.loyaltyConfig,
-            });
-            nextLoyalty = lylRes.nextAccounts;
-            earnedPts = lylRes.earnedPoints;
-          }
-          const nextCycle: RetailCycleState = {
-            ...freshCycle,
-            batches: nextBatches,
-            loyaltyAccounts: nextLoyalty,
+        if (needsRetailCommit && posOpKey && retailPayload) {
+          const finalPayload: PosPendingRetailPayload = {
+            ...retailPayload,
+            ...(retailPayload.loyalty
+              ? {
+                  loyalty: {
+                    ...retailPayload.loyalty,
+                    netSaleAmount: res.total ?? total,
+                    entryNo: res.entry.no,
+                  },
+                }
+              : {}),
           };
-          if (freshLoad.status === "corrupt_blocked") {
-            toast("warn", "تم ترحيل الفاتورة، لكن سجل الدفعات/الولاء المحلي تالف", "أُوقفت الكتابة لحماية البيانات القديمة؛ راجع شاشة التجزئة للاستعادة.");
-          } else {
-            const saveRes = saveRetailCycleStateChecked(activeCompanyId, nextCycle, {
-              expectedRevision: freshLoad.status === "ok" ? freshLoad.revision : undefined,
-            });
-            if (saveRes.ok && saveRes.state) {
-              setRetailCycle(saveRes.state);
-            } else if (saveRes.reason === "conflict" && saveRes.latestState) {
-              const merged = mergeRetailCycleStates(nextCycle, saveRes.latestState, freshCycle);
-              const retryRes = saveRetailCycleStateChecked(activeCompanyId, merged, {
-                expectedRevision: saveRes.currentRevision,
-              });
-              if (retryRes.ok && retryRes.state) {
-                setRetailCycle(retryRes.state);
-              } else {
-                toast("warn", "تم ترحيل الفاتورة، وتعذر دمج تحديث الدفعات/الولاء المتزامن", "افتح شاشة التجزئة للتحقق من الرصيد.");
-              }
-            } else {
-              toast("warn", "تم ترحيل القيد، لكن تعذر حفظ تحديث الدفعات/الولاء محلياً", saveRes.error ?? "راجع مساحة التخزين قبل إغلاق الصفحة.");
+          upsertPendingOp<PosPendingRetailPayload>(activeCompanyId, {
+            opKey: posOpKey,
+            module: "pos",
+            kind: "sale",
+            label: `فاتورة نقطة بيع #${res.entry.no}${cust ? ` — ${cust.name}` : ""}`,
+            amount: res.total ?? total,
+            createdAt: new Date().toISOString(),
+            status: "journal_posted",
+            entryId: res.entry.id,
+            entryNo: res.entry.no,
+            payload: finalPayload,
+          });
+          const commitRes = commitPosRetailCycleWithOpKey(activeCompanyId, finalPayload);
+          if (commitRes.ok) {
+            if (commitRes.state) setRetailCycle(commitRes.state);
+            const cleaned = removePendingOp(activeCompanyId, posOpKey);
+            refreshPendingPosOps();
+            if (!cleaned) {
+              toast("warn", `تم ترحيل الفاتورة #${res.entry.no} وحفظ الدفعات`, "تعذر حذف سجل المتابعة المعلّق — لن يتكرر الخصم عند المصالحة.");
             }
-          }
-          if (earnedPts > 0 && cust) {
-            toast("info", `تم إضافة ${earnedPts} نقطة ولاء`, `للعميل «${cust.name}»`);
+            if (commitRes.earnedPoints > 0 && cust) {
+              toast("info", `تم إضافة ${commitRes.earnedPoints} نقطة ولاء`, `للعميل «${cust.name}»`);
+            }
+          } else {
+            refreshPendingPosOps();
+            toast(
+              "error",
+              `تم ترحيل الفاتورة #${res.entry.no} وحُفظت للمصالحة التلقائية`,
+              commitRes.error ?? "استخدم زر «استكمال ومصالحة» بالأعلى لإتمام خصم الدفعات والولاء دون تكرار.",
+            );
           }
         }
       }
@@ -965,7 +1082,7 @@ export function PosManager() {
     evaluatedPromos.totalBonusFreeQty, fefoByIdx, fefoCostByIdx, isAgriOrExpirySector, isFashionSector, isFurnitureSector, isHospitalitySector, isTechSerialSector, itemMeta, items, lineDiscTotal,
     loyaltyRedeem, money, overrideLimit,
     exchangeLabel, exchangeVal, promoDiscount, redeemPointsInput, retailCycle.loyaltyConfig.enabled,
-    paidInput, parties, partyId, patchOrderCtx, paymentMode, printPrefs.belowCostRule, saleDate,
+    paidInput, parties, partyId, patchOrderCtx, paymentMode, printPrefs.belowCostRule, refreshPendingPosOps, saleDate,
     scopedItems, sectionCfg.activityId, sectionCfg.pos.allowZeroStockSale, sectionCfg.pos.receiptBadge,
     setCart, submitEntry, subtotal, taxAmount, taxPct, toast, total, tradeInDevice, tradeInSerial, tradeInVal,
   ]);
@@ -1102,6 +1219,52 @@ export function PosManager() {
       </div>
 
       <ErrorList errors={errors} />
+
+      {pendingPosOps.length > 0 && (
+        <div
+          role="alert"
+          data-testid="pos-pending-ops-banner"
+          className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/90 p-3 text-xs text-amber-950"
+        >
+          <div className="font-extrabold">
+            توجد {pendingPosOps.length} عملية بيع بانتظار استكمال تحديث الدفعات/الولاء (محمية من تكرار القيد أو الخصم)
+          </div>
+          <div className="space-y-1.5">
+            {pendingPosOps.map((op) => {
+              const matched = findMatchingEntry(entries, op);
+              return (
+                <div key={op.opKey} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white/80 px-2.5 py-1.5">
+                  <div className="min-w-0">
+                    <span className="font-bold">{op.label}</span>
+                    {matched && <span className="ms-2 text-[11px] text-ok">• القيد #{matched.no} مرحّل</span>}
+                    {!matched && op.status === "pending" && <span className="ms-2 text-[11px] text-bad">• لم يُرحّل القيد بعد</span>}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {matched && op.payload && (
+                      <Btn size="sm" variant="primary" onClick={() => handleReconcilePosOp(op)}>
+                        استكمال ومصالحة
+                      </Btn>
+                    )}
+                    {!matched && op.status === "pending" && (
+                      <Btn
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          removePendingOp(activeCompanyId, op.opKey);
+                          refreshPendingPosOps();
+                          toast("info", "تم حذف العملية غير المرحّلة");
+                        }}
+                      >
+                        حذف غير المرحّلة
+                      </Btn>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {tab === "main" && (
         <div role="tabpanel" id="pos-panel-main" aria-labelledby="pos-tab-main" className="space-y-4">

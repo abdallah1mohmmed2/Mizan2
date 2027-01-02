@@ -39,7 +39,12 @@ import {
   type WorkspaceMemberDoc,
 } from "@/lib/cloud-sync";
 import { extractRetailCycleCounts, mergeSnapshotsForRetailSync, type SyncDiffState } from "@/lib/cloud-sync-utils";
-import { loadRetailCycleStateSafe, mergeRetailCycleStates } from "@/lib/retail-supply-engine";
+import {
+  loadRetailCycleStateSafe,
+  mergeRetailCycleStates,
+  readRetailCycleSyncBase,
+  saveRetailCycleSyncBase,
+} from "@/lib/retail-supply-engine";
 import type { UserRole } from "@/lib/demo-data";
 
 const ROLES: UserRole[] = ["admin", "accountant", "sales", "warehouse", "viewer"];
@@ -166,11 +171,13 @@ export function CloudManager() {
         newWsName.trim() || company.name,
         snap,
       );
+      const savedBase = saveRetailCycleSyncBase(activeCompanyId, created.workspaceId, snap.retailCycle);
       saveSyncAnchor(activeCompanyId, {
         workspaceId: created.workspaceId,
         version: created.version,
         contentHash: created.contentHash,
         syncedAt: new Date().toISOString(),
+        hasRetailBase: savedBase,
       });
       setNewWsName("");
       await refreshWorkspaces();
@@ -216,11 +223,13 @@ export function CloudManager() {
         expectedCloudVersion: check.workspace.version,
         isConflictOverwrite: forceOverwrite,
       });
+      const savedBase = saveRetailCycleSyncBase(activeCompanyId, workspace.id, localSnap.retailCycle);
       saveSyncAnchor(activeCompanyId, {
         workspaceId: workspace.id,
         version: pushed.version,
         contentHash: pushed.contentHash,
         syncedAt: new Date().toISOString(),
+        hasRetailBase: savedBase,
       });
       await loadWorkspaceDetails(workspace.id);
       toast("success", "اكتمل الرفع إلى السحابة", `الإصدار الحالي: v${pushed.version}`);
@@ -238,11 +247,13 @@ export function CloudManager() {
     try {
       const localSnap = getCurrentSnapshot();
       const pulled = await pullSnapshotFromWorkspace(workspace.id);
+      const baseRc = readRetailCycleSyncBase(activeCompanyId, workspace.id);
+      const baseSnap = baseRc ? { ...localSnap, retailCycle: baseRc } : null;
       const mergedSnap = mergeSnapshotsForRetailSync(
         localSnap,
         pulled.snapshot,
-        null,
-        (localRc, remoteRc, baseRc) => mergeRetailCycleStates(localRc, remoteRc, baseRc),
+        baseSnap,
+        (localRc, remoteRc, bRc) => mergeRetailCycleStates(localRc, remoteRc, bRc),
       );
       const applied = await restoreBackup(mergedSnap);
       if (!applied.ok) {
@@ -250,24 +261,29 @@ export function CloudManager() {
         return;
       }
       const counts = extractRetailCycleCounts(mergedSnap);
+      const mergeModeNote = baseRc
+        ? "دمج ثلاثي دقيق بالاستناد إلى نقطة المزامنة السابقة"
+        : "دمج ثنائي محافظ (لا توجد نقطة مزامنة سابقة محفوظة لهذا المسار)";
       const pushed = await pushSnapshotToWorkspace({
         user,
         workspaceId: workspace.id,
         snapshot: mergedSnap,
         expectedCloudVersion: pulled.workspace.version,
         isConflictOverwrite: false,
-        note: `دمج ذكي للدفعات (${counts.batches}) والعروض (${counts.promos}) والولاء (${counts.loyaltyAccounts}) دون فقدان تحديثات الأجهزة.`,
+        note: `${mergeModeNote} للدفعات (${counts.batches}) والعروض (${counts.promos}) والولاء (${counts.loyaltyAccounts}).`,
       });
+      const savedBase = saveRetailCycleSyncBase(activeCompanyId, workspace.id, mergedSnap.retailCycle);
       saveSyncAnchor(activeCompanyId, {
         workspaceId: workspace.id,
         version: pushed.version,
         contentHash: pushed.contentHash,
         syncedAt: new Date().toISOString(),
+        hasRetailBase: savedBase,
       });
       await loadWorkspaceDetails(workspace.id);
       toast(
         "success",
-        "تم دمج الدفعات والعروض والولاء بنجاح",
+        baseRc ? "تم الدمج الثلاثي للدفعات والعروض والولاء بنجاح" : "تم الدمج المحافظ للدفعات والعروض والولاء",
         `الإصدار الجديد: v${pushed.version} (${counts.batches} دفعة · ${counts.promos} عرض · ${counts.loyaltyAccounts} عميل ولاء)`,
       );
     } catch (err) {
@@ -288,11 +304,13 @@ export function CloudManager() {
         setErrors([res.error ?? "تعذر تطبيق النسخة السحابية محلياً."]);
         return;
       }
+      const savedBase = saveRetailCycleSyncBase(activeCompanyId, pulled.workspace.id, pulled.snapshot.retailCycle);
       saveSyncAnchor(activeCompanyId, {
         workspaceId: pulled.workspace.id,
         version: pulled.workspace.version,
         contentHash: pulled.workspace.contentHash,
         syncedAt: new Date().toISOString(),
+        hasRetailBase: savedBase,
       });
       await logCloudAction({
         user,

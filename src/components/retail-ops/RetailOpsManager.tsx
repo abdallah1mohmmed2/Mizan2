@@ -491,7 +491,7 @@ export function RetailOpsManager() {
   };
 
   // ---------- 5. BARCODE & QUICK-TAP STRIP ----------
-  const [scaleTest, setScaleTest] = useState("2000101015005");
+  const [scaleTest, setScaleTest] = useState("2000101015000");
   const parsedScale = useMemo(() => parseScaleBarcode(scaleTest), [scaleTest]);
   const [barcodeSearch, setBarcodeSearch] = useState("");
   const [barcodeLimit, setBarcodeLimit] = useState(60);

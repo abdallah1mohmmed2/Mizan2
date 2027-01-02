@@ -580,13 +580,14 @@ test("Point 9: full end-to-end grocery workflow reconciles GL, subledgers, wareh
   assert.equal(ePrt.ok, true);
   entries = [...entries, ePrt.entry!];
 
-  // 5. Scale barcodes (20/22/27/28 weight, 21/29 price).
-  assert.equal(parseScaleBarcode("2001234015000")?.mode, "weight");
-  assert.equal(parseScaleBarcode("2201234007500")?.value, 0.75);
-  assert.equal(parseScaleBarcode("2701234020000")?.value, 2);
-  assert.equal(parseScaleBarcode("2801234012500")?.value, 1.25);
-  assert.equal(parseScaleBarcode("2101234050000")?.mode, "price");
-  assert.equal(parseScaleBarcode("2901234012000")?.value, 1200);
+  // 5. Scale barcodes (20/22/27/28 weight, 21/29 price) with valid EAN-13 check digits.
+  assert.equal(parseScaleBarcode("2001234015004")?.mode, "weight");
+  assert.equal(parseScaleBarcode("2201234007508")?.value, 0.75);
+  assert.equal(parseScaleBarcode("2701234020007")?.value, 2);
+  assert.equal(parseScaleBarcode("2801234012504")?.value, 1.25);
+  assert.equal(parseScaleBarcode("2101234050002")?.mode, "price");
+  assert.equal(parseScaleBarcode("2901234012006")?.value, 1200);
+  assert.equal(parseScaleBarcode("2001234015000"), null);
 
   // 6. Save cycle state safely & verify round-trip persistence.
   const saved = saveRetailCycleStateChecked(scope, cycle, { storage, deviceId: "DEV-POS" });

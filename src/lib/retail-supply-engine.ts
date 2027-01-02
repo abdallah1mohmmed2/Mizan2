@@ -10,7 +10,9 @@ import { computeLoyaltyPoints, computePromoDiscount } from "./retail-food-ops";
 export const RETAIL_CYCLE_STORAGE_PREFIX = "mizan-retail-cycle:";
 export const RETAIL_CYCLE_BACKUP_PREFIX = "mizan-retail-cycle-backup:";
 export const RETAIL_CYCLE_CORRUPT_PREFIX = "mizan-retail-cycle-corrupt:";
+export const RETAIL_CYCLE_SYNC_BASE_PREFIX = "mizan-retail-cycle-sync-base:";
 const RETAIL_DEVICE_ID_KEY = "mizan-device-id";
+const MAX_APPLIED_OP_KEYS = 200;
 
 export interface RetailStorageLike {
   getItem(key: string): string | null;
@@ -122,6 +124,8 @@ export interface RetailCycleState {
   updatedAt?: string;
   /** Identifier of the device that wrote the latest mutation. */
   updatedByDevice?: string;
+  /** Recently applied operational keys for idempotent crash-recovery (prevents double batch/loyalty updates). */
+  appliedOpKeys?: string[];
 }
 
 export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
@@ -214,6 +218,13 @@ export function parseValidRetailCycleState(raw: string): RetailCycleState | null
     ...(typeof parsed.updatedAt === "string" && parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
     ...(typeof parsed.updatedByDevice === "string" && parsed.updatedByDevice
       ? { updatedByDevice: parsed.updatedByDevice }
+      : {}),
+    ...(Array.isArray(parsed.appliedOpKeys)
+      ? {
+          appliedOpKeys: parsed.appliedOpKeys
+            .filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+            .slice(-MAX_APPLIED_OP_KEYS),
+        }
       : {}),
   };
 }
@@ -440,6 +451,9 @@ export function saveRetailCycleStateChecked(
     loyaltyConfig: { ...DEFAULT_LOYALTY_CONFIG, ...(state.loyaltyConfig ?? {}) },
     loyaltyAccounts: state.loyaltyAccounts && typeof state.loyaltyAccounts === "object" ? state.loyaltyAccounts : {},
     purchases: Array.isArray(state.purchases) ? state.purchases : [],
+    ...(Array.isArray(state.appliedOpKeys) && state.appliedOpKeys.length > 0
+      ? { appliedOpKeys: Array.from(new Set(state.appliedOpKeys.filter(Boolean))).slice(-MAX_APPLIED_OP_KEYS) }
+      : {}),
     revision: nextRevision,
     updatedAt: opts?.nowIso ?? new Date().toISOString(),
     updatedByDevice: opts?.deviceId ?? getOrCreateRetailDeviceId(store),
@@ -500,6 +514,261 @@ export function exportCorruptRetailPayloads(
     if (val !== null) out.push({ key: k, raw: val });
   }
   return out;
+}
+
+export function retailCycleSyncBaseKey(scopeId: string, workspaceId: string): string {
+  return `${RETAIL_CYCLE_SYNC_BASE_PREFIX}${scopeId}:${workspaceId}`;
+}
+
+export function saveRetailCycleSyncBase(
+  scopeId: string,
+  workspaceId: string,
+  state: RetailCycleState | null | undefined,
+  storage?: RetailStorageLike | null,
+): boolean {
+  const store = storage ?? getDefaultStorage();
+  if (!store || !workspaceId.trim() || !state) return false;
+  try {
+    store.setItem(retailCycleSyncBaseKey(scopeId, workspaceId.trim()), JSON.stringify(state));
+    return true;
+  } catch (err) {
+    console.warn("Failed to persist retail cycle sync baseline", err);
+    return false;
+  }
+}
+
+export function readRetailCycleSyncBase(
+  scopeId: string,
+  workspaceId: string,
+  storage?: RetailStorageLike | null,
+): RetailCycleState | null {
+  const store = storage ?? getDefaultStorage();
+  if (!store || !workspaceId.trim()) return null;
+  try {
+    const raw = store.getItem(retailCycleSyncBaseKey(scopeId, workspaceId.trim()));
+    if (!raw) return null;
+    return parseValidRetailCycleState(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function clearRetailCycleSyncBase(
+  scopeId: string,
+  workspaceId: string,
+  storage?: RetailStorageLike | null,
+): void {
+  const store = storage ?? getDefaultStorage();
+  if (!store || !workspaceId.trim() || typeof store.removeItem !== "function") return;
+  try {
+    store.removeItem(retailCycleSyncBaseKey(scopeId, workspaceId.trim()));
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
+
+export interface PosPendingRetailPayload {
+  opKey: string;
+  allocations: FefoAllocationItem[];
+  loyalty?: {
+    partyId: string;
+    partyName: string;
+    date: string;
+    netSaleAmount: number;
+    redeemedPoints: number;
+    redeemedDiscount: number;
+    entryNo?: string;
+    config?: LoyaltyConfig;
+  };
+}
+
+/**
+ * Pure, idempotent updater applying POS FEFO batch deductions and loyalty
+ * mutations exactly once per `opKey`.
+ */
+export function applyPosRetailCycleDelta(
+  state: RetailCycleState,
+  payload: PosPendingRetailPayload,
+): { state: RetailCycleState; alreadyApplied: boolean; earnedPoints: number } {
+  const opKey = payload.opKey.trim();
+  const prevKeys = state.appliedOpKeys ?? [];
+  if (opKey && prevKeys.includes(opKey)) {
+    return { state, alreadyApplied: true, earnedPoints: 0 };
+  }
+  const nextBatches =
+    payload.allocations.length > 0
+      ? deductBatchesFefo(state.batches, payload.allocations)
+      : state.batches;
+  let nextLoyalty = state.loyaltyAccounts;
+  let earnedPoints = 0;
+  if (payload.loyalty && payload.loyalty.partyId.trim()) {
+    const cfg = payload.loyalty.config ?? state.loyaltyConfig;
+    if (cfg.enabled) {
+      const lylRes = applyLoyaltyAfterSale(state.loyaltyAccounts, {
+        ...payload.loyalty,
+        config: cfg,
+      });
+      nextLoyalty = lylRes.nextAccounts;
+      earnedPoints = lylRes.earnedPoints;
+    }
+  }
+  const nextKeys = opKey ? [...prevKeys, opKey].slice(-MAX_APPLIED_OP_KEYS) : prevKeys;
+  return {
+    state: {
+      ...state,
+      batches: nextBatches,
+      loyaltyAccounts: nextLoyalty,
+      ...(nextKeys.length > 0 ? { appliedOpKeys: nextKeys } : {}),
+    },
+    alreadyApplied: false,
+    earnedPoints,
+  };
+}
+
+export interface CommitPosRetailCycleResult {
+  ok: boolean;
+  alreadyApplied: boolean;
+  state?: RetailCycleState;
+  earnedPoints: number;
+  reason: "ok" | "already_applied" | "corrupt_blocked" | "storage_error" | "conflict";
+  error?: string;
+}
+
+/**
+ * Persists a POS sale's FEFO batch deductions and loyalty updates idempotently
+ * using optimistic concurrency + one automatic 3-way conflict-merge retry.
+ */
+export function commitPosRetailCycleWithOpKey(
+  scopeId: string,
+  payload: PosPendingRetailPayload,
+  opts?: { storage?: RetailStorageLike | null; deviceId?: string; nowIso?: string },
+): CommitPosRetailCycleResult {
+  const load = loadRetailCycleStateSafe(scopeId, opts?.storage);
+  if (load.status === "corrupt_blocked") {
+    return {
+      ok: false,
+      alreadyApplied: false,
+      earnedPoints: 0,
+      reason: "corrupt_blocked",
+      error: "سجل الدفعات/الولاء المحلي تالف؛ أُوقفت الكتابة لحماية البيانات القديمة.",
+    };
+  }
+  const firstDelta = applyPosRetailCycleDelta(load.state, payload);
+  if (firstDelta.alreadyApplied) {
+    return {
+      ok: true,
+      alreadyApplied: true,
+      state: load.state,
+      earnedPoints: 0,
+      reason: "already_applied",
+    };
+  }
+  const saveRes = saveRetailCycleStateChecked(scopeId, firstDelta.state, {
+    expectedRevision: load.status === "ok" ? load.revision : undefined,
+    storage: opts?.storage,
+    deviceId: opts?.deviceId,
+    nowIso: opts?.nowIso,
+  });
+  if (saveRes.ok && saveRes.state) {
+    return {
+      ok: true,
+      alreadyApplied: false,
+      state: saveRes.state,
+      earnedPoints: firstDelta.earnedPoints,
+      reason: "ok",
+    };
+  }
+  if (saveRes.reason === "conflict" && saveRes.latestState) {
+    const retryDelta = applyPosRetailCycleDelta(saveRes.latestState, payload);
+    if (retryDelta.alreadyApplied) {
+      return {
+        ok: true,
+        alreadyApplied: true,
+        state: saveRes.latestState,
+        earnedPoints: 0,
+        reason: "already_applied",
+      };
+    }
+    const retrySave = saveRetailCycleStateChecked(scopeId, retryDelta.state, {
+      expectedRevision: saveRes.currentRevision,
+      storage: opts?.storage,
+      deviceId: opts?.deviceId,
+      nowIso: opts?.nowIso,
+    });
+    if (retrySave.ok && retrySave.state) {
+      return {
+        ok: true,
+        alreadyApplied: false,
+        state: retrySave.state,
+        earnedPoints: retryDelta.earnedPoints,
+        reason: "ok",
+      };
+    }
+    return {
+      ok: false,
+      alreadyApplied: false,
+      earnedPoints: 0,
+      reason: retrySave.reason,
+      error: retrySave.error ?? "تعذر دمج تحديث الدفعات/الولاء المتزامن.",
+    };
+  }
+  return {
+    ok: false,
+    alreadyApplied: false,
+    earnedPoints: 0,
+    reason: saveRes.reason,
+    error: saveRes.error ?? "تعذر حفظ تحديث الدفعات/الولاء محلياً.",
+  };
+}
+
+/**
+ * Safely persists a restored `retailCycle` state while retaining a rollback snapshot
+ * of the previous raw localStorage payload in case the outer snapshot restore fails.
+ */
+export function restoreRetailCycleChecked(
+  scopeId: string,
+  nextState: RetailCycleState,
+  storage?: RetailStorageLike | null,
+): { ok: true; rollback: () => void } | { ok: false; error: string } {
+  const store = storage ?? getDefaultStorage();
+  if (!store) {
+    return { ok: false, error: "التخزين المحلي غير متاح لحفظ سجل الدفعات والعروض." };
+  }
+  const primaryKey = retailCycleStorageKey(scopeId);
+  let previousRaw: string | null = null;
+  try {
+    previousRaw = store.getItem(primaryKey);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "تعذر قراءة سجل الدفعات الحالي قبل الاستعادة.",
+    };
+  }
+  const saved = saveRetailCycleStateChecked(scopeId, nextState, {
+    forceRecover: true,
+    storage: store,
+  });
+  if (!saved.ok) {
+    return {
+      ok: false,
+      error: saved.error ?? "تعذر حفظ سجل الدفعات والعروض المستعاد محلياً.",
+    };
+  }
+  return {
+    ok: true,
+    rollback: () => {
+      try {
+        if (previousRaw === null) {
+          store.removeItem?.(primaryKey);
+        } else {
+          store.setItem(primaryKey, previousRaw);
+        }
+        notifyRetailCycleUpdated(scopeId);
+      } catch {
+        // Best-effort rollback only.
+      }
+    },
+  };
 }
 
 /**
@@ -642,6 +911,10 @@ export function mergeRetailCycleStates(
     };
   }
 
+  const mergedOpKeys = Array.from(
+    new Set([...(local.appliedOpKeys ?? []), ...(remote.appliedOpKeys ?? [])].filter(Boolean)),
+  ).slice(-MAX_APPLIED_OP_KEYS);
+
   return {
     batches: mergedBatches,
     promos: mergedPromos,
@@ -650,6 +923,7 @@ export function mergeRetailCycleStates(
       : { ...DEFAULT_LOYALTY_CONFIG, ...(local.loyaltyConfig ?? {}) },
     loyaltyAccounts: mergedLoyalty,
     purchases: mergedPurchases,
+    ...(mergedOpKeys.length > 0 ? { appliedOpKeys: mergedOpKeys } : {}),
     revision: Math.max(local.revision ?? 0, remote.revision ?? 0) + 1,
     updatedAt: opts?.nowIso ?? new Date().toISOString(),
     updatedByDevice: opts?.deviceId ?? local.updatedByDevice ?? remote.updatedByDevice ?? "device-local",

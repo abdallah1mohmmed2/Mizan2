@@ -19,18 +19,29 @@ import {
   buildSupplierPurchasePlan,
   buildSupplierSummaryReport,
   classifyBatchAlerts,
+  commitPosRetailCycleWithOpKey,
   computeFefoCost,
   computeLoyaltyRedemption,
   computeRemainingReturnableQty,
+  createEmptyRetailCycleState,
   deductBatchesFefo,
   deductSpecificBatch,
   evaluateCartPromotions,
   listOriginalSaleBatches,
+  mergeRetailCycleStates,
+  readRetailCycleSyncBase,
   restoreBatchQty,
+  restoreRetailCycleChecked,
+  saveRetailCycleStateChecked,
+  saveRetailCycleSyncBase,
   validatePurchaseReturnBatch,
   type ItemBatch,
+  type PosPendingRetailPayload,
   type PromoRule,
+  type RetailCycleState,
+  type RetailStorageLike,
 } from "../src/lib/retail-supply-engine";
+import { loadPendingOps, makeOpKey, reconcilePendingOp, upsertPendingOp } from "../src/lib/op-tx";
 
 const WH: Warehouse[] = [{ id: "WH-1", name: "المستودع الرئيسي", branch: "رئيسي", active: true }];
 const SUPPLIER: Party = { id: "S01", name: "شركة الوفاء للاستيراد", kind: "supplier", city: "الحديدة", phone: "733 200 301", active: true };
@@ -237,12 +248,14 @@ test("4. Stocktake shortage/surplus, spoilage write-off, sales return & purchase
   assert.equal(mov[mov.length - 1].runningBalance, 43);
 });
 
-test("5. Scale barcode parser supports prefixes 20, 21, 22, 27, 28, 29", () => {
-  assert.equal(parseScaleBarcode("2000123015007")?.value, 1.5);
-  assert.equal(parseScaleBarcode("2100045030001")?.value, 3000);
-  assert.equal(parseScaleBarcode("2700012007504")?.value, 0.75);
-  assert.equal(parseScaleBarcode("2800099022502")?.value, 2.25);
-  assert.equal(parseScaleBarcode("2900050045005")?.value, 4500);
+test("5. Scale barcode parser supports prefixes 20, 21, 22, 27, 28, 29 and enforces EAN-13 check digit", () => {
+  assert.equal(parseScaleBarcode("2000123015002")?.value, 1.5);
+  assert.equal(parseScaleBarcode("2100045030005")?.value, 3000);
+  assert.equal(parseScaleBarcode("2700012007506")?.value, 0.75);
+  assert.equal(parseScaleBarcode("2800099022505")?.value, 2.25);
+  assert.equal(parseScaleBarcode("2900050045007")?.value, 4500);
+  assert.equal(parseScaleBarcode("2000123015007"), null);
+  assert.equal(parseScaleBarcode("2100045030001"), null);
 });
 
 test("6. Legacy entries without opKey/batches/loyalty keep 100% identical balances & reconcile with reports", () => {
@@ -320,6 +333,7 @@ test("7. Buy-X-Get-Y extra_bonus promo deducts paid + free qty from warehouse st
     discount: 0,
     taxRate: 0,
     paymentMode: "cash",
+    settlementAccount: "1101",
   });
   assert.equal(planRes.ok, true);
   if (!planRes.ok) return;
@@ -372,6 +386,7 @@ test("8. Actual FEFO batch cost drives COGS (5101/1131) and reconciles exactly w
     discount: 0,
     taxRate: 0,
     paymentMode: "cash",
+    settlementAccount: "1101",
   });
   assert.equal(planRes.ok, true);
   if (!planRes.ok) return;
@@ -516,4 +531,138 @@ test("11. Combined atomic stocktake posts ONE balanced entry for shortage + surp
     shortageLines: [{ itemCode: "ITM2", diffQty: 2 }], surplusLines: [], items: ITEMS,
   });
   assert.equal(expOnlyAfter[0].qtyRemaining, 0);
+});
+
+function createMemStore(): RetailStorageLike & { failSet: boolean; data: Map<string, string> } {
+  const data = new Map<string, string>();
+  const store = {
+    failSet: false,
+    data,
+    getItem: (k: string) => (data.has(k) ? data.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      if (store.failSet) throw new Error("QuotaExceededError");
+      data.set(k, v);
+    },
+    removeItem: (k: string) => { data.delete(k); },
+    get length() { return data.size; },
+    key: (i: number) => Array.from(data.keys())[i] ?? null,
+  };
+  return store;
+}
+
+test("12. POS sale recovery via opKey reconciles batch & loyalty updates exactly once without double-deduction", () => {
+  const store = createMemStore();
+  const scope = "test-pos-tx";
+  const seed: RetailCycleState = {
+    ...createEmptyRetailCycleState(),
+    batches: [
+      { id: "B-1", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "L1", expiryDate: "2027-06-01", receivedDate: "2027-01-01", qtyReceived: 20, qtyRemaining: 20, unitCost: 100 },
+    ],
+  };
+  assert.equal(saveRetailCycleStateChecked(scope, seed, { storage: store }).ok, true);
+
+  const opKey = makeOpKey("pos", "sale", "SALE-100");
+  const entries: JEntry[] = [];
+  const sale = postEntry(entries, {
+    date: "2027-01-15", type: "sales", cur: "YER", rate: 1, auto: true, opKey, desc: "بيع نقطة بيع قابل للاستعادة",
+    lines: [
+      { acc: "1101", dr: 450, cr: 0, memo: "نقدي" },
+      { acc: "4101", dr: 0, cr: 450, memo: "مبيعات" },
+      { acc: "5101", dr: 300, cr: 0, memo: "تكلفة" },
+      { acc: "1131", dr: 0, cr: 300, memo: "مخزون" },
+    ],
+    document: {
+      kind: "sale", partyId: CUSTOMER.id, partyName: CUSTOMER.name, paidAmount: 450, dueAmount: 0, warehouseId: "WH-1",
+      subtotal: 450, discountTotal: 0, taxRate: 0, taxAmount: 0,
+      lines: [{ itemCode: "ITM2", itemName: ITEMS[1].name, unit: "حبة", quantity: 3, unitPrice: 150, lineTotal: 450, costTotal: 300 }],
+    },
+  }, "JE-POS-TX");
+
+  const payload: PosPendingRetailPayload = {
+    opKey,
+    allocations: [{ batchId: "B-1", batchNo: "L1", expiryDate: "2027-06-01", qty: 3, unitCost: 100, expired: false }],
+    loyalty: { partyId: CUSTOMER.id, partyName: CUSTOMER.name, date: "2027-01-15", netSaleAmount: 450, redeemedPoints: 0, redeemedDiscount: 0, entryNo: sale.no },
+  };
+  assert.equal(upsertPendingOp(scope, {
+    opKey, module: "pos", kind: "sale", label: "فاتورة نقطة بيع", amount: 450,
+    createdAt: "2027-01-15T10:00:00Z", status: "journal_posted", entryId: sale.id, entryNo: sale.no, payload,
+  }, store), true);
+
+  // First reconcile succeeds and clears pending op
+  const op = loadPendingOps(scope, store)[0] as typeof payload extends never ? never : import("../src/lib/op-tx").PendingOpRecord<PosPendingRetailPayload>;
+  const r1 = reconcilePendingOp<PosPendingRetailPayload>({
+    scopeId: scope,
+    op,
+    entries,
+    storage: store,
+    applyFinal: (_entry, pending) => {
+      const c = commitPosRetailCycleWithOpKey(scope, pending.payload!, { storage: store });
+      return c.ok;
+    },
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(loadPendingOps(scope, store).length, 0);
+
+  // Re-running commit with the SAME opKey is a strict no-op (never double-deducts or double-awards loyalty!)
+  const r2 = commitPosRetailCycleWithOpKey(scope, payload, { storage: store });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.alreadyApplied, true);
+  assert.equal(r2.state?.batches[0].qtyRemaining, 17);
+  assert.equal(r2.state?.loyaltyAccounts[CUSTOMER.id].pointsBalance, 4);
+});
+
+test("13. True 3-way merge using persisted sync baseline sums independent sales on the same batch", () => {
+  const store = createMemStore();
+  const base: RetailCycleState = {
+    ...createEmptyRetailCycleState(),
+    batches: [
+      { id: "B-SHARED", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "SH-1", expiryDate: "2027-08-01", receivedDate: "2027-01-01", qtyReceived: 100, qtyRemaining: 100, unitCost: 100 },
+    ],
+    revision: 1,
+    updatedAt: "2027-01-10T08:00:00Z",
+  };
+  assert.equal(saveRetailCycleSyncBase("comp1", "ws1", base, store), true);
+  const loadedBase = readRetailCycleSyncBase("comp1", "ws1", store);
+  assert.ok(loadedBase);
+
+  // Device A sells 7 -> 93; Device B sells 12 -> 88
+  const local: RetailCycleState = { ...base, batches: [{ ...base.batches[0], qtyRemaining: 93 }], revision: 2, updatedAt: "2027-01-10T09:00:00Z" };
+  const remote: RetailCycleState = { ...base, batches: [{ ...base.batches[0], qtyRemaining: 88 }], revision: 2, updatedAt: "2027-01-10T09:05:00Z" };
+
+  // With saved baseline: 100 + (-7) + (-12) = 81!
+  const merged3 = mergeRetailCycleStates(local, remote, loadedBase);
+  assert.equal(merged3.batches[0].qtyRemaining, 81);
+
+  // Without baseline (legacy 2-way fallback): takes min(93, 88) = 88
+  const merged2 = mergeRetailCycleStates(local, remote, null);
+  assert.equal(merged2.batches[0].qtyRemaining, 88);
+});
+
+test("14. restoreRetailCycleChecked halts on storage failure and rolls back cleanly if outer restore fails", () => {
+  const store = createMemStore();
+  const scope = "test-restore";
+  const initial: RetailCycleState = {
+    ...createEmptyRetailCycleState(),
+    promos: [{ id: "OLD", name: "قديم", active: true, promoType: "percent", scope: "all", percent: 5 }],
+  };
+  assert.equal(saveRetailCycleStateChecked(scope, initial, { storage: store }).ok, true);
+
+  const incoming: RetailCycleState = {
+    ...createEmptyRetailCycleState(),
+    promos: [{ id: "NEW", name: "جديد", active: true, promoType: "percent", scope: "all", percent: 15 }],
+  };
+
+  // Failure path: storage throws quota error -> must return ok: false and keep OLD untouched
+  store.failSet = true;
+  const failRes = restoreRetailCycleChecked(scope, incoming, store);
+  assert.equal(failRes.ok, false);
+  store.failSet = false;
+  assert.equal(JSON.parse(store.getItem("mizan-retail-cycle:test-restore")!).promos[0].id, "OLD");
+
+  // Rollback path: save succeeds, outer IndexedDB restore throws -> rollback restores OLD
+  const okRes = restoreRetailCycleChecked(scope, incoming, store);
+  assert.equal(okRes.ok, true);
+  assert.equal(JSON.parse(store.getItem("mizan-retail-cycle:test-restore")!).promos[0].id, "NEW");
+  if (okRes.ok) okRes.rollback();
+  assert.equal(JSON.parse(store.getItem("mizan-retail-cycle:test-restore")!).promos[0].id, "OLD");
 });

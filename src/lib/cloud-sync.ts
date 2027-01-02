@@ -111,6 +111,7 @@ export interface SyncAnchor {
   version: number;
   contentHash: string;
   syncedAt: string;
+  hasRetailBase?: boolean;
 }
 
 function anchorKey(companyId: string): string {

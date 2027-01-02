@@ -70,6 +70,7 @@ const SCALE_PRICE_PREFIXES = new Set(["21", "29"]);
 export function parseScaleBarcode(raw: string): ParsedScaleBarcode | null {
   const code = raw.trim().replace(/\s+/g, "");
   if (!/^\d{13}$/.test(code)) return null;
+  if (ean13CheckDigit(code.slice(0, 12)) !== code[12]) return null;
   const prefix = code.slice(0, 2);
   const isWeight = SCALE_WEIGHT_PREFIXES.has(prefix);
   const isPrice = SCALE_PRICE_PREFIXES.has(prefix);

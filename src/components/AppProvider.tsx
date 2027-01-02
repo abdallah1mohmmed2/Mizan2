@@ -25,7 +25,7 @@ import {
 } from "@/lib/activity-isolation";
 import { loadUiMode, saveUiMode, type UiMode } from "@/lib/ui-visibility";
 import { loadAllItemMeta } from "@/lib/items-pos-store";
-import { loadRetailCycleStateSafe, saveRetailCycleStateChecked } from "@/lib/retail-supply-engine";
+import { loadRetailCycleStateSafe, restoreRetailCycleChecked } from "@/lib/retail-supply-engine";
 
 import type { InvoicePreset } from "@/lib/quick-forms-store";
 import type { VoucherPreset } from "@/lib/voucher-utils";
@@ -113,7 +113,7 @@ interface Ctx {
   payPayrollRun: (runId: string, date: string, cashAccount: string, employeeIds?: string[]) => { ok: boolean; error?: string; entryNo?: string };
   reversePayrollRun: (runId: string, reason?: string) => { ok: boolean; error?: string };
   openPosShift: (warehouseId: string, cashAccount: string, openingCash: number) => { ok: boolean; error?: string; shift?: PosShift };
-  checkoutPos: (input: { shiftId?: string; cart: PosCartItem[]; discount: number; taxRate: number; paymentMode: "cash" | "credit"; settlementAccount?: string; paidAmount?: number; cashAllocations?: { acc: string; dr: number; memo?: string }[]; partyId?: string; date: string; allowZeroStock?: boolean; contextDesc?: string }) => { ok: boolean; error?: string; entry?: JEntry; total?: number; taxAmount?: number; subtotal?: number; discount?: number; paidAmount?: number; dueAmount?: number };
+  checkoutPos: (input: { shiftId?: string; cart: PosCartItem[]; discount: number; taxRate: number; paymentMode: "cash" | "credit"; settlementAccount?: string; paidAmount?: number; cashAllocations?: { acc: string; dr: number; memo?: string }[]; partyId?: string; date: string; allowZeroStock?: boolean; contextDesc?: string; opKey?: string }) => { ok: boolean; error?: string; entry?: JEntry; total?: number; taxAmount?: number; subtotal?: number; discount?: number; paidAmount?: number; dueAmount?: number };
   recordShiftCashMovement: (shiftId: string, kind: "in" | "out", amount: number, reason: string, counterAcc: string, date: string) => { ok: boolean; error?: string; entryNo?: string };
   closePosShift: (shiftId: string, countedCash: number, date: string, note?: string) => { ok: boolean; error?: string; variance?: number; adjustmentEntryNo?: string };
   addBom: (bom: Omit<BillOfMaterial, "id" | "active">) => { ok: boolean; error?: string };
@@ -1156,6 +1156,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const paidAmt = planned.plan.paidAmount;
     const dueAmt = planned.plan.dueAmount;
     const contextSuffix = input.contextDesc?.trim() ? ` [${input.contextDesc.trim()}]` : "";
+    const cleanOpKey = input.opKey?.trim() || undefined;
+    if (cleanOpKey) {
+      const existing = entriesRef.current.find((e) => e.opKey === cleanOpKey);
+      if (existing) {
+        return {
+          ok: true,
+          entry: existing,
+          total: round2((existing.document?.paidAmount ?? 0) + (existing.document?.dueAmount ?? 0)),
+          taxAmount: existing.document?.taxAmount ?? 0,
+          subtotal: existing.document?.subtotal ?? 0,
+          discount: existing.document?.discountTotal ?? 0,
+          paidAmount: existing.document?.paidAmount ?? 0,
+          dueAmount: existing.document?.dueAmount ?? 0,
+        };
+      }
+    }
     const res = submitEntry({
       date: input.date,
       desc: `فاتورة نقطة بيع${party ? ` – ${party.name}` : " – عميل نقدي"}${contextSuffix}`,
@@ -1163,6 +1179,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cur: company.baseCurrency,
       rate: 1,
       auto: true,
+      ...(cleanOpKey ? { opKey: cleanOpKey } : {}),
       lines: planned.plan.entryLines,
       document: {
         kind: "sale",
@@ -1182,7 +1199,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!res.ok || !res.entry) return { ok: false, error: res.errors[0] ?? "تعذر ترحيل فاتورة نقطة البيع." };
     const cashAdded = paidAmt;
     const creditAdded = dueAmt;
-    setPosShifts((current) => current.map((s) => s.id === activeShift.id ? {
+    setPosShifts((current) => current.map((s) => s.id === activeShift.id && !s.entryIds.includes(res.entry!.id) ? {
       ...s,
       cashSales: round2(s.cashSales + cashAdded),
       creditSales: round2(s.creditSales + creditAdded),
@@ -1819,9 +1836,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
         rates: snapshot.rates,
         displayCur: snapshot.displayCur,
       };
-      const newRevision = await restoreSnapshotAtomically(normalized, "pre-restore", activeCompanyIdRef.current);
+      let rollbackRetail: (() => void) | null = null;
       if (snapshot.retailCycle) {
-        saveRetailCycleStateChecked(activeCompanyIdRef.current, snapshot.retailCycle, { forceRecover: true });
+        const rcRes = restoreRetailCycleChecked(activeCompanyIdRef.current, snapshot.retailCycle);
+        if (!rcRes.ok) {
+          return {
+            ok: false,
+            error: `تعذر حفظ سجل الدفعات والعروض أثناء الاستعادة: ${rcRes.error} — أُوقفت عملية الاستعادة لحماية تطابق البيانات.`,
+          };
+        }
+        rollbackRetail = rcRes.rollback;
+      }
+      let newRevision: string;
+      try {
+        newRevision = await restoreSnapshotAtomically(normalized, "pre-restore", activeCompanyIdRef.current);
+      } catch (err) {
+        rollbackRetail?.();
+        throw err;
       }
       snapshotRevisionRef.current = newRevision;
       skipNextAutoSave.current = true;
