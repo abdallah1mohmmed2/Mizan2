@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Database } from "sql.js";
 import {
+  AlertTriangle,
   CheckCircle2,
   Copy,
   Database as DatabaseIcon,
@@ -237,10 +238,11 @@ export function SqliteManager() {
       setStatus(nextStatus);
       hydrateViews(db, "sectors_catalog");
       toast(
-        "success",
+        "info",
         migrationReport.migrated
-          ? `تم استيراد وترقية ملف SQLite تلقائياً (v${migrationReport.fromVersion} ← v${migrationReport.toVersion}) — ${nextStatus.tableCount} جدولاً.`
-          : `تم استيراد ملف SQLite بنجاح (${nextStatus.tableCount} جدولاً · المخطط v${nextStatus.schemaVersion}).`,
+          ? `تم استيراد وترقية مرآة SQLite (v${migrationReport.fromVersion} ← v${migrationReport.toVersion}) — دون تعديل البيانات التشغيلية`
+          : `تم استيراد ملف SQLite للمعاينة والاستعلام (${nextStatus.tableCount} جدولاً · v${nextStatus.schemaVersion}) — دون تعديل البيانات التشغيلية`,
+        "لاستعادة بيانات التطبيق الأساسية كاملة استخدم النسخة الاحتياطية JSON من صفحة النسخ الاحتياطي.",
       );
     } catch (err) {
       toast("error", err instanceof Error ? err.message : "ملف SQLite غير صالح.");
@@ -289,7 +291,7 @@ export function SqliteManager() {
             قاعدة بيانات SQLite الموحّدة ({SQLITE_TABLES_META.length} جدولاً)
           </h1>
           <p className="mt-1 text-xs font-medium text-muted sm:text-sm">
-            قاعدة SQLite 3 محلية متكاملة تخدم جميع الـ 11 قطاعاً و52 نشاطاً وكافة شاشات ميزان بدون استثناء.
+            مرآة SQLite 3 محلية متزامنة للاستعلام والتقارير والتصدير المحمول (الكتابة التشغيلية اليومية تتم حالياً في التخزين المحلي للمتصفح).
           </p>
         </div>
 
@@ -350,6 +352,25 @@ export function SqliteManager() {
             <span>{status?.integrity === "ok" ? "ok" : loading ? "جارٍ" : status?.integrity ?? "—"}</span>
             <Badge tone="blue">v{status?.schemaVersion ?? SQLITE_SCHEMA_VERSION}</Badge>
           </div>
+        </div>
+      </section>
+
+      <section
+        data-testid="sqlite-mirror-notice"
+        className="flex items-start gap-3 rounded-2xl border border-amber-300/90 bg-amber-50/90 px-4 py-3 text-xs text-amber-950"
+      >
+        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+        <div className="space-y-1 leading-relaxed">
+          <div className="font-extrabold">توضيح معماري: وضع مرآة SQLite الحالية</div>
+          <p className="text-[11px] font-medium text-amber-900">
+            • <b>مصدر الحقيقة التشغيلي:</b> عمليات الإضافة والتعديل والحذف اليومية تُحفظ حالياً في <span dir="ltr" className="font-mono">localStorage / IndexedDB</span>، ولا تُكتب مباشرةً في SQLite؛ لذا فإن نجاح استعلامات SQL لا يُغني عن اختبار دورة العمليات داخل شاشات التطبيق.
+          </p>
+          <p className="text-[11px] font-medium text-amber-900">
+            • <b>إعادة البناء والاستيراد:</b> تُعاد تعبئة جداول SQLite ضمن معاملة SQL واحدة تحمي من الفشل الجزئي، أما استيراد ملف <span dir="ltr" className="font-mono">.db</span> فيحفظ المرآة للمعاينة والاستعلام فقط <b>ولا يستبدل بيانات التطبيق الأساسية تلقائياً</b> (استخدم النسخة الاحتياطية JSON من صفحة النسخ الاحتياطي لاستعادة البيانات الكاملة).
+          </p>
+          <p className="text-[11px] font-medium text-amber-900">
+            • <b>محوّل Android / Windows الأصلي:</b> غير مُفعَّل في نسخة الويب الحالية وما يزال ضمن الربط المستقبلي خلف واجهة المستودع.
+          </p>
         </div>
       </section>
 

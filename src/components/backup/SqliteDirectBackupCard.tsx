@@ -115,11 +115,11 @@ export function SqliteDirectBackupCard() {
       setStatus(importedStatus);
       setImportReport({ fileName: file.name, status: importedStatus, migration: migrationReport });
       toast(
-        "success",
+        "info",
         migrationReport.migrated
-          ? `تم استيراد وترقية الملف (v${migrationReport.fromVersion} ← v${migrationReport.toVersion})`
-          : `تم استيراد ${file.name} بنجاح`,
-        `${importedStatus.tableCount} جدولاً · ${importedStatus.totalRows.toLocaleString("en-US")} سجلاً · سلامة: ${importedStatus.integrity}`,
+          ? `تم استيراد وترقية مرآة SQLite (v${migrationReport.fromVersion} ← v${migrationReport.toVersion}) دون استبدال بيانات التطبيق`
+          : `تم استيراد ${file.name} في مرآة SQLite دون استبدال بيانات التطبيق`,
+        `${importedStatus.tableCount} جدولاً · ${importedStatus.totalRows.toLocaleString("en-US")} سجلاً — لاستعادة البيانات التشغيلية الكاملة استخدم استعادة JSON أعلاه.`,
       );
     } catch (err) {
       toast("error", "فشل استيراد ملف SQLite", err instanceof Error ? err.message : "الملف غير صالح.");
@@ -138,12 +138,15 @@ export function SqliteDirectBackupCard() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="max-w-xl space-y-1.5 text-xs leading-relaxed text-muted">
           <p>
-            جميع بيانات التطبيق (الحسابات، الفواتير، الأصناف، الـ 11 قطاعاً و52 نشاطاً) تُحفظ في ملف واحد
+            تُبنى لقطة محمولة ضمن معاملة SQL واحدة في ملف
             <b className="mx-1 font-mono text-navy-900">{SQLITE_EXPORT_FILENAME}</b>
-            جاهز للنقل عبر الكابل أو واتساب أو Google Drive.
+            تضم الحسابات والفواتير والأصناف والـ 11 قطاعاً و52 نشاطاً للنقل أو الاستعلام الخارجي.
+          </p>
+          <p className="text-[11px] font-semibold text-amber-800">
+            ملاحظة مهمة: استيراد ملف <span dir="ltr" className="font-mono">.db</span> يتحقق من سلامته ويرقّي مخططه ويحفظه داخل مرآة SQLite للمعاينة فقط، ولا يستعيد بيانات التطبيق التشغيلية الأساسية تلقائياً (لاستعادة كاملة تضم الدفعات والـ opKey استخدم ملف النسخة الاحتياطية JSON).
           </p>
           <p className="text-[11px]">
-            يُنفَّذ تلقائياً <span dir="ltr" className="font-mono font-bold text-navy-900">PRAGMA wal_checkpoint(TRUNCATE);</span> قبل كل تصدير لضمان دمج آخر العمليات في الملف الرئيسي، كما تُطبَّق ترقيات المخطط (Migrations) تلقائياً عند استيراد نسخة أقدم.
+            يُنفَّذ تلقائياً <span dir="ltr" className="font-mono font-bold text-navy-900">PRAGMA wal_checkpoint(TRUNCATE);</span> قبل كل تصدير لضمان دمج آخر العمليات في الملف الرئيسي.
           </p>
         </div>
 
@@ -188,10 +191,10 @@ export function SqliteDirectBackupCard() {
       </div>
 
       {importReport && (
-        <div className="space-y-1.5 rounded-xl border border-ok-border bg-ok-soft/60 p-3 text-xs text-navy-900">
-          <div className="flex flex-wrap items-center gap-2 font-extrabold text-ok">
+        <div className="space-y-1.5 rounded-xl border border-amber-300 bg-amber-50/70 p-3 text-xs text-navy-900">
+          <div className="flex flex-wrap items-center gap-2 font-extrabold text-amber-900">
             <CheckCircle2 size={15} />
-            <span>تم استيراد الملف «{importReport.fileName}» والتحقق من سلامته بنجاح</span>
+            <span>تم حفظ الملف «{importReport.fileName}» في مرآة SQLite بعد التحقق من سلامته — دون تعديل بيانات التطبيق الأساسية</span>
           </div>
           <div className="flex flex-wrap gap-3 text-[11px] text-navy-800">
             <span>الجداول: <b className="num">{importReport.status.tableCount}</b></span>
@@ -207,6 +210,9 @@ export function SqliteDirectBackupCard() {
               )}
             </span>
           </div>
+          <p className="text-[11px] text-amber-800">
+            يمكنك معاينة جداوله أو تنفيذ استعلامات SQL عليه من صفحة قاعدة البيانات، أما استعادة بيانات التطبيق الحية فتتم عبر استعادة نسخة JSON الاحتياطية.
+          </p>
         </div>
       )}
     </Panel>

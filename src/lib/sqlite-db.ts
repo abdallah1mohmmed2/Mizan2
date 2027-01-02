@@ -926,10 +926,18 @@ export async function loadOrSyncSqlite(): Promise<{ db: Database; status: Sqlite
   return syncLiveAppToSqlite();
 }
 
+/**
+ * Validates, migrates, checkpoints, and stores an imported SQLite binary inside
+ * the secondary IndexedDB SQLite mirror (`mizan-sqlite-store`) for inspection
+ * and SQL queries. Does NOT overwrite live operational app data in
+ * `local-store` / `localStorage` (because fields such as `retailCycle` and
+ * `entry.opKey` are maintained in the primary operational store).
+ */
 export async function importSqliteBinaryFile(bytes: Uint8Array): Promise<{
   db: Database;
   status: SqliteDbStatus;
   migrationReport: SqliteMigrationReport;
+  restoredToLiveApp: false;
 }> {
   const headerError = validateSqliteFileBytes(bytes);
   if (headerError) {
@@ -959,7 +967,7 @@ export async function importSqliteBinaryFile(bytes: Uint8Array): Promise<{
     runWalCheckpointTruncate(db);
     const status = getDbStatus(db);
     await saveSqliteBinaryToIdb(db.export());
-    return { db, status, migrationReport };
+    return { db, status, migrationReport, restoredToLiveApp: false };
   } catch (err) {
     db.close();
     throw err;
