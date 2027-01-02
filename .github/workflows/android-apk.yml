@@ -80,6 +80,13 @@ jobs:
           test -s "$RUNNER_TEMP/mizan-release.keystore"
           chmod 600 "$RUNNER_TEMP/mizan-release.keystore"
 
+      - name: Restore Firebase Android configuration
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          test -n "$GOOGLE_SERVICES_JSON" || (echo "Missing GOOGLE_SERVICES_JSON repository secret" && exit 1)
+          node -e 'const fs=require("node:fs"); const raw=process.env.GOOGLE_SERVICES_JSON; const c=JSON.parse(raw); if(c.project_info?.project_id!=="annular-quest-93zd3" || !c.client?.some(x=>x.client_info?.android_client_info?.package_name==="com.mizan.smart")) { console.error("Firebase configuration does not match the expected project/package"); process.exit(1); } fs.writeFileSync("google-services.json", raw, {mode:0o600});'
+
       - name: Prepare native Android project
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
@@ -123,6 +130,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Remove temporary release keystore
+      - name: Remove temporary signing and Firebase files
         if: always()
-        run: rm -f "$RUNNER_TEMP/mizan-release.keystore"
+        run: |
+          rm -f "$RUNNER_TEMP/mizan-release.keystore"
+          rm -f google-services.json android/app/google-services.json
