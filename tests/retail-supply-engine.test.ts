@@ -8,6 +8,7 @@ import { parseScaleBarcode } from "../src/lib/retail-food-ops";
 import {
   allocateFefoBatches,
   applyLoyaltyAfterSale,
+  applyRetailPendingDelta,
   applyStocktakeToBatches,
   buildCustomerSummaryReport,
   buildItemMovementReport,
@@ -42,6 +43,7 @@ import {
   restoreRetailCycleChecked,
   saveRetailCycleStateChecked,
   saveRetailCycleSyncBase,
+  validateMergeEntriesNoOverReturns,
   validatePurchaseReturnBatch,
   validateStocktakeBatchAlignment,
   type ItemBatch,
@@ -1355,5 +1357,157 @@ test("21. Improved 2-way merge sums independent concurrent sales via appliedOpDe
   assert.equal(sLegacy.state?.appliedOpKeyCutoffAt, "2027-01-22T12:00:00Z");
   assert.equal(checkOpKeyLedger(sLegacy.state!, "LEG-0"), "evicted_unknown");
 });
+
+test("22. Mixed stocktake reconciles tracking-drift item A AND applies normal shortage/surplus for items B and C in the same op", () => {
+  const mixedItems: Item[] = [
+    ...ITEMS,
+    { code: "ITM3", barcode: "6281000000035", name: "شاي أحمر", unit: "علبة", cost: 250, price: 350, stock: 5, reorder: 2, sold: 0, prevSold: 0, active: true },
+  ];
+  const initialBatches: ItemBatch[] = [
+    // Item A: ledger says 10, batch says 6 (drift = +4), counted = 7 -> reconciled target = 7 (NOT 7 + surplus or 7 - shortage!)
+    { id: "B-A", itemCode: "ITM1", warehouseId: "WH-1", batchNo: "A-1", expiryDate: "2027-10-01", receivedDate: "2027-01-01", qtyReceived: 10, qtyRemaining: 6, unitCost: 400 },
+    // Item B: ledger says 20, batch says 20 (aligned), counted = 15 -> normal shortage = 5
+    { id: "B-B", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "B-1", expiryDate: "2027-11-01", receivedDate: "2027-01-01", qtyReceived: 20, qtyRemaining: 20, unitCost: 100 },
+    // Item C: ledger says 5, batch says 5 (aligned), counted = 8 -> normal surplus = 3
+    { id: "B-C", itemCode: "ITM3", warehouseId: "WH-1", batchNo: "C-1", expiryDate: "2027-12-01", receivedDate: "2027-01-01", qtyReceived: 5, qtyRemaining: 5, unitCost: 250 },
+  ];
+
+  // Ensure alignment check flags ONLY item A
+  const align = validateStocktakeBatchAlignment(initialBatches, "WH-1", [
+    { itemCode: "ITM1", itemName: "حليب", unit: "علبة", systemQty: 10, countedQty: 7, unitCost: 400 },
+    { itemCode: "ITM2", itemName: "عصير", unit: "حبة", systemQty: 20, countedQty: 15, unitCost: 100 },
+    { itemCode: "ITM3", itemName: "شاي", unit: "علبة", systemQty: 5, countedQty: 8, unitCost: 250 },
+  ]);
+  assert.equal(align.ok, false);
+  if (!align.ok) {
+    assert.deepEqual(align.mismatches.map((m) => m.itemCode), ["ITM1"]);
+  }
+
+  // Apply stocktake directly
+  const afterDirect = applyStocktakeToBatches(initialBatches, {
+    warehouseId: "WH-1",
+    date: "2027-01-25",
+    shortageLines: [
+      { itemCode: "ITM1", diffQty: 3 }, // included in reconcileBatchToCounted -> must NOT double-deduct!
+      { itemCode: "ITM2", diffQty: 5 }, // NOT in reconcileBatchToCounted -> MUST deduct 5!
+    ],
+    surplusLines: [
+      { itemCode: "ITM3", diffQty: 3 }, // NOT in reconcileBatchToCounted -> MUST add 3!
+    ],
+    items: mixedItems,
+    reconcileBatchToCounted: [{ itemCode: "ITM1", countedQty: 7, unitCost: 400 }],
+  });
+  const totalOf = (arr: ItemBatch[], code: string) =>
+    arr.filter((b) => b.itemCode === code).reduce((s, b) => s + b.qtyRemaining, 0);
+  assert.equal(totalOf(afterDirect, "ITM1"), 7);
+  assert.equal(totalOf(afterDirect, "ITM2"), 15);
+  assert.equal(totalOf(afterDirect, "ITM3"), 8);
+
+  // Also verify via applyRetailPendingDelta records exact batch deltas for both B-A (+1) and B-B (-5)
+  const opKey = makeOpKey("retail", "stocktake", "MIXED-1");
+  const deltaRes = applyRetailPendingDelta(
+    { ...createEmptyRetailCycleState(), batches: initialBatches },
+    {
+      kind: "stocktake",
+      opKey,
+      opCreatedAt: "2027-01-25T10:00:00Z",
+      warehouseId: "WH-1",
+      date: "2027-01-25",
+      shortageLines: [
+        { itemCode: "ITM1", diffQty: 3 },
+        { itemCode: "ITM2", diffQty: 5 },
+      ],
+      surplusLines: [{ itemCode: "ITM3", diffQty: 3 }],
+      itemsSnapshot: mixedItems,
+      reconcileBatchToCounted: [{ itemCode: "ITM1", countedQty: 7, unitCost: 400 }],
+    },
+  );
+  assert.equal(deltaRes.alreadyApplied, false);
+  assert.equal(deltaRes.error, undefined);
+  assert.equal(totalOf(deltaRes.state.batches, "ITM1"), 7);
+  assert.equal(totalOf(deltaRes.state.batches, "ITM2"), 15);
+  assert.equal(totalOf(deltaRes.state.batches, "ITM3"), 8);
+  const recorded = deltaRes.state.appliedOpDeltas?.[opKey] ?? [];
+  assert.deepEqual(
+    recorded.find((d) => d.batchId === "B-B"),
+    { batchId: "B-B", delta: -5 },
+  );
+});
+
+test("23. Pre-commit merge gate blocks local/cloud commit when concurrent returns exceed sold qty and ignores duplicate opKey retries", () => {
+  const baseEntries: JEntry[] = [];
+  const sale = postEntry(baseEntries, {
+    date: "2027-01-26",
+    type: "sales",
+    cur: "YER",
+    rate: 1,
+    auto: true,
+    opKey: makeOpKey("pos", "sale", "GATE-SALE"),
+    desc: "بيع 5 حبات",
+    lines: [
+      { acc: "1101", dr: 750, cr: 0, memo: "نقدي" },
+      { acc: "4101", dr: 0, cr: 750, memo: "مبيعات" },
+    ],
+    document: {
+      kind: "sale",
+      partyId: CUSTOMER.id,
+      partyName: CUSTOMER.name,
+      paidAmount: 750,
+      dueAmount: 0,
+      warehouseId: "WH-1",
+      lines: [
+        {
+          itemCode: "ITM2",
+          itemName: "عصير برتقال 250 مل",
+          unit: "حبة",
+          quantity: 5,
+          unitPrice: 150,
+          lineTotal: 750,
+          batchAllocations: [{ batchId: "B-GATE", batchNo: "LG", qty: 5, unitCost: 100 }],
+        },
+      ],
+    },
+  }, "JE-GATE-SALE");
+
+  // Device A returns 4 offline
+  const localEntries: JEntry[] = structuredClone(baseEntries);
+  postEntry(localEntries, buildSalesReturnEntry({
+    date: "2027-01-26", warehouseId: "WH-1", partyId: CUSTOMER.id, partyName: CUSTOMER.name,
+    itemCode: "ITM2", itemName: "عصير", unit: "حبة", quantity: 4, unitPrice: 150, unitCost: 100,
+    refundMode: "cash", baseCurrency: "YER", originalEntryId: sale.id, originalEntryNo: sale.no,
+    batchId: "B-GATE", batchNo: "LG", opKey: makeOpKey("retail", "sales_return", "DEV-A-RET"),
+  })!, "JE-RET-A");
+
+  // Same return synced to remote (same opKey) MUST pass cleanly (deduplicated)
+  const sameOpRemote: JEntry[] = structuredClone(localEntries);
+  assert.equal(validateMergeEntriesNoOverReturns(localEntries, sameOpRemote).ok, true);
+
+  // Device B returns 3 offline independently (different opKey) -> total 7 > 5 -> MUST block before merge/push!
+  const remoteConflictEntries: JEntry[] = structuredClone(baseEntries);
+  postEntry(remoteConflictEntries, buildSalesReturnEntry({
+    date: "2027-01-26", warehouseId: "WH-1", partyId: CUSTOMER.id, partyName: CUSTOMER.name,
+    itemCode: "ITM2", itemName: "عصير", unit: "حبة", quantity: 3, unitPrice: 150, unitCost: 100,
+    refundMode: "cash", baseCurrency: "YER", originalEntryId: sale.id, originalEntryNo: sale.no,
+    batchId: "B-GATE", batchNo: "LG", opKey: makeOpKey("retail", "sales_return", "DEV-B-RET"),
+  })!, "JE-RET-B");
+
+  const gate = validateMergeEntriesNoOverReturns(localEntries, remoteConflictEntries);
+  assert.equal(gate.ok, false);
+  if (!gate.ok) {
+    assert.ok(gate.violations.some((v) => v.soldQty === 5 && v.returnedQty === 7 && v.excessQty === 2));
+    assert.match(gate.error, /أُوقف الدمج والرفع قبل الاعتماد/);
+  }
+
+  // Non-conflicting return (Device B returns 1 -> total 5 <= 5) passes pre-commit gate
+  const remoteOkEntries: JEntry[] = structuredClone(baseEntries);
+  postEntry(remoteOkEntries, buildSalesReturnEntry({
+    date: "2027-01-26", warehouseId: "WH-1", partyId: CUSTOMER.id, partyName: CUSTOMER.name,
+    itemCode: "ITM2", itemName: "عصير", unit: "حبة", quantity: 1, unitPrice: 150, unitCost: 100,
+    refundMode: "cash", baseCurrency: "YER", originalEntryId: sale.id, originalEntryNo: sale.no,
+    batchId: "B-GATE", batchNo: "LG", opKey: makeOpKey("retail", "sales_return", "DEV-B-OK"),
+  })!, "JE-RET-B-OK");
+  assert.equal(validateMergeEntriesNoOverReturns(localEntries, remoteOkEntries).ok, true);
+});
+
 
 

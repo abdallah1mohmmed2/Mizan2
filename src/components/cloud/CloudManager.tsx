@@ -45,6 +45,8 @@ import {
   mergeRetailCycleStates,
   readRetailCycleSyncBase,
   saveRetailCycleSyncBase,
+  validateMergeEntriesNoOverReturns,
+  type OverReturnViolation,
 } from "@/lib/retail-supply-engine";
 import type { UserRole } from "@/lib/demo-data";
 
@@ -74,6 +76,7 @@ export function CloudManager() {
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
+  const [overReturnViolations, setOverReturnViolations] = useState<OverReturnViolation[]>([]);
 
   // Member invite state
   const [memberUid, setMemberUid] = useState("");
@@ -228,6 +231,16 @@ export function CloudManager() {
         ]);
         return;
       }
+      const localOverReturns = detectOverReturnedSales(localSnap.entries);
+      if (localOverReturns.length > 0) {
+        const first = localOverReturns[0];
+        const msg = `أُوقف الرفع إلى السحابة قبل الاعتماد: تم رصد ${localOverReturns.length} مرتجع مبيعات زائد عن الكمية المباعة (أبرزها الفاتورة #${first.originalEntryNo} للصنف ${first.itemCode}: مباع ${first.soldQty} ومرتجع ${first.returnedQty}). عالج المرتجع الزائد أولاً.`;
+        setOverReturnViolations(localOverReturns);
+        setErrors([msg]);
+        toast("error", "تم إيقاف الرفع بسبب مرتجعات زائدة", msg);
+        return;
+      }
+      setOverReturnViolations([]);
       const pushed = await pushSnapshotToWorkspace({
         user,
         workspaceId: workspace.id,
@@ -269,6 +282,19 @@ export function CloudManager() {
     try {
       const localSnap = getCurrentSnapshot();
       const pulled = await pullSnapshotFromWorkspace(workspace.id);
+
+      // PRE-COMMIT GATE: Detect over-returned / duplicate sales across BOTH devices
+      // BEFORE applying the merged snapshot locally or pushing anything to the cloud.
+      const returnGate = validateMergeEntriesNoOverReturns(localSnap.entries, pulled.snapshot.entries);
+      if (!returnGate.ok) {
+        setOverReturnViolations(returnGate.violations);
+        setErrors([returnGate.error]);
+        setSyncWarning(null);
+        toast("error", "أُوقف الدمج والرفع — تعارض مرتجعات زائدة", returnGate.error);
+        return;
+      }
+      setOverReturnViolations([]);
+
       const baseRc = readRetailCycleSyncBase(activeCompanyId, workspace.id);
       const baseSnap = baseRc ? { ...localSnap, retailCycle: baseRc } : null;
       const mergedSnap = mergeSnapshotsForRetailSync(
@@ -304,19 +330,8 @@ export function CloudManager() {
         syncedAt: new Date().toISOString(),
         hasRetailBase: savedBase,
       });
-      const combinedEntriesMap = new Map(pulled.snapshot.entries.map((e) => [e.opKey || e.id, e]));
-      for (const e of localSnap.entries) {
-        const key = e.opKey || e.id;
-        if (!combinedEntriesMap.has(key)) combinedEntriesMap.set(key, e);
-      }
-      const overReturns = detectOverReturnedSales(Array.from(combinedEntriesMap.values()));
       await loadWorkspaceDetails(workspace.id);
-      if (overReturns.length > 0) {
-        const first = overReturns[0];
-        const msg = `تم رصد ${overReturns.length} مرتجع مبيعات مكرر/زائد بعد دمج الجهازين (أبرزها الفاتورة #${first.originalEntryNo} للصنف ${first.itemCode}: مباع ${first.soldQty} ومرتجع ${first.returnedQty}). راجع المرتجعات فوراً قبل الاعتماد النهائي.`;
-        setSyncWarning(msg);
-        toast("warn", "تنبيه مرتجعات مكررة بين الجهازين", msg);
-      } else if (baselineMissing) {
+      if (baselineMissing) {
         const msg =
           `تم دمج ورفع الإصدار v${pushed.version} لكن تعذر حفظ نقطة الأساس المحلية؛ المزامنة غير مكتملة بالكامل وستعود المزامنة القادمة للدمج الثنائي المحافظ حتى إعادة الحفظ.`;
         setSyncWarning(msg);
@@ -659,6 +674,50 @@ export function CloudManager() {
                   </span>
                 )}
               </div>
+
+              {overReturnViolations.length > 0 && (
+                <div
+                  role="alert"
+                  data-testid="cloud-over-return-blocker"
+                  className="space-y-2 rounded-lg border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900"
+                >
+                  <div className="flex items-start gap-2 font-bold">
+                    <AlertTriangle size={16} className="mt-0.5 shrink-0 text-rose-600" />
+                    <div>
+                      <div>أُوقف الاعتماد والرفع قبل التعديل: رُصدت مرتجعات مبيعات زائدة أو مكررة ({overReturnViolations.length})</div>
+                      <p className="mt-0.5 font-normal text-rose-800">
+                        لم يتم تطبيق النسخة المدمجة محلياً ولم يُرفع أي تحديث إلى السحابة. اعكس أو عدّل المرتجع الزائد من شاشة المرتجعات أو القيود ثم أعد الدمج.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto rounded border border-rose-200 bg-white">
+                    <table className="w-full min-w-[480px] text-[11px]">
+                      <thead className="bg-rose-100/70 font-bold text-rose-900">
+                        <tr>
+                          <th className="px-2 py-1.5 text-start">الفاتورة</th>
+                          <th className="px-2 py-1.5 text-start">الصنف</th>
+                          <th className="px-2 py-1.5 text-start">الدفعة</th>
+                          <th className="px-2 py-1.5 text-center">المباع</th>
+                          <th className="px-2 py-1.5 text-center">المرتجع</th>
+                          <th className="px-2 py-1.5 text-center">الزيادة</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {overReturnViolations.map((v, i) => (
+                          <tr key={`${v.originalEntryId}-${v.itemCode}-${v.batchId ?? "all"}-${i}`} className="border-t border-rose-100">
+                            <td className="num px-2 py-1 font-semibold">#{v.originalEntryNo}</td>
+                            <td className="px-2 py-1 font-mono" dir="ltr">{v.itemCode}</td>
+                            <td className="px-2 py-1 font-mono" dir="ltr">{v.batchId ?? "إجمالي الفاتورة"}</td>
+                            <td className="num px-2 py-1 text-center">{v.soldQty}</td>
+                            <td className="num px-2 py-1 text-center font-bold text-rose-700">{v.returnedQty}</td>
+                            <td className="num px-2 py-1 text-center font-bold text-rose-700">+{v.excessQty}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               {(syncWarning || (anchor && anchor.workspaceId === workspace.id && anchor.hasRetailBase === false)) && (
                 <div

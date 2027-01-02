@@ -2065,14 +2065,17 @@ export function applyStocktakeToBatches(
   },
 ): ItemBatch[] {
   let next = batches;
+  const reconciledCodes = new Set<string>();
   if (params.reconcileBatchToCounted && params.reconcileBatchToCounted.length > 0) {
-    // Explicit user-approved reconciliation: bring tracked batches EXACTLY to countedQty.
+    // Explicit user-approved reconciliation: bring tracked batches for mismatched items
+    // EXACTLY to countedQty, then continue applying normal shortage/surplus lines for all other items.
     for (const target of params.reconcileBatchToCounted) {
       const code = target.itemCode.trim().toUpperCase();
       const currentBatches = next.filter(
         (b) => b.itemCode.trim().toUpperCase() === code && b.warehouseId === params.warehouseId,
       );
       if (currentBatches.length === 0) continue;
+      reconciledCodes.add(code);
       const curTotal = round2(currentBatches.reduce((s, b) => s + Math.max(0, b.qtyRemaining), 0));
       const desired = round2(Math.max(0, target.countedQty));
       const delta = round2(desired - curTotal);
@@ -2094,12 +2097,12 @@ export function applyStocktakeToBatches(
         });
       }
     }
-    return next;
   }
 
   for (const s of params.shortageLines) {
     if (s.diffQty <= 0.0001) continue;
     const code = s.itemCode.trim().toUpperCase();
+    if (reconciledCodes.has(code)) continue;
     const hasBatches = next.some(
       (b) => b.itemCode.trim().toUpperCase() === code && b.warehouseId === params.warehouseId,
     );
@@ -2116,7 +2119,9 @@ export function applyStocktakeToBatches(
   }
   for (const s of params.surplusLines) {
     if (s.diffQty <= 0.0001) continue;
-    const it = params.items.find((i) => i.code.trim().toUpperCase() === s.itemCode.trim().toUpperCase());
+    const code = s.itemCode.trim().toUpperCase();
+    if (reconciledCodes.has(code)) continue;
+    const it = params.items.find((i) => i.code.trim().toUpperCase() === code);
     next = restoreBatchQty(next, {
       itemCode: s.itemCode,
       warehouseId: params.warehouseId,
@@ -2508,6 +2513,35 @@ export function detectOverReturnedSales(entries: JEntry[]): OverReturnViolation[
     }
   }
   return violations;
+}
+
+/**
+ * Validates deduplicated entries from local and remote devices BEFORE applying
+ * a merge locally or pushing to the cloud, blocking commit on any over-return.
+ */
+export function validateMergeEntriesNoOverReturns(
+  localEntries: JEntry[],
+  remoteEntries: JEntry[],
+):
+  | { ok: true; violations: [] }
+  | { ok: false; violations: OverReturnViolation[]; error: string } {
+  const combined = new Map<string, JEntry>();
+  for (const e of remoteEntries) {
+    combined.set(e.opKey?.trim() || e.id, e);
+  }
+  for (const e of localEntries) {
+    const key = e.opKey?.trim() || e.id;
+    if (!combined.has(key)) combined.set(key, e);
+  }
+  const violations = detectOverReturnedSales(Array.from(combined.values()));
+  if (violations.length === 0) return { ok: true, violations: [] };
+  const first = violations[0];
+  const batchHint = first.batchId ? ` (دفعة ${first.batchId})` : "";
+  return {
+    ok: false,
+    violations,
+    error: `أُوقف الدمج والرفع قبل الاعتماد: تم رصد ${violations.length} مخالفة مرتجعات زائدة/مكررة بين الجهازين (أبرزها الفاتورة #${first.originalEntryNo} للصنف ${first.itemCode}${batchHint}: مباع ${first.soldQty}، مرتجع ${first.returnedQty}، زيادة ${first.excessQty}). عالج/اعكس المرتجع الزائد أولاً ثم أعد الدمج.`,
+  };
 }
 
 /** Lists batch allocations recorded on the original sale entry for a given item. */
