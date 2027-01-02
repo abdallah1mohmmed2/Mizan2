@@ -218,6 +218,19 @@ export async function validateBackupJson(rawText: string): Promise<BackupValidat
   if (!Array.isArray(branches) || branches.some((br) => !br || typeof br.id !== "string" || !br.id || typeof br.code !== "string" || !br.code || typeof br.name !== "string" || !br.name) || new Set(branches.map((br) => br.id)).size !== branches.length || new Set(branches.map((br) => br.code)).size !== branches.length) {
     errors.push("سجل الفروع غير صالح أو يحتوي على أكواد مكررة.");
   }
+  if (snap.retailCycle !== undefined) {
+    const rc = snap.retailCycle as unknown as Record<string, unknown>;
+    const okObj = rc && typeof rc === "object" && !Array.isArray(rc);
+    if (
+      !okObj ||
+      (rc.batches !== undefined && !Array.isArray(rc.batches)) ||
+      (rc.promos !== undefined && !Array.isArray(rc.promos)) ||
+      (rc.purchases !== undefined && !Array.isArray(rc.purchases)) ||
+      (rc.loyaltyAccounts !== undefined && (!rc.loyaltyAccounts || typeof rc.loyaltyAccounts !== "object" || Array.isArray(rc.loyaltyAccounts)))
+    ) {
+      errors.push("سجل دفعات الصلاحية والعروض والولاء داخل النسخة غير صالح.");
+    }
+  }
 
   if (errors.length) return { ok: false, errors };
 

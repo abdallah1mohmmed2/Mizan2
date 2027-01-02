@@ -530,8 +530,10 @@ export function getItemMovements(
       }
 
       if (warehouseFilter && doc.warehouseId !== warehouseFilter) continue;
-      const isIn = doc.kind === "purchase" || doc.kind === "salesReturn" || doc.kind === "stockIn";
-      const isOut = doc.kind === "sale" || doc.kind === "purchaseReturn" || doc.kind === "stockOut";
+      const defaultIn = doc.kind === "purchase" || doc.kind === "salesReturn" || doc.kind === "stockIn";
+      const defaultOut = doc.kind === "sale" || doc.kind === "purchaseReturn" || doc.kind === "stockOut";
+      const isIn = line.direction ? line.direction === "in" : defaultIn;
+      const isOut = line.direction ? line.direction === "out" : defaultOut;
       if (!isIn && !isOut) continue;
 
       rows.push({
@@ -539,7 +541,9 @@ export function getItemMovements(
         entryNo: e.no,
         date: e.date,
         kind: doc.kind,
-        label: `${DOC_KIND_LABEL[doc.kind] ?? doc.kind}${doc.partyName ? ` — ${doc.partyName}` : ""}`,
+        label: line.direction
+          ? `${line.direction === "in" ? "فائض جرد" : "عجز جرد"}${doc.partyName ? ` — ${doc.partyName}` : ""}`
+          : `${DOC_KIND_LABEL[doc.kind] ?? doc.kind}${doc.partyName ? ` — ${doc.partyName}` : ""}`,
         warehouseName: whName(doc.warehouseId),
         qtyIn: isIn ? line.quantity : 0,
         qtyOut: isOut ? line.quantity : 0,

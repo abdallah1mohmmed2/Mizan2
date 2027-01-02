@@ -3,11 +3,12 @@ import test from "node:test";
 import { buildEntry, partyBalances, validateEntry } from "../src/lib/accounting";
 import { buildPosCheckoutPlan } from "../src/lib/batch3-erp";
 import type { Item, JEntry, Party, Warehouse } from "../src/lib/demo-data";
-import { buildTotalBalanceMap, itemWarehouseBalance } from "../src/lib/inventory";
+import { buildTotalBalanceMap, buildWarehouseBalanceMap, itemWarehouseBalance } from "../src/lib/inventory";
 import { parseScaleBarcode } from "../src/lib/retail-food-ops";
 import {
   allocateFefoBatches,
   applyLoyaltyAfterSale,
+  applyStocktakeToBatches,
   buildCustomerSummaryReport,
   buildItemMovementReport,
   buildItemProfitabilityReport,
@@ -18,11 +19,15 @@ import {
   buildSupplierPurchasePlan,
   buildSupplierSummaryReport,
   classifyBatchAlerts,
+  computeFefoCost,
   computeLoyaltyRedemption,
+  computeRemainingReturnableQty,
   deductBatchesFefo,
   deductSpecificBatch,
   evaluateCartPromotions,
+  listOriginalSaleBatches,
   restoreBatchQty,
+  validatePurchaseReturnBatch,
   type ItemBatch,
   type PromoRule,
 } from "../src/lib/retail-supply-engine";
@@ -263,4 +268,252 @@ test("6. Legacy entries without opKey/batches/loyalty keep 100% identical balanc
   assert.equal(buildItemProfitabilityReport([legacySale], ITEMS).totalGrossProfit, 500);
   assert.equal(buildCustomerSummaryReport([legacySale], [CUSTOMER], {}).totalReceivable, 1500);
   assert.equal(buildItemMovementReport([legacySale], ITEMS, WH, "ITM2").slice(-1)[0].runningBalance, 40);
+});
+
+test("7. Buy-X-Get-Y extra_bonus promo deducts paid + free qty from warehouse stock, FEFO batches, and COGS", () => {
+  const promos: PromoRule[] = [
+    { id: "P-BONUS", name: "اشتري 2 واحصل على 1 بونص", active: true, promoType: "buy_x_get_y", bonusMode: "extra_bonus", scope: "item", targetCode: "ITM2", buyX: 2, getY: 1 },
+  ];
+  const evalRes = evaluateCartPromotions([{ itemCode: "ITM2", quantity: 4, unitPrice: 150 }], promos, "2027-01-10");
+  assert.equal(evalRes.totalDiscount, 0);
+  assert.equal(evalRes.totalBonusFreeQty, 2);
+  assert.deepEqual(evalRes.freeQtyByLine, [2]);
+
+  const batches: ItemBatch[] = [
+    { id: "B-1", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "LOT-A", expiryDate: "2027-02-01", receivedDate: "2027-01-01", qtyReceived: 3, qtyRemaining: 3, unitCost: 90 },
+    { id: "B-2", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "LOT-B", expiryDate: "2027-06-01", receivedDate: "2027-01-02", qtyReceived: 10, qtyRemaining: 10, unitCost: 110 },
+  ];
+  const totalDeliveredQty = 4 + evalRes.freeQtyByLine[0];
+  const fefo = allocateFefoBatches(batches, "ITM2", "WH-1", totalDeliveredQty, "2027-01-10");
+  assert.equal(fefo.allocatedQty, 6);
+  const exactCost = computeFefoCost(fefo, ITEMS[1].cost);
+  assert.equal(exactCost, 3 * 90 + 3 * 110); // 600
+
+  // Insufficient stock: only 5 on hand while paid(4) + bonus(2) = 6
+  const lowItems: Item[] = [ITEMS[0], { ...ITEMS[1], stock: 5 }];
+  const blockedPlan = buildPosCheckoutPlan({
+    cart: [{ itemCode: "ITM2", quantity: 4, bonusFreeQty: 2, unitPrice: 150, exactCostTotal: exactCost }],
+    items: lowItems,
+    entries: [],
+    warehouses: WH,
+    warehouseId: "WH-1",
+    discount: 0,
+    taxRate: 0,
+    paymentMode: "cash",
+  });
+  assert.equal(blockedPlan.ok, false);
+
+  const entries: JEntry[] = [];
+  const planRes = buildPosCheckoutPlan({
+    cart: [{
+      itemCode: "ITM2",
+      quantity: 4,
+      bonusFreeQty: 2,
+      unitPrice: 150,
+      exactCostTotal: exactCost,
+      batchAllocations: fefo.allocations.map(({ batchId, batchNo, qty, unitCost }) => ({ batchId, batchNo, qty, unitCost })),
+    }],
+    items: ITEMS,
+    entries,
+    warehouses: WH,
+    warehouseId: "WH-1",
+    discount: 0,
+    taxRate: 0,
+    paymentMode: "cash",
+  });
+  assert.equal(planRes.ok, true);
+  if (!planRes.ok) return;
+  assert.equal(planRes.plan.documentLines[0].quantity, 6);
+  assert.equal(planRes.plan.documentLines[0].costTotal, 600);
+  assert.equal(planRes.plan.total, 600); // customer pays for 4 × 150 only
+
+  postEntry(entries, {
+    date: "2027-01-10", type: "sales", cur: "YER", rate: 1, auto: true, desc: "بيع مع بونص مجاني",
+    lines: planRes.plan.entryLines,
+    document: {
+      kind: "sale", partyId: "", partyName: "عميل نقدي", paidAmount: 600, dueAmount: 0, warehouseId: "WH-1",
+      subtotal: 600, discountTotal: 0, taxRate: 0, taxAmount: 0, lines: planRes.plan.documentLines,
+    },
+  }, "JE-BONUS-1");
+
+  const nextBatches = deductBatchesFefo(batches, fefo.allocations);
+  assert.equal(nextBatches.find((b) => b.id === "B-1")?.qtyRemaining, 0);
+  assert.equal(nextBatches.find((b) => b.id === "B-2")?.qtyRemaining, 7);
+  assert.equal(itemWarehouseBalance(entries, ITEMS, WH, "ITM2", "WH-1"), 44); // 50 - 6
+  assert.equal(glNet(entries, "5101", "dr"), 600);
+  assert.equal(glNet(entries, "1131", "cr"), 600);
+});
+
+test("8. Actual FEFO batch cost drives COGS (5101/1131) and reconciles exactly with item profitability report", () => {
+  const catalogItems: Item[] = [
+    { code: "MILK", name: "حليب طازج", unit: "علبة", cost: 100, price: 200, stock: 10, reorder: 2, sold: 0, prevSold: 0, active: true },
+  ];
+  const batches: ItemBatch[] = [
+    { id: "BA", itemCode: "MILK", warehouseId: "WH-1", batchNo: "LOT-A", expiryDate: "2027-01-15", receivedDate: "2027-01-01", qtyReceived: 4, qtyRemaining: 4, unitCost: 80 },
+    { id: "BB", itemCode: "MILK", warehouseId: "WH-1", batchNo: "LOT-B", expiryDate: "2027-03-15", receivedDate: "2027-01-02", qtyReceived: 6, qtyRemaining: 6, unitCost: 120 },
+  ];
+  const fefo = allocateFefoBatches(batches, "MILK", "WH-1", 6, "2027-01-10");
+  const exactCost = computeFefoCost(fefo, 100);
+  assert.equal(exactCost, 4 * 80 + 2 * 120); // 560, NOT catalog 600
+
+  const entries: JEntry[] = [];
+  const planRes = buildPosCheckoutPlan({
+    cart: [{
+      itemCode: "MILK",
+      quantity: 6,
+      unitPrice: 200,
+      exactCostTotal: exactCost,
+      batchAllocations: fefo.allocations.map(({ batchId, batchNo, qty, unitCost }) => ({ batchId, batchNo, qty, unitCost })),
+    }],
+    items: catalogItems,
+    entries,
+    warehouses: WH,
+    warehouseId: "WH-1",
+    discount: 0,
+    taxRate: 0,
+    paymentMode: "cash",
+  });
+  assert.equal(planRes.ok, true);
+  if (!planRes.ok) return;
+
+  postEntry(entries, {
+    date: "2027-01-10", type: "sales", cur: "YER", rate: 1, auto: true, desc: "بيع بتكلفة FEFO الفعلية",
+    lines: planRes.plan.entryLines,
+    document: {
+      kind: "sale", partyId: "", partyName: "عميل نقدي", paidAmount: 1200, dueAmount: 0, warehouseId: "WH-1",
+      subtotal: 1200, discountTotal: 0, taxRate: 0, taxAmount: 0, lines: planRes.plan.documentLines,
+    },
+  }, "JE-FEFO-COST");
+
+  assert.equal(glNet(entries, "5101", "dr"), 560);
+  assert.equal(glNet(entries, "1131", "cr"), 560);
+  const prof = buildItemProfitabilityReport(entries, catalogItems);
+  assert.equal(prof.totalCogs, 560);
+  assert.equal(prof.totalGrossProfit, 640);
+  assert.equal(prof.totalCogs, glNet(entries, "5101", "dr"));
+});
+
+test("9. Sales return links to original sale invoice + batch, restores exact batch/cost, and blocks over-return", () => {
+  const entries: JEntry[] = [];
+  let batches: ItemBatch[] = [
+    { id: "B-EARLY", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "EARLY", expiryDate: "2027-02-01", receivedDate: "2027-01-01", qtyReceived: 5, qtyRemaining: 0, unitCost: 85 },
+    { id: "B-LATE", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "LATE", expiryDate: "2027-09-01", receivedDate: "2027-01-02", qtyReceived: 10, qtyRemaining: 10, unitCost: 120 },
+  ];
+  const sale = postEntry(entries, {
+    date: "2027-01-10", type: "sales", cur: "YER", rate: 1, auto: true, desc: "بيع أصلي",
+    lines: [
+      { acc: "1121", dr: 750, cr: 0, party: CUSTOMER.id, memo: "مبيعات آجلة" },
+      { acc: "4101", dr: 0, cr: 750, memo: "مبيعات" },
+      { acc: "5101", dr: 425, cr: 0, memo: "تكلفة" },
+      { acc: "1131", dr: 0, cr: 425, memo: "مخزون" },
+    ],
+    document: {
+      kind: "sale", partyId: CUSTOMER.id, partyName: CUSTOMER.name, paidAmount: 0, dueAmount: 750, warehouseId: "WH-1",
+      subtotal: 750, discountTotal: 0, taxRate: 0, taxAmount: 0,
+      lines: [{
+        itemCode: "ITM2", itemName: ITEMS[1].name, unit: "حبة", quantity: 5, unitPrice: 150, lineTotal: 750, costTotal: 425,
+        batchAllocations: [{ batchId: "B-EARLY", batchNo: "EARLY", qty: 5, unitCost: 85 }],
+      }],
+    },
+  }, "JE-ORIG-SALE");
+
+  const origBatches = listOriginalSaleBatches(sale, "ITM2");
+  assert.equal(origBatches.length, 1);
+  assert.equal(origBatches[0].batchId, "B-EARLY");
+  assert.equal(computeRemainingReturnableQty(entries, sale.id, "ITM2"), 5);
+
+  const partial = buildSalesReturnEntry({
+    date: "2027-01-11", warehouseId: "WH-1", partyId: CUSTOMER.id, partyName: CUSTOMER.name,
+    itemCode: "ITM2", itemName: ITEMS[1].name, unit: "حبة", quantity: 2, unitPrice: 150, unitCost: 85,
+    refundMode: "credit", baseCurrency: "YER",
+    originalEntryId: sale.id, originalEntryNo: sale.no, batchId: "B-EARLY", batchNo: "EARLY",
+    remainingReturnableQty: computeRemainingReturnableQty(entries, sale.id, "ITM2"),
+  });
+  assert.ok(partial);
+  postEntry(entries, partial!, "JE-SRET-1");
+  batches = restoreBatchQty(batches, { batchId: "B-EARLY", itemCode: "ITM2", warehouseId: "WH-1", qty: 2, unitCost: 85, date: "2027-01-11", batchNo: "EARLY" });
+  assert.equal(batches.find((b) => b.id === "B-EARLY")?.qtyRemaining, 2);
+  assert.equal(batches.find((b) => b.id === "B-LATE")?.qtyRemaining, 10);
+  assert.equal(glNet(entries, "5101", "dr"), 255); // 425 - 170
+  assert.equal(computeRemainingReturnableQty(entries, sale.id, "ITM2"), 3);
+
+  const overReturn = buildSalesReturnEntry({
+    date: "2027-01-12", warehouseId: "WH-1", partyId: CUSTOMER.id, partyName: CUSTOMER.name,
+    itemCode: "ITM2", itemName: ITEMS[1].name, unit: "حبة", quantity: 4, unitPrice: 150, unitCost: 85,
+    refundMode: "credit", baseCurrency: "YER",
+    originalEntryId: sale.id, originalEntryNo: sale.no, batchId: "B-EARLY", batchNo: "EARLY",
+    remainingReturnableQty: computeRemainingReturnableQty(entries, sale.id, "ITM2"),
+  });
+  assert.equal(overReturn, null);
+});
+
+test("10. Purchase return requires explicit batch selection and checks remaining qty before deducting only chosen batch", () => {
+  const batches: ItemBatch[] = [
+    { id: "B1", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "LOT-1", expiryDate: "2027-02-01", receivedDate: "2027-01-01", qtyReceived: 5, qtyRemaining: 5, unitCost: 90 },
+    { id: "B2", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "LOT-2", expiryDate: "2027-08-01", receivedDate: "2027-01-02", qtyReceived: 8, qtyRemaining: 8, unitCost: 110 },
+  ];
+
+  const missingBatch = validatePurchaseReturnBatch(batches, { itemCode: "ITM2", warehouseId: "WH-1", qty: 2 });
+  assert.equal(missingBatch.ok, false);
+
+  const overQty = validatePurchaseReturnBatch(batches, { itemCode: "ITM2", warehouseId: "WH-1", batchId: "B1", qty: 6 });
+  assert.equal(overQty.ok, false);
+
+  const validPick = validatePurchaseReturnBatch(batches, { itemCode: "ITM2", warehouseId: "WH-1", batchId: "B2", qty: 3 });
+  assert.equal(validPick.ok, true);
+  if (!validPick.ok || !validPick.batch) return;
+  const after = deductSpecificBatch(batches, validPick.batch.id, 3);
+  assert.equal(after.find((b) => b.id === "B1")?.qtyRemaining, 5); // untouched
+  assert.equal(after.find((b) => b.id === "B2")?.qtyRemaining, 5); // deducted only from chosen batch
+});
+
+test("11. Combined atomic stocktake posts ONE balanced entry for shortage + surplus and syncs expired/active batches", () => {
+  const entries: JEntry[] = [];
+  const batches: ItemBatch[] = [
+    { id: "B-EXP", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "OLD", expiryDate: "2026-12-01", receivedDate: "2026-10-01", qtyReceived: 2, qtyRemaining: 2, unitCost: 100 },
+    { id: "B-OK", itemCode: "ITM2", warehouseId: "WH-1", batchNo: "NEW", expiryDate: "2027-08-01", receivedDate: "2027-01-01", qtyReceived: 48, qtyRemaining: 48, unitCost: 100 },
+  ];
+  const stk = buildStocktakeVarianceEntries({
+    date: "2027-01-15", warehouseId: "WH-1", baseCurrency: "YER", opKeyPrefix: "STK-ATOM",
+    lines: [
+      { itemCode: "ITM2", itemName: ITEMS[1].name, unit: "حبة", systemQty: 50, countedQty: 45, unitCost: 100 },
+      { itemCode: "ITM1", itemName: ITEMS[0].name, unit: "علبة", systemQty: 0, countedQty: 3, unitCost: 400 },
+    ],
+  });
+  assert.ok(stk.combinedEntry);
+  assert.equal(stk.combinedEntry!.lines.length, 4);
+  postEntry(entries, stk.combinedEntry!, "JE-STK-ATOM");
+  assert.equal(entries.length, 1); // single atomic entry!
+  assert.equal(glNet(entries, "5210", "dr"), 500);
+  assert.equal(glNet(entries, "4202", "cr"), 1200);
+  assert.equal(glNet(entries, "1131", "dr"), 700); // 1200 - 500
+
+  const whMap = buildWarehouseBalanceMap(entries, ITEMS, WH, "WH-1");
+  assert.equal(whMap.get("ITM2"), 45);
+  assert.equal(whMap.get("ITM1"), 3);
+
+  const movItm2 = buildItemMovementReport(entries, ITEMS, WH, "ITM2", "WH-1");
+  assert.equal(movItm2.slice(-1)[0].runningBalance, 45);
+  assert.equal(movItm2.slice(-1)[0].label, "عجز جرد");
+
+  const movItm1 = buildItemMovementReport(entries, ITEMS, WH, "ITM1", "WH-1");
+  assert.equal(movItm1.slice(-1)[0].runningBalance, 3);
+  assert.equal(movItm1.slice(-1)[0].label, "فائض جرد");
+
+  const nextBatches = applyStocktakeToBatches(batches, {
+    warehouseId: "WH-1", date: "2027-01-15",
+    shortageLines: stk.shortageLines, surplusLines: stk.surplusLines, items: ITEMS,
+  });
+  // Shortage of 5 reduces active lot first (48 -> 43); if more than active, expired lot is reduced too (allowExpired: true)
+  const totalItm2Rem = nextBatches.filter((b) => b.itemCode === "ITM2").reduce((s, b) => s + b.qtyRemaining, 0);
+  assert.equal(totalItm2Rem, 45);
+  const totalItm1Rem = nextBatches.filter((b) => b.itemCode === "ITM1").reduce((s, b) => s + b.qtyRemaining, 0);
+  assert.equal(totalItm1Rem, 3);
+
+  // Explicit expired-only shortage check
+  const expOnlyAfter = applyStocktakeToBatches([batches[0]], {
+    warehouseId: "WH-1", date: "2027-01-15",
+    shortageLines: [{ itemCode: "ITM2", diffQty: 2 }], surplusLines: [], items: ITEMS,
+  });
+  assert.equal(expOnlyAfter[0].qtyRemaining, 0);
 });

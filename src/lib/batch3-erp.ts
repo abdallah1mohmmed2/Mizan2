@@ -27,6 +27,12 @@ export interface PosCartItem {
   quantity: number;
   unitPrice: number;
   lineDiscount?: number;
+  /** Optional bonus free quantity (in base unit) delivered on top of billed quantity. */
+  bonusFreeQty?: number;
+  /** Optional exact COGS total computed from FEFO batch allocations for the full delivered quantity. */
+  exactCostTotal?: number;
+  /** Optional FEFO batch allocation breakdown persisted on the invoice document line for return traceability. */
+  batchAllocations?: { batchId: string; batchNo: string; qty: number; unitCost: number }[];
   displayUnit?: string;
   unitFactor?: number;
   displayQty?: number;
@@ -56,6 +62,7 @@ export interface PosCheckoutPlan {
     unitPrice: number;
     lineTotal: number;
     costTotal: number;
+    batchAllocations?: { batchId: string; batchNo: string; qty: number; unitCost: number }[];
     displayUnit?: string;
     unitFactor?: number;
     displayQty?: number;
@@ -100,19 +107,25 @@ export function buildPosCheckoutPlan(input: {
     const factor = row.unitFactor && row.unitFactor > 0 ? row.unitFactor : 1;
     const isAlt = factor !== 1 && row.displayQty !== undefined;
     const displayQty = isAlt ? row.displayQty! : row.quantity;
-    const baseQty = isAlt ? round2(displayQty * factor) : row.quantity;
+    const paidBaseQty = isAlt ? round2(displayQty * factor) : row.quantity;
+    const bonusFreeQty = round2(Math.max(0, row.bonusFreeQty ?? 0));
+    const baseQty = round2(paidBaseQty + bonusFreeQty);
     if (!Number.isFinite(baseQty) || baseQty <= 0) return { ok: false, error: `كمية الصنف «${item.name}» غير صالحة.` };
     const lineDisc = round2(Math.max(0, row.lineDiscount ?? 0));
     const nextQty = round2((requestedByCode.get(item.code) ?? 0) + baseQty);
     requestedByCode.set(item.code, nextQty);
     const available = itemWarehouseBalance(input.entries, input.items, input.warehouses, item.code, input.warehouseId);
     if (!input.allowZeroStock && nextQty > available + 0.0001) {
-      return { ok: false, error: `الرصيد المتاح للصنف «${item.name}» في المستودع (${available}) لا يكفي للكمية المطلوبة (${nextQty}).` };
+      return { ok: false, error: `الرصيد المتاح للصنف «${item.name}» في المستودع (${available}) لا يكفي للكمية المطلوبة (${nextQty}${bonusFreeQty > 0 ? ` شاملة ${bonusFreeQty} مجانية` : ""}).` };
     }
     const grossLine = round2(displayQty * row.unitPrice);
     if (lineDisc > grossLine) return { ok: false, error: `خصم السطر للصنف «${item.name}» يتجاوز قيمة السطر.` };
     const lineTotal = round2(grossLine - lineDisc);
-    const lineCost = input.allowZeroStock && available < nextQty ? 0 : round2(baseQty * item.cost);
+    const fallbackCost = input.allowZeroStock && available < nextQty ? 0 : round2(baseQty * item.cost);
+    const lineCost =
+      row.exactCostTotal !== undefined && Number.isFinite(row.exactCostTotal) && row.exactCostTotal >= 0
+        ? round2(row.exactCostTotal)
+        : fallbackCost;
     subtotal = round2(subtotal + grossLine);
     lineDiscountsTotal = round2(lineDiscountsTotal + lineDisc);
     costTotal = round2(costTotal + lineCost);
@@ -124,6 +137,7 @@ export function buildPosCheckoutPlan(input: {
       unitPrice: isAlt ? round2(row.unitPrice / factor) : row.unitPrice,
       lineTotal,
       costTotal: lineCost,
+      ...(row.batchAllocations && row.batchAllocations.length > 0 ? { batchAllocations: row.batchAllocations } : {}),
       ...(isAlt ? { displayUnit: row.displayUnit ?? item.unit, unitFactor: factor, displayQty } : {}),
     });
   }

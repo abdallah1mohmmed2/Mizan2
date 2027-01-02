@@ -159,6 +159,13 @@ export interface SourceDocumentLine {
   costTotal?: number;
   discount?: number;
   isFree?: boolean;
+  /** Optional explicit direction for mixed atomic adjustment entries (e.g. combined stocktake). */
+  direction?: "in" | "out";
+  /** Optional batch traceability for sales returns, purchase returns, and spoilage. */
+  batchId?: string;
+  batchNo?: string;
+  /** Optional FEFO batch allocation breakdown used to compute exact COGS and link sales returns. */
+  batchAllocations?: { batchId: string; batchNo: string; qty: number; unitCost: number }[];
   displayUnit?: string;
   unitFactor?: number;
   displayQty?: number;
@@ -173,6 +180,9 @@ export interface SourceDocument {
   settlementAccount?: string;
   warehouseId?: string;
   originalEntryId?: string;
+  originalEntryNo?: string;
+  batchId?: string;
+  batchNo?: string;
   allocatedAmount?: number;
   fromWarehouseId?: string;
   toWarehouseId?: string;

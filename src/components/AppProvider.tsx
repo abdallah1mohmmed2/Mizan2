@@ -25,6 +25,7 @@ import {
 } from "@/lib/activity-isolation";
 import { loadUiMode, saveUiMode, type UiMode } from "@/lib/ui-visibility";
 import { loadAllItemMeta } from "@/lib/items-pos-store";
+import { loadRetailCycleStateSafe, saveRetailCycleStateChecked } from "@/lib/retail-supply-engine";
 
 import type { InvoicePreset } from "@/lib/quick-forms-store";
 import type { VoucherPreset } from "@/lib/voucher-utils";
@@ -1580,26 +1581,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [storageReady, storageError, company, branches, rates, items, parties, accounts, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders, localUsers, displayCur, getLedgerBaseCurrency, commitEntries]);
 
-  const getCurrentSnapshot: Ctx["getCurrentSnapshot"] = useCallback(() => ({
-    schemaVersion: 9,
-    company,
-    branches,
-    accounts,
-    parties,
-    items,
-    warehouses,
-    costCenters,
-    fixedAssets,
-    employees,
-    payrollRuns,
-    posShifts,
-    boms,
-    productionOrders,
-    localUsers,
-    entries: entriesRef.current,
-    rates,
-    displayCur,
-  }), [company, branches, accounts, parties, items, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders, localUsers, rates, displayCur]);
+  const getCurrentSnapshot: Ctx["getCurrentSnapshot"] = useCallback(() => {
+    const retailCheck = loadRetailCycleStateSafe(activeCompanyIdRef.current);
+    return {
+      schemaVersion: 9,
+      company,
+      branches,
+      accounts,
+      parties,
+      items,
+      warehouses,
+      costCenters,
+      fixedAssets,
+      employees,
+      payrollRuns,
+      posShifts,
+      boms,
+      productionOrders,
+      localUsers,
+      ...(retailCheck.status === "ok" || retailCheck.status === "recovered_backup"
+        ? { retailCycle: retailCheck.state }
+        : {}),
+      entries: entriesRef.current,
+      rates,
+      displayCur,
+    };
+  }, [company, branches, accounts, parties, items, warehouses, costCenters, fixedAssets, employees, payrollRuns, posShifts, boms, productionOrders, localUsers, rates, displayCur]);
 
   const addBranch: Ctx["addBranch"] = useCallback((input) => {
     if (migrationLock.current) return { ok: false, error: "عمليات الكتابة موقوفة أثناء الترحيل." };
@@ -1807,11 +1814,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         boms: nextBoms,
         productionOrders: nextProductionOrders,
         localUsers: nextLocalUsers,
+        ...(snapshot.retailCycle ? { retailCycle: snapshot.retailCycle } : {}),
         entries: snapshot.entries,
         rates: snapshot.rates,
         displayCur: snapshot.displayCur,
       };
       const newRevision = await restoreSnapshotAtomically(normalized, "pre-restore", activeCompanyIdRef.current);
+      if (snapshot.retailCycle) {
+        saveRetailCycleStateChecked(activeCompanyIdRef.current, snapshot.retailCycle, { forceRecover: true });
+      }
       snapshotRevisionRef.current = newRevision;
       skipNextAutoSave.current = true;
       registerAccounts(nextAccounts);

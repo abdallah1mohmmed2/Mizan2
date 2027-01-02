@@ -170,3 +170,51 @@ export function detectSyncConflict(params: {
 export function isValidCurCode(cur: unknown): cur is CurCode {
   return cur === "YER" || cur === "SAR" || cur === "USD";
 }
+
+export interface RetailCycleSyncCounts {
+  batches: number;
+  promos: number;
+  loyaltyAccounts: number;
+  purchases: number;
+  revision: number;
+}
+
+export function extractRetailCycleCounts(
+  snapshot: Pick<LocalSnapshot, "retailCycle"> | null | undefined,
+): RetailCycleSyncCounts {
+  const rc = snapshot?.retailCycle;
+  return {
+    batches: rc?.batches?.length ?? 0,
+    promos: rc?.promos?.length ?? 0,
+    loyaltyAccounts: rc?.loyaltyAccounts ? Object.keys(rc.loyaltyAccounts).length : 0,
+    purchases: rc?.purchases?.length ?? 0,
+    revision: rc?.revision ?? 0,
+  };
+}
+
+/**
+ * Produces a merged snapshot combining local and remote retailCycle (batches,
+ * promos, loyalty accounts, purchases) safely without overwriting newer remote
+ * updates or resurrecting sold batch quantities.
+ */
+export function mergeSnapshotsForRetailSync(
+  localSnapshot: Omit<LocalSnapshot, "updatedAt">,
+  remoteSnapshot: Omit<LocalSnapshot, "updatedAt">,
+  baseSnapshot?: Omit<LocalSnapshot, "updatedAt"> | null,
+  mergeFn?: (
+    local: NonNullable<LocalSnapshot["retailCycle"]>,
+    remote: NonNullable<LocalSnapshot["retailCycle"]>,
+    base?: NonNullable<LocalSnapshot["retailCycle"]> | null,
+  ) => NonNullable<LocalSnapshot["retailCycle"]>,
+): Omit<LocalSnapshot, "updatedAt"> {
+  const localRc = localSnapshot.retailCycle;
+  const remoteRc = remoteSnapshot.retailCycle;
+  if (!localRc && !remoteRc) return remoteSnapshot;
+  if (localRc && !remoteRc) return { ...remoteSnapshot, retailCycle: localRc };
+  if (!localRc && remoteRc) return remoteSnapshot;
+  const mergedRc = mergeFn
+    ? mergeFn(localRc!, remoteRc!, baseSnapshot?.retailCycle ?? null)
+    : remoteRc!;
+  return { ...remoteSnapshot, retailCycle: mergedRc };
+}
+

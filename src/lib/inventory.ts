@@ -42,9 +42,12 @@ export function itemWarehouseBalance(
       }
       continue;
     }
-    if (entry.document.warehouseId !== warehouseId || !direction) continue;
+    if (entry.document.warehouseId !== warehouseId) continue;
     for (const line of entry.document.lines) {
-      if (line.itemCode === itemCode) balance += direction * line.quantity;
+      if (line.itemCode !== itemCode) continue;
+      const lineDir = line.direction === "in" ? 1 : line.direction === "out" ? -1 : direction;
+      if (!lineDir) continue;
+      balance += lineDir * line.quantity;
     }
   }
   return round2(balance);
@@ -184,10 +187,12 @@ export function buildWarehouseBalanceMap(
         : kind === "sale" || kind === "purchaseReturn" || kind === "stockOut"
           ? -1
           : 0;
-    if (entry.document.warehouseId !== warehouseId || !direction) continue;
+    if (entry.document.warehouseId !== warehouseId) continue;
     for (const line of entry.document.lines) {
       if (!map.has(line.itemCode)) continue;
-      map.set(line.itemCode, (map.get(line.itemCode) ?? 0) + direction * line.quantity);
+      const lineDir = line.direction === "in" ? 1 : line.direction === "out" ? -1 : direction;
+      if (!lineDir) continue;
+      map.set(line.itemCode, (map.get(line.itemCode) ?? 0) + lineDir * line.quantity);
     }
   }
   for (const [code, val] of map.entries()) map.set(code, round2(val));
@@ -211,10 +216,12 @@ export function buildTotalBalanceMap(
         : kind === "sale" || kind === "purchaseReturn" || kind === "stockOut"
           ? -1
           : 0;
-    if (!direction || !warehouses.some((w) => w.id === entry.document?.warehouseId)) continue;
+    if (!warehouses.some((w) => w.id === entry.document?.warehouseId)) continue;
     for (const line of entry.document.lines) {
       if (!total.has(line.itemCode)) continue;
-      total.set(line.itemCode, (total.get(line.itemCode) ?? 0) + direction * line.quantity);
+      const lineDir = line.direction === "in" ? 1 : line.direction === "out" ? -1 : direction;
+      if (!lineDir) continue;
+      total.set(line.itemCode, (total.get(line.itemCode) ?? 0) + lineDir * line.quantity);
     }
   }
   for (const [code, val] of total.entries()) total.set(code, round2(val));

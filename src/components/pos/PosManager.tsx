@@ -32,11 +32,13 @@ import { computeWeightFromAmount, loadRetailState, parseScaleBarcode } from "@/l
 import {
   allocateFefoBatches,
   applyLoyaltyAfterSale,
+  computeFefoCost,
   computeLoyaltyRedemption,
   deductBatchesFefo,
   evaluateCartPromotions,
-  loadRetailCycleState,
-  saveRetailCycleState,
+  loadRetailCycleStateSafe,
+  mergeRetailCycleStates,
+  saveRetailCycleStateChecked,
   type FefoAllocationItem,
   type RetailCycleState,
 } from "@/lib/retail-supply-engine";
@@ -129,7 +131,7 @@ export function PosManager() {
   const [parked, setParked] = useState<ParkedCart[]>(() => loadParkedCarts(activeCompanyId, sectionCfg.activityId));
   const [lastReceipt, setLastReceipt] = useState<SavedPosReceipt | null>(() => loadLastPosReceipt(activeCompanyId, sectionCfg.activityId));
   const [quickPinnedCodes, setQuickPinnedCodes] = useState<string[]>(() => loadRetailState(activeCompanyId).quickPinnedCodes);
-  const [retailCycle, setRetailCycle] = useState<RetailCycleState>(() => loadRetailCycleState(activeCompanyId));
+  const [retailCycle, setRetailCycle] = useState<RetailCycleState>(() => loadRetailCycleStateSafe(activeCompanyId).state);
   const [redeemPointsInput, setRedeemPointsInput] = useState("");
   const [allowExpiredSale, setAllowExpiredSale] = useState(false);
 
@@ -184,7 +186,7 @@ export function PosManager() {
       setQuickPinnedCodes(loadRetailState(activeCompanyId).quickPinnedCodes);
     };
     const syncCycle = () => {
-      setRetailCycle(loadRetailCycleState(activeCompanyId));
+      setRetailCycle(loadRetailCycleStateSafe(activeCompanyId).state);
     };
     const t = window.setTimeout(() => {
       syncMeta();
@@ -457,6 +459,10 @@ export function PosManager() {
     [cart, itemMeta, retailCycle.promos, saleDate],
   );
   const promoDiscount = evaluatedPromos.totalDiscount;
+  const bonusBaseQtyByIdx = useMemo(
+    () => cart.map((r, idx) => round2((evaluatedPromos.freeQtyByLine[idx] ?? 0) * r.unitFactor)),
+    [cart, evaluatedPromos.freeQtyByLine],
+  );
   const selectedLoyaltyAcc = partyId ? retailCycle.loyaltyAccounts[partyId] : undefined;
   const maxLoyaltyDisc = round2(Math.max(0, subtotal - lineDiscTotal - discVal - promoDiscount));
   const loyaltyRedeem = useMemo(
@@ -475,17 +481,25 @@ export function PosManager() {
   );
   const fefoByIdx = useMemo(() => {
     const whId = activeShift?.warehouseId ?? "";
-    return cart.map((r) =>
+    return cart.map((r, idx) =>
       allocateFefoBatches(
         retailCycle.batches,
         r.itemCode,
         whId,
-        round2(r.quantity * r.unitFactor),
+        round2(r.quantity * r.unitFactor + (bonusBaseQtyByIdx[idx] ?? 0)),
         saleDate,
         { allowExpired: allowExpiredSale },
       ),
     );
-  }, [activeShift?.warehouseId, allowExpiredSale, cart, retailCycle.batches, saleDate]);
+  }, [activeShift?.warehouseId, allowExpiredSale, bonusBaseQtyByIdx, cart, retailCycle.batches, saleDate]);
+  const fefoCostByIdx = useMemo(
+    () =>
+      cart.map((r, idx) => {
+        const it = items.find((i) => i.code === r.itemCode);
+        return computeFefoCost(fefoByIdx[idx], it?.cost ?? 0);
+      }),
+    [cart, fefoByIdx, items],
+  );
   const hasExpiredBlock = fefoByIdx.some((f) => f.blockedByExpiry);
   const tradeInVal = isTechSerialSector ? Math.max(0, round2(Number(tradeInAmount) || 0)) : 0;
   const exchangeVal = isFashionSector ? Math.max(0, round2(Number(exchangeCredit) || 0)) : 0;
@@ -688,9 +702,17 @@ export function PosManager() {
     });
     const res = checkoutPos({
       shiftId: activeShift?.id,
-      cart: cart.map((r) => ({
+      cart: cart.map((r, idx) => ({
         itemCode: r.itemCode,
         quantity: round2(r.quantity * r.unitFactor),
+        bonusFreeQty: bonusBaseQtyByIdx[idx] || undefined,
+        exactCostTotal: fefoCostByIdx[idx],
+        batchAllocations: fefoByIdx[idx]?.allocations.map(({ batchId, batchNo, qty, unitCost }) => ({
+          batchId,
+          batchNo,
+          qty,
+          unitCost,
+        })),
         unitPrice: r.unitPrice,
         lineDiscount: r.lineDiscount,
         displayUnit: r.unit,
@@ -749,6 +771,7 @@ export function PosManager() {
       orderNote: [
         effCartNote.trim(),
         promoDiscount > 0 ? `خصم عروض تلقائي: −${money(promoDiscount)}` : "",
+        evaluatedPromos.totalBonusFreeQty > 0 ? `بونص مجاني مخصوم من المخزون: ${evaluatedPromos.totalBonusFreeQty}` : "",
         loyaltyRedeem.pointsToRedeem > 0 ? `استبدال ${loyaltyRedeem.pointsToRedeem} نقطة ولاء (−${money(loyaltyRedeem.discountAmount)})` : "",
       ].filter(Boolean).join(" • ") || undefined,
       safetyWarnings: isAgriOrExpirySector
@@ -863,7 +886,8 @@ export function PosManager() {
         const shouldUpdateLoyalty = Boolean(partyId && retailCycle.loyaltyConfig.enabled);
         let earnedPts = 0;
         if (allAllocations.length > 0 || shouldUpdateLoyalty) {
-          const freshCycle = loadRetailCycleState(activeCompanyId);
+          const freshLoad = loadRetailCycleStateSafe(activeCompanyId);
+          const freshCycle = freshLoad.state;
           const nextBatches = allAllocations.length > 0
             ? deductBatchesFefo(freshCycle.batches, allAllocations)
             : freshCycle.batches;
@@ -887,9 +911,27 @@ export function PosManager() {
             batches: nextBatches,
             loyaltyAccounts: nextLoyalty,
           };
-          setRetailCycle(nextCycle);
-          if (!saveRetailCycleState(activeCompanyId, nextCycle)) {
-            toast("warn", "تم ترحيل القيد، لكن تعذر حفظ تحديث الدفعات/الولاء محلياً", "راجع مساحة التخزين قبل إغلاق الصفحة.");
+          if (freshLoad.status === "corrupt_blocked") {
+            toast("warn", "تم ترحيل الفاتورة، لكن سجل الدفعات/الولاء المحلي تالف", "أُوقفت الكتابة لحماية البيانات القديمة؛ راجع شاشة التجزئة للاستعادة.");
+          } else {
+            const saveRes = saveRetailCycleStateChecked(activeCompanyId, nextCycle, {
+              expectedRevision: freshLoad.status === "ok" ? freshLoad.revision : undefined,
+            });
+            if (saveRes.ok && saveRes.state) {
+              setRetailCycle(saveRes.state);
+            } else if (saveRes.reason === "conflict" && saveRes.latestState) {
+              const merged = mergeRetailCycleStates(nextCycle, saveRes.latestState, freshCycle);
+              const retryRes = saveRetailCycleStateChecked(activeCompanyId, merged, {
+                expectedRevision: saveRes.currentRevision,
+              });
+              if (retryRes.ok && retryRes.state) {
+                setRetailCycle(retryRes.state);
+              } else {
+                toast("warn", "تم ترحيل الفاتورة، وتعذر دمج تحديث الدفعات/الولاء المتزامن", "افتح شاشة التجزئة للتحقق من الرصيد.");
+              }
+            } else {
+              toast("warn", "تم ترحيل القيد، لكن تعذر حفظ تحديث الدفعات/الولاء محلياً", saveRes.error ?? "راجع مساحة التخزين قبل إغلاق الصفحة.");
+            }
           }
           if (earnedPts > 0 && cust) {
             toast("info", `تم إضافة ${earnedPts} نقطة ولاء`, `للعميل «${cust.name}»`);
@@ -918,9 +960,9 @@ export function PosManager() {
       );
   }, [
     accounts, activeCompanyId, activeShift?.cashAccount, activeShift?.id, addAccountsBatch, allowExpiredSale, boms,
-    businessProfile.id, cart, categoryFundMap, checkoutPos, company.baseCurrency, company.name,
+    bonusBaseQtyByIdx, businessProfile.id, cart, categoryFundMap, checkoutPos, company.baseCurrency, company.name,
     company.taxNumber, custBalances, effCartNote, effOrderRef, effPriceTier, effOrderType, effectiveInvoiceDisc,
-    fefoByIdx, isAgriOrExpirySector, isFashionSector, isFurnitureSector, isHospitalitySector, isTechSerialSector, itemMeta, items, lineDiscTotal,
+    evaluatedPromos.totalBonusFreeQty, fefoByIdx, fefoCostByIdx, isAgriOrExpirySector, isFashionSector, isFurnitureSector, isHospitalitySector, isTechSerialSector, itemMeta, items, lineDiscTotal,
     loyaltyRedeem, money, overrideLimit,
     exchangeLabel, exchangeVal, promoDiscount, redeemPointsInput, retailCycle.loyaltyConfig.enabled,
     paidInput, parties, partyId, patchOrderCtx, paymentMode, printPrefs.belowCostRule, saleDate,
@@ -1413,14 +1455,14 @@ export function PosManager() {
                       );
                     })()}
                     {(() => {
-                      const promoHit = evaluatedPromos.appliedLines.find((p) => p.itemCode === r.itemCode);
+                      const promoHit = evaluatedPromos.appliedLines.find((p) => p.lineIndex === idx);
                       const fefo = fefoByIdx[idx];
                       if (!promoHit && (!fefo || (fefo.allocations.length === 0 && !fefo.blockedByExpiry))) return null;
                       return (
                         <div className="flex flex-wrap gap-1 pt-0.5 text-[10px] font-bold">
                           {promoHit && (
                             <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700 border border-emerald-200">
-                              عرض: {promoHit.promoName} (−{money(promoHit.discount)})
+                              عرض: {promoHit.promoName} ({promoHit.bonusFreeQty > 0 ? `+${promoHit.bonusFreeQty} مجاناً` : `−${money(promoHit.discount)}`})
                             </span>
                           )}
                           {fefo?.blockedByExpiry && (
@@ -1604,6 +1646,7 @@ export function PosManager() {
             <div className="space-y-1 rounded-lg bg-navy-50/70 p-2.5 text-sm">
               {(discVal + lineDiscTotal) > 0 && <div className="flex justify-between text-xs text-bad"><span>الخصم:</span><b className="num">−{money(discVal + lineDiscTotal)}</b></div>}
               {promoDiscount > 0 && <div className="flex justify-between text-xs text-emerald-700"><span>خصم العروض التلقائي:</span><b className="num">−{money(promoDiscount)}</b></div>}
+              {evaluatedPromos.totalBonusFreeQty > 0 && <div className="flex justify-between text-xs text-emerald-700"><span>كمية مجانية (مخصومة من المخزون والدفعات):</span><b className="num">+{evaluatedPromos.totalBonusFreeQty}</b></div>}
               {loyaltyRedeem.discountAmount > 0 && <div className="flex justify-between text-xs text-emerald-700"><span>استبدال نقاط الولاء ({loyaltyRedeem.pointsToRedeem}):</span><b className="num">−{money(loyaltyRedeem.discountAmount)}</b></div>}
               {tradeInVal > 0 && <div className="flex justify-between text-xs text-amber-700"><span>خصم مستعمل (Trade-in):</span><b className="num">−{money(tradeInVal)}</b></div>}
               {exchangeVal > 0 && <div className="flex justify-between text-xs text-purple-700"><span>قيمة الاستبدال ({exchangeLabel || "مرتجع"}):</span><b className="num">−{money(exchangeVal)}</b></div>}

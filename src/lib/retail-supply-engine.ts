@@ -8,9 +8,28 @@ import { computeLoyaltyPoints, computePromoDiscount } from "./retail-food-ops";
 // =============================================================================
 
 export const RETAIL_CYCLE_STORAGE_PREFIX = "mizan-retail-cycle:";
+export const RETAIL_CYCLE_BACKUP_PREFIX = "mizan-retail-cycle-backup:";
+export const RETAIL_CYCLE_CORRUPT_PREFIX = "mizan-retail-cycle-corrupt:";
+const RETAIL_DEVICE_ID_KEY = "mizan-device-id";
+
+export interface RetailStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+  readonly length?: number;
+  key?(index: number): string | null;
+}
 
 export function retailCycleStorageKey(scopeId: string): string {
   return `${RETAIL_CYCLE_STORAGE_PREFIX}${scopeId}`;
+}
+
+export function retailCycleBackupKey(scopeId: string): string {
+  return `${RETAIL_CYCLE_BACKUP_PREFIX}${scopeId}`;
+}
+
+export function retailCycleCorruptPrefix(scopeId: string): string {
+  return `${RETAIL_CYCLE_CORRUPT_PREFIX}${scopeId}:`;
 }
 
 export interface ItemBatch {
@@ -28,6 +47,7 @@ export interface ItemBatch {
   supplierName?: string;
   entryNo?: string;
   opKey?: string;
+  updatedAt?: string;
 }
 
 export interface PromoRule {
@@ -40,8 +60,14 @@ export interface PromoRule {
   percent?: number;
   buyX?: number;
   getY?: number;
+  /**
+   * "included_in_qty": cashier scans paid + free units together (legacy default; free units receive 100% discount).
+   * "extra_bonus": cashier enters only paid units and bonus free units are added automatically to delivered stock & FEFO deductions.
+   */
+  bonusMode?: "included_in_qty" | "extra_bonus";
   startDate?: string;
   endDate?: string;
+  updatedAt?: string;
 }
 
 export interface LoyaltyTransaction {
@@ -90,6 +116,12 @@ export interface RetailCycleState {
   loyaltyConfig: LoyaltyConfig;
   loyaltyAccounts: Record<string, CustomerLoyaltyAccount>;
   purchases: PurchaseReceiptLog[];
+  /** Monotonic optimistic-concurrency revision for local multi-tab & cloud sync safety. */
+  revision?: number;
+  /** ISO timestamp of the latest committed mutation. */
+  updatedAt?: string;
+  /** Identifier of the device that wrote the latest mutation. */
+  updatedByDevice?: string;
 }
 
 export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
@@ -106,42 +138,522 @@ export function createEmptyRetailCycleState(): RetailCycleState {
     loyaltyConfig: { ...DEFAULT_LOYALTY_CONFIG },
     loyaltyAccounts: {},
     purchases: [],
+    revision: 0,
   };
 }
 
-export function loadRetailCycleState(scopeId: string): RetailCycleState {
-  const empty = createEmptyRetailCycleState();
-  if (typeof window === "undefined") return empty;
+function getDefaultStorage(): RetailStorageLike | null {
+  if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(retailCycleStorageKey(scopeId));
-    if (!raw) return empty;
-    const parsed = JSON.parse(raw) as Partial<RetailCycleState>;
-    return {
-      batches: Array.isArray(parsed.batches) ? parsed.batches : [],
-      promos: Array.isArray(parsed.promos) ? parsed.promos : [],
-      loyaltyConfig: { ...DEFAULT_LOYALTY_CONFIG, ...(parsed.loyaltyConfig ?? {}) },
-      loyaltyAccounts:
-        parsed.loyaltyAccounts && typeof parsed.loyaltyAccounts === "object"
-          ? parsed.loyaltyAccounts
-          : {},
-      purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
-    };
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function getOrCreateRetailDeviceId(storage?: RetailStorageLike | null): string {
+  const store = storage ?? getDefaultStorage();
+  if (!store) return "device-local";
+  try {
+    const existing = store.getItem(RETAIL_DEVICE_ID_KEY);
+    if (existing && existing.trim()) return existing.trim();
+    const id = makeLocalId("DEV");
+    store.setItem(RETAIL_DEVICE_ID_KEY, id);
+    return id;
+  } catch {
+    return "device-local";
+  }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Strictly validates and normalizes a serialized RetailCycleState JSON payload.
+ * Returns null if the JSON is corrupted or structurally invalid so callers never
+ * silently treat damaged data as an empty state.
+ */
+export function parseValidRetailCycleState(raw: string): RetailCycleState | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  if (parsed.batches !== undefined && !Array.isArray(parsed.batches)) return null;
+  if (parsed.promos !== undefined && !Array.isArray(parsed.promos)) return null;
+  if (parsed.purchases !== undefined && !Array.isArray(parsed.purchases)) return null;
+  if (parsed.loyaltyAccounts !== undefined && !isPlainObject(parsed.loyaltyAccounts)) return null;
+  if (parsed.loyaltyConfig !== undefined && !isPlainObject(parsed.loyaltyConfig)) return null;
+
+  const hasKnownKey =
+    "batches" in parsed ||
+    "promos" in parsed ||
+    "purchases" in parsed ||
+    "loyaltyAccounts" in parsed ||
+    "loyaltyConfig" in parsed;
+  if (!hasKnownKey && Object.keys(parsed).length > 0) return null;
+
+  const revRaw = parsed.revision;
+  const revision = typeof revRaw === "number" && Number.isFinite(revRaw) && revRaw >= 0 ? Math.floor(revRaw) : 0;
+
+  return {
+    batches: Array.isArray(parsed.batches) ? (parsed.batches as ItemBatch[]) : [],
+    promos: Array.isArray(parsed.promos) ? (parsed.promos as PromoRule[]) : [],
+    loyaltyConfig: {
+      ...DEFAULT_LOYALTY_CONFIG,
+      ...(isPlainObject(parsed.loyaltyConfig) ? (parsed.loyaltyConfig as Partial<LoyaltyConfig>) : {}),
+    },
+    loyaltyAccounts: isPlainObject(parsed.loyaltyAccounts)
+      ? (parsed.loyaltyAccounts as Record<string, CustomerLoyaltyAccount>)
+      : {},
+    purchases: Array.isArray(parsed.purchases) ? (parsed.purchases as PurchaseReceiptLog[]) : [],
+    revision,
+    ...(typeof parsed.updatedAt === "string" && parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
+    ...(typeof parsed.updatedByDevice === "string" && parsed.updatedByDevice
+      ? { updatedByDevice: parsed.updatedByDevice }
+      : {}),
+  };
+}
+
+function listCorruptKeys(store: RetailStorageLike, scopeId: string): string[] {
+  const prefix = retailCycleCorruptPrefix(scopeId);
+  const out: string[] = [];
+  if (typeof store.length !== "number" || typeof store.key !== "function") return out;
+  for (let i = 0; i < store.length; i++) {
+    const k = store.key(i);
+    if (k && k.startsWith(prefix)) out.push(k);
+  }
+  return out.sort().reverse();
+}
+
+function quarantineCorruptPayload(store: RetailStorageLike, scopeId: string, raw: string): string | undefined {
+  try {
+    const existingKeys = listCorruptKeys(store, scopeId);
+    for (const k of existingKeys) {
+      if (store.getItem(k) === raw) return k;
+    }
+    const qKey = `${retailCycleCorruptPrefix(scopeId)}${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    store.setItem(qKey, raw);
+    // Keep up to 5 quarantine copies to avoid blowing storage quota.
+    const all = listCorruptKeys(store, scopeId);
+    if (all.length > 5 && typeof store.removeItem === "function") {
+      for (const oldKey of all.slice(5)) store.removeItem(oldKey);
+    }
+    return qKey;
+  } catch {
+    return undefined;
+  }
+}
+
+export type RetailCycleLoadStatus = "ok" | "empty" | "recovered_backup" | "corrupt_blocked";
+
+export interface RetailCycleLoadResult {
+  state: RetailCycleState;
+  status: RetailCycleLoadStatus;
+  revision: number;
+  backupAvailable: boolean;
+  rawCorruptKey?: string;
+  rawCorruptPayload?: string;
+  error?: string;
+}
+
+export function loadRetailCycleStateSafe(
+  scopeId: string,
+  storage?: RetailStorageLike | null,
+): RetailCycleLoadResult {
+  const empty = createEmptyRetailCycleState();
+  const store = storage ?? getDefaultStorage();
+  if (!store) return { state: empty, status: "empty", revision: 0, backupAvailable: false };
+
+  let backupState: RetailCycleState | null = null;
+  try {
+    const backupRaw = store.getItem(retailCycleBackupKey(scopeId));
+    if (backupRaw) backupState = parseValidRetailCycleState(backupRaw);
+  } catch {
+    backupState = null;
+  }
+
+  let raw: string | null = null;
+  try {
+    raw = store.getItem(retailCycleStorageKey(scopeId));
   } catch (err) {
-    console.warn("Failed to read retail cycle state", err);
-    return empty;
+    const message = err instanceof Error ? err.message : "تعذر قراءة التخزين المحلي.";
+    if (backupState) {
+      return {
+        state: backupState,
+        status: "recovered_backup",
+        revision: backupState.revision ?? 0,
+        backupAvailable: true,
+        error: message,
+      };
+    }
+    return {
+      state: empty,
+      status: "corrupt_blocked",
+      revision: 0,
+      backupAvailable: false,
+      error: message,
+    };
+  }
+
+  if (raw === null || raw === "") {
+    if (backupState) {
+      return {
+        state: backupState,
+        status: "recovered_backup",
+        revision: backupState.revision ?? 0,
+        backupAvailable: true,
+        error: "البيانات الأساسية مفقودة؛ تم تحميل آخر نسخة احتياطية سليمة مؤقتاً لحمايتها.",
+      };
+    }
+    return { state: empty, status: "empty", revision: 0, backupAvailable: false };
+  }
+
+  const parsed = parseValidRetailCycleState(raw);
+  if (parsed) {
+    return {
+      state: parsed,
+      status: "ok",
+      revision: parsed.revision ?? 0,
+      backupAvailable: backupState !== null,
+    };
+  }
+
+  // Primary payload is corrupt: quarantine raw text and NEVER delete or overwrite it automatically.
+  const rawCorruptKey = quarantineCorruptPayload(store, scopeId, raw);
+  if (backupState) {
+    return {
+      state: backupState,
+      status: "recovered_backup",
+      revision: backupState.revision ?? 0,
+      backupAvailable: true,
+      rawCorruptKey,
+      rawCorruptPayload: raw,
+      error: "تم رصد تلف في سجل الدفعات/العروض الأساسي؛ تم عزله وحفظه، واستُعيدت النسخة الاحتياطية مؤقتاً.",
+    };
+  }
+
+  return {
+    state: empty,
+    status: "corrupt_blocked",
+    revision: 0,
+    backupAvailable: false,
+    rawCorruptKey,
+    rawCorruptPayload: raw,
+    error: "تعذر قراءة سجل الدفعات/العروض بسبب تلف في البيانات المحفوظة؛ أُوقفت الكتابة التلقائية لحماية السجل الأصلي.",
+  };
+}
+
+export function loadRetailCycleState(scopeId: string, storage?: RetailStorageLike | null): RetailCycleState {
+  return loadRetailCycleStateSafe(scopeId, storage).state;
+}
+
+export interface RetailCycleSaveOptions {
+  expectedRevision?: number;
+  forceRecover?: boolean;
+  storage?: RetailStorageLike | null;
+  deviceId?: string;
+  nowIso?: string;
+}
+
+export interface RetailCycleSaveResult {
+  ok: boolean;
+  reason: "ok" | "conflict" | "corrupt_blocked" | "storage_error";
+  revision?: number;
+  state?: RetailCycleState;
+  currentRevision?: number;
+  latestState?: RetailCycleState;
+  error?: string;
+}
+
+function notifyRetailCycleUpdated(scopeId: string): void {
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("mizan-retail-cycle-updated", { detail: { scopeId } }));
+    } catch {
+      // Ignore event dispatch failures outside standard DOM.
+    }
+  }
+}
+
+export function saveRetailCycleStateChecked(
+  scopeId: string,
+  state: RetailCycleState,
+  opts?: RetailCycleSaveOptions,
+): RetailCycleSaveResult {
+  const store = opts?.storage ?? getDefaultStorage();
+  if (!store) {
+    return { ok: false, reason: "storage_error", error: "التخزين المحلي غير متاح." };
+  }
+
+  const primaryKey = retailCycleStorageKey(scopeId);
+  const backupKey = retailCycleBackupKey(scopeId);
+  let existingRaw: string | null = null;
+  try {
+    existingRaw = store.getItem(primaryKey);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: "storage_error",
+      error: err instanceof Error ? err.message : "تعذر الوصول إلى التخزين المحلي.",
+    };
+  }
+
+  let currentParsed: RetailCycleState | null = null;
+  if (existingRaw !== null && existingRaw !== "") {
+    currentParsed = parseValidRetailCycleState(existingRaw);
+    if (!currentParsed) {
+      // Quarantine raw payload before refusing or explicitly recovering.
+      quarantineCorruptPayload(store, scopeId, existingRaw);
+      if (!opts?.forceRecover) {
+        return {
+          ok: false,
+          reason: "corrupt_blocked",
+          error: "تم حظر الكتابة فوق سجل الدفعات/العروض التالف لحماية البيانات القديمة؛ استخدم خيار الاستعادة أو التصدير أولاً.",
+        };
+      }
+    }
+  }
+
+  const currentRevision = currentParsed?.revision ?? 0;
+  if (
+    currentParsed &&
+    opts?.expectedRevision !== undefined &&
+    currentRevision !== opts.expectedRevision
+  ) {
+    return {
+      ok: false,
+      reason: "conflict",
+      currentRevision,
+      latestState: currentParsed,
+      error: `تم حفظ تحديث أحدث من تبويب أو جهاز آخر (الإصدار ${currentRevision} مقابل ${opts.expectedRevision}).`,
+    };
+  }
+
+  const nextRevision = Math.max(currentRevision, state.revision ?? 0) + 1;
+  const nextState: RetailCycleState = {
+    batches: Array.isArray(state.batches) ? state.batches : [],
+    promos: Array.isArray(state.promos) ? state.promos : [],
+    loyaltyConfig: { ...DEFAULT_LOYALTY_CONFIG, ...(state.loyaltyConfig ?? {}) },
+    loyaltyAccounts: state.loyaltyAccounts && typeof state.loyaltyAccounts === "object" ? state.loyaltyAccounts : {},
+    purchases: Array.isArray(state.purchases) ? state.purchases : [],
+    revision: nextRevision,
+    updatedAt: opts?.nowIso ?? new Date().toISOString(),
+    updatedByDevice: opts?.deviceId ?? getOrCreateRetailDeviceId(store),
+  };
+
+  try {
+    // Save rolling backup of the previous valid payload BEFORE overwriting primary.
+    if (existingRaw && currentParsed) {
+      try {
+        store.setItem(backupKey, existingRaw);
+      } catch {
+        // Best-effort backup; do not block saving valid primary if only backup slot hits quota.
+      }
+    }
+    store.setItem(primaryKey, JSON.stringify(nextState));
+    notifyRetailCycleUpdated(scopeId);
+    return { ok: true, reason: "ok", revision: nextRevision, state: nextState };
+  } catch (err) {
+    console.warn("Failed to persist retail cycle state", err);
+    return {
+      ok: false,
+      reason: "storage_error",
+      error: err instanceof Error ? err.message : "فشل الحفظ؛ قد تكون مساحة التخزين ممتلئة.",
+    };
   }
 }
 
 export function saveRetailCycleState(scopeId: string, state: RetailCycleState): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    window.localStorage.setItem(retailCycleStorageKey(scopeId), JSON.stringify(state));
-    window.dispatchEvent(new CustomEvent("mizan-retail-cycle-updated", { detail: { scopeId } }));
-    return true;
-  } catch (err) {
-    console.warn("Failed to persist retail cycle state", err);
-    return false;
+  return saveRetailCycleStateChecked(scopeId, state).ok;
+}
+
+export function restoreRetailCycleFromBackup(
+  scopeId: string,
+  storage?: RetailStorageLike | null,
+): RetailCycleSaveResult {
+  const store = storage ?? getDefaultStorage();
+  if (!store) return { ok: false, reason: "storage_error", error: "التخزين المحلي غير متاح." };
+  const backupRaw = store.getItem(retailCycleBackupKey(scopeId));
+  if (!backupRaw) return { ok: false, reason: "corrupt_blocked", error: "لا توجد نسخة احتياطية محفوظة للاستعادة." };
+  const parsed = parseValidRetailCycleState(backupRaw);
+  if (!parsed) return { ok: false, reason: "corrupt_blocked", error: "النسخة الاحتياطية غير صالحة." };
+  return saveRetailCycleStateChecked(scopeId, parsed, { forceRecover: true, storage: store });
+}
+
+export function exportCorruptRetailPayloads(
+  scopeId: string,
+  storage?: RetailStorageLike | null,
+): Array<{ key: string; raw: string }> {
+  const store = storage ?? getDefaultStorage();
+  if (!store) return [];
+  const out: Array<{ key: string; raw: string }> = [];
+  const primaryRaw = store.getItem(retailCycleStorageKey(scopeId));
+  if (primaryRaw && !parseValidRetailCycleState(primaryRaw)) {
+    out.push({ key: retailCycleStorageKey(scopeId), raw: primaryRaw });
   }
+  for (const k of listCorruptKeys(store, scopeId)) {
+    const val = store.getItem(k);
+    if (val !== null) out.push({ key: k, raw: val });
+  }
+  return out;
+}
+
+/**
+ * Conflict-safe 2-way (or exact 3-way when `base` is provided) merge of two RetailCycleState
+ * snapshots from different devices/tabs. Guarantees:
+ * - Newly created promos, purchases, batches & loyalty transactions from BOTH devices are kept.
+ * - Sold/deducted batch quantities are never silently resurrected.
+ * - Loyalty balances stay mathematically consistent with deduplicated transaction history.
+ */
+export function mergeRetailCycleStates(
+  local: RetailCycleState,
+  remote: RetailCycleState,
+  base?: RetailCycleState | null,
+  opts?: { nowIso?: string; deviceId?: string },
+): RetailCycleState {
+  const localTs = local.updatedAt ?? "";
+  const remoteTs = remote.updatedAt ?? "";
+  const remoteIsNewer =
+    remoteTs !== localTs
+      ? remoteTs > localTs
+      : (remote.revision ?? 0) > (local.revision ?? 0);
+
+  // 1. Batches (3-way exact delta if base exists; conservative min(qtyRemaining) otherwise)
+  const batchKey = (b: ItemBatch) => b.id || `${b.itemCode}|${b.warehouseId}|${b.batchNo}|${b.opKey ?? ""}`;
+  const baseBatchMap = new Map((base?.batches ?? []).map((b) => [batchKey(b), b]));
+  const localBatchMap = new Map(local.batches.map((b) => [batchKey(b), b]));
+  const remoteBatchMap = new Map(remote.batches.map((b) => [batchKey(b), b]));
+  const allBatchKeys = new Set([...localBatchMap.keys(), ...remoteBatchMap.keys()]);
+  const mergedBatches: ItemBatch[] = [];
+  for (const k of allBatchKeys) {
+    const l = localBatchMap.get(k);
+    const r = remoteBatchMap.get(k);
+    const b = baseBatchMap.get(k);
+    if (l && !r) {
+      mergedBatches.push(l);
+      continue;
+    }
+    if (r && !l) {
+      mergedBatches.push(r);
+      continue;
+    }
+    if (!l || !r) continue;
+    const qtyReceived = Math.max(l.qtyReceived, r.qtyReceived);
+    let qtyRemaining: number;
+    if (b) {
+      const deltaL = l.qtyRemaining - b.qtyRemaining;
+      const deltaR = r.qtyRemaining - b.qtyRemaining;
+      qtyRemaining = round2(Math.max(0, Math.min(qtyReceived, b.qtyRemaining + deltaL + deltaR)));
+    } else {
+      // Conservative 2-way merge: never resurrect sold stock from a stale device copy.
+      qtyRemaining = round2(Math.max(0, Math.min(l.qtyRemaining, r.qtyRemaining)));
+    }
+    const pickMeta = (r.updatedAt ?? "") > (l.updatedAt ?? "") || (!l.updatedAt && remoteIsNewer) ? r : l;
+    mergedBatches.push({
+      ...pickMeta,
+      qtyReceived,
+      qtyRemaining,
+      entryNo: l.entryNo || r.entryNo,
+      opKey: l.opKey || r.opKey,
+    });
+  }
+
+  // 2. Promos (union by id; newer timestamp wins for edits to the same promo)
+  const promoMap = new Map<string, PromoRule>();
+  for (const p of local.promos) promoMap.set(p.id, p);
+  for (const r of remote.promos) {
+    const l = promoMap.get(r.id);
+    if (!l) {
+      promoMap.set(r.id, r);
+      continue;
+    }
+    const rTime = r.updatedAt ?? "";
+    const lTime = l.updatedAt ?? "";
+    if (rTime > lTime || (rTime === lTime && remoteIsNewer)) {
+      promoMap.set(r.id, r);
+    }
+  }
+  const mergedPromos = Array.from(promoMap.values());
+
+  // 3. Purchases (union by opKey or id, newest first)
+  const purMap = new Map<string, PurchaseReceiptLog>();
+  const purKey = (p: PurchaseReceiptLog) => p.opKey?.trim() || p.id;
+  for (const p of local.purchases) purMap.set(purKey(p), p);
+  for (const r of remote.purchases) {
+    const k = purKey(r);
+    const l = purMap.get(k);
+    if (!l) purMap.set(k, r);
+    else if (!l.entryNo && r.entryNo) purMap.set(k, { ...l, entryNo: r.entryNo });
+  }
+  const mergedPurchases = Array.from(purMap.values())
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
+    .slice(0, 200);
+
+  // 4. Loyalty accounts (deduplicate history by tx id; preserve legacy balances without history)
+  const allPartyIds = new Set([
+    ...Object.keys(local.loyaltyAccounts ?? {}),
+    ...Object.keys(remote.loyaltyAccounts ?? {}),
+  ]);
+  const mergedLoyalty: Record<string, CustomerLoyaltyAccount> = {};
+  for (const pid of allPartyIds) {
+    const l = local.loyaltyAccounts?.[pid];
+    const r = remote.loyaltyAccounts?.[pid];
+    if (l && !r) {
+      mergedLoyalty[pid] = l;
+      continue;
+    }
+    if (r && !l) {
+      mergedLoyalty[pid] = r;
+      continue;
+    }
+    if (!l || !r) continue;
+    const txMap = new Map<string, LoyaltyTransaction>();
+    for (const tx of l.history ?? []) txMap.set(tx.id, tx);
+    for (const tx of r.history ?? []) if (!txMap.has(tx.id)) txMap.set(tx.id, tx);
+    const mergedHistory = Array.from(txMap.values())
+      .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
+      .slice(0, 200);
+
+    const histEarned = mergedHistory.reduce((s, tx) => s + (tx.type === "earn" ? tx.points : 0), 0);
+    const histRedeemed = mergedHistory.reduce((s, tx) => s + (tx.type === "redeem" ? tx.points : 0), 0);
+    const b = base?.loyaltyAccounts?.[pid];
+    let pointsEarned: number;
+    let pointsRedeemed: number;
+    if (b) {
+      pointsEarned = Math.max(0, b.pointsEarned + (l.pointsEarned - b.pointsEarned) + (r.pointsEarned - b.pointsEarned));
+      pointsRedeemed = Math.max(0, b.pointsRedeemed + (l.pointsRedeemed - b.pointsRedeemed) + (r.pointsRedeemed - b.pointsRedeemed));
+    } else {
+      // Guard legacy totals that may predate trimmed history.
+      pointsEarned = Math.max(histEarned, l.pointsEarned, r.pointsEarned);
+      pointsRedeemed = Math.max(histRedeemed, l.pointsRedeemed, r.pointsRedeemed);
+    }
+    const pointsBalance = Math.max(0, pointsEarned - pointsRedeemed);
+    mergedLoyalty[pid] = {
+      partyId: pid,
+      partyName: remoteIsNewer ? (r.partyName || l.partyName) : (l.partyName || r.partyName),
+      pointsEarned,
+      pointsRedeemed,
+      pointsBalance,
+      history: mergedHistory,
+    };
+  }
+
+  return {
+    batches: mergedBatches,
+    promos: mergedPromos,
+    loyaltyConfig: remoteIsNewer
+      ? { ...DEFAULT_LOYALTY_CONFIG, ...(remote.loyaltyConfig ?? {}) }
+      : { ...DEFAULT_LOYALTY_CONFIG, ...(local.loyaltyConfig ?? {}) },
+    loyaltyAccounts: mergedLoyalty,
+    purchases: mergedPurchases,
+    revision: Math.max(local.revision ?? 0, remote.revision ?? 0) + 1,
+    updatedAt: opts?.nowIso ?? new Date().toISOString(),
+    updatedByDevice: opts?.deviceId ?? local.updatedByDevice ?? remote.updatedByDevice ?? "device-local",
+  };
 }
 
 const makeLocalId = (prefix: string) =>
@@ -497,11 +1009,14 @@ export interface PromoCartLineInput {
 }
 
 export interface EvaluatedPromoLine {
+  lineIndex: number;
   itemCode: string;
   promoId: string;
   promoName: string;
   discount: number;
   freeQty: number;
+  /** Extra free units delivered ON TOP of billed cart line quantity (must be added to warehouse & FEFO deductions). */
+  bonusFreeQty: number;
 }
 
 export function isPromoActiveOnDate(rule: PromoRule, dateIso: string): boolean {
@@ -515,11 +1030,19 @@ export function evaluateCartPromotions(
   cartLines: PromoCartLineInput[],
   promos: PromoRule[],
   dateIso: string,
-): { totalDiscount: number; appliedLines: EvaluatedPromoLine[] } {
+): {
+  totalDiscount: number;
+  totalBonusFreeQty: number;
+  freeQtyByLine: number[];
+  appliedLines: EvaluatedPromoLine[];
+} {
   const activePromos = promos.filter((p) => isPromoActiveOnDate(p, dateIso));
-  if (activePromos.length === 0 || cartLines.length === 0) return { totalDiscount: 0, appliedLines: [] };
+  const freeQtyByLine = cartLines.map(() => 0);
+  if (activePromos.length === 0 || cartLines.length === 0) {
+    return { totalDiscount: 0, totalBonusFreeQty: 0, freeQtyByLine, appliedLines: [] };
+  }
   const appliedLines: EvaluatedPromoLine[] = [];
-  for (const line of cartLines) {
+  cartLines.forEach((line, lineIndex) => {
     const code = line.itemCode.trim().toUpperCase();
     const cat = (line.category ?? "").trim().toLowerCase();
     let best: EvaluatedPromoLine | null = null;
@@ -530,17 +1053,64 @@ export function evaluateCartPromotions(
         (rule.scope === "item" && target.toUpperCase() === code) ||
         (rule.scope === "category" && cat && target.toLowerCase() === cat);
       if (!matches) continue;
+      if (rule.promoType === "buy_x_get_y" && rule.bonusMode === "extra_bonus") {
+        const buyX = Math.max(1, Math.floor(rule.buyX ?? 2));
+        const getY = Math.max(1, Math.floor(rule.getY ?? 1));
+        const bonusFreeQty = Math.floor(Math.max(0, line.quantity) / buyX) * getY;
+        const impliedBenefit = round2(bonusFreeQty * Math.max(0, line.unitPrice));
+        const bestBenefit = best ? best.discount + round2(best.bonusFreeQty * Math.max(0, line.unitPrice)) : 0;
+        if (bonusFreeQty > 0 && (!best || impliedBenefit > bestBenefit)) {
+          best = {
+            lineIndex,
+            itemCode: line.itemCode,
+            promoId: rule.id,
+            promoName: rule.name,
+            discount: 0,
+            freeQty: bonusFreeQty,
+            bonusFreeQty,
+          };
+        }
+        continue;
+      }
       const res = computePromoDiscount({
         quantity: line.quantity, unitPrice: line.unitPrice, promoType: rule.promoType,
         percent: rule.percent, buyX: rule.buyX, getY: rule.getY,
       });
-      if (res.discount > 0 && (!best || res.discount > best.discount)) {
-        best = { itemCode: line.itemCode, promoId: rule.id, promoName: rule.name, discount: res.discount, freeQty: res.freeQty };
+      const bestBenefit = best ? best.discount + round2(best.bonusFreeQty * Math.max(0, line.unitPrice)) : 0;
+      if (res.discount > 0 && (!best || res.discount > bestBenefit)) {
+        best = {
+          lineIndex,
+          itemCode: line.itemCode,
+          promoId: rule.id,
+          promoName: rule.name,
+          discount: res.discount,
+          freeQty: res.freeQty,
+          bonusFreeQty: 0,
+        };
       }
     }
-    if (best) appliedLines.push(best);
-  }
-  return { totalDiscount: round2(appliedLines.reduce((s, l) => s + l.discount, 0)), appliedLines };
+    if (best) {
+      appliedLines.push(best);
+      freeQtyByLine[lineIndex] = best.bonusFreeQty;
+    }
+  });
+  return {
+    totalDiscount: round2(appliedLines.reduce((s, l) => s + l.discount, 0)),
+    totalBonusFreeQty: round2(freeQtyByLine.reduce((s, q) => s + q, 0)),
+    freeQtyByLine,
+    appliedLines,
+  };
+}
+
+/**
+ * Computes exact COGS from FEFO batch allocations using each allocated batch's
+ * actual unitCost, falling back to `fallbackUnitCost` only for untracked remainder.
+ */
+export function computeFefoCost(result: FefoAllocationResult, fallbackUnitCost: number): number {
+  const safeFallback = Math.max(0, Number.isFinite(fallbackUnitCost) ? fallbackUnitCost : 0);
+  const trackedCost = result.allocations.reduce((s, a) => s + a.qty * Math.max(0, a.unitCost), 0);
+  const untrackedCost = Math.max(0, result.untrackedRemainder) * safeFallback;
+  return round2(trackedCost + untrackedCost);
 }
 
 export function computeLoyaltyRedemption(
@@ -626,6 +1196,8 @@ export function buildStocktakeVarianceEntries(input: {
   opKeyPrefix?: string;
   lines: StocktakeVarianceLine[];
 }): {
+  /** Single atomic balanced entry covering BOTH shortage & surplus variances together. */
+  combinedEntry: EntryInput | null;
   shortageEntry: EntryInput | null;
   surplusEntry: EntryInput | null;
   shortageLines: { itemCode: string; diffQty: number; value: number }[];
@@ -659,7 +1231,7 @@ export function buildStocktakeVarianceEntries(input: {
       document: {
         kind: "stockOut", partyId: "", partyName: "تسوية عجز جرد", paidAmount: 0, dueAmount: 0, warehouseId: input.warehouseId,
         note: input.note?.trim() || undefined,
-        lines: shortageLines.map((r) => ({ itemCode: r.itemCode, itemName: r.itemName, unit: r.unit, quantity: r.diffQty, unitPrice: r.unitCost, lineTotal: r.value, costTotal: r.value })),
+        lines: shortageLines.map((r) => ({ itemCode: r.itemCode, itemName: r.itemName, unit: r.unit, quantity: r.diffQty, unitPrice: r.unitCost, lineTotal: r.value, costTotal: r.value, direction: "out" as const })),
       },
     };
   }
@@ -674,17 +1246,158 @@ export function buildStocktakeVarianceEntries(input: {
       document: {
         kind: "stockIn", partyId: "", partyName: "تسوية فائض جرد", paidAmount: 0, dueAmount: 0, warehouseId: input.warehouseId,
         note: input.note?.trim() || undefined,
-        lines: surplusLines.map((r) => ({ itemCode: r.itemCode, itemName: r.itemName, unit: r.unit, quantity: r.diffQty, unitPrice: r.unitCost, lineTotal: r.value, costTotal: r.value })),
+        lines: surplusLines.map((r) => ({ itemCode: r.itemCode, itemName: r.itemName, unit: r.unit, quantity: r.diffQty, unitPrice: r.unitCost, lineTotal: r.value, costTotal: r.value, direction: "in" as const })),
       },
     };
   }
 
+  let combinedEntry: EntryInput | null = null;
+  if (shortageEntry && surplusEntry) {
+    const totalCount = shortageLines.length + surplusLines.length;
+    const desc = `تسوية جرد مخزني موحدة (${shortageLines.length} عجز · ${surplusLines.length} فائض)${noteSuffix}`;
+    combinedEntry = {
+      date: input.date,
+      type: "adjustment",
+      cur: input.baseCurrency,
+      rate: 1,
+      auto: true,
+      opKey: `${prefix}-COMB`,
+      desc,
+      lines: [
+        { acc: "5210", dr: shortageTotal, cr: 0, memo: `عجز جرد (${shortageLines.length} أصناف)` },
+        { acc: "1131", dr: 0, cr: shortageTotal, memo: `تخفيض مخزون لعجز جرد` },
+        { acc: "1131", dr: surplusTotal, cr: 0, memo: `زيادة مخزون لفائض جرد` },
+        { acc: "4202", dr: 0, cr: surplusTotal, memo: `فائض جرد (${surplusLines.length} أصناف)` },
+      ],
+      document: {
+        kind: "stockIn",
+        partyId: "",
+        partyName: `تسوية جرد شاملة (${totalCount} أصناف)`,
+        paidAmount: 0,
+        dueAmount: 0,
+        warehouseId: input.warehouseId,
+        note: input.note?.trim() || undefined,
+        lines: [
+          ...shortageLines.map((r) => ({
+            itemCode: r.itemCode, itemName: r.itemName, unit: r.unit, quantity: r.diffQty,
+            unitPrice: r.unitCost, lineTotal: r.value, costTotal: r.value, direction: "out" as const,
+          })),
+          ...surplusLines.map((r) => ({
+            itemCode: r.itemCode, itemName: r.itemName, unit: r.unit, quantity: r.diffQty,
+            unitPrice: r.unitCost, lineTotal: r.value, costTotal: r.value, direction: "in" as const,
+          })),
+        ],
+      },
+    };
+  } else {
+    combinedEntry = shortageEntry ?? surplusEntry;
+  }
+
   return {
+    combinedEntry,
     shortageEntry,
     surplusEntry,
     shortageLines: shortageLines.map(({ itemCode, diffQty, value }) => ({ itemCode, diffQty, value })),
     surplusLines: surplusLines.map(({ itemCode, diffQty, value }) => ({ itemCode, diffQty, value })),
   };
+}
+
+/**
+ * Applies physical stocktake variances (both shortages and surpluses) to batch
+ * records so remaining batch quantities stay aligned with counted stock.
+ */
+export function applyStocktakeToBatches(
+  batches: ItemBatch[],
+  params: {
+    warehouseId: string;
+    date: string;
+    shortageLines: { itemCode: string; diffQty: number }[];
+    surplusLines: { itemCode: string; diffQty: number }[];
+    items: Item[];
+  },
+): ItemBatch[] {
+  let next = batches;
+  for (const s of params.shortageLines) {
+    if (s.diffQty <= 0.0001) continue;
+    const alloc = allocateFefoBatches(next, s.itemCode, params.warehouseId, s.diffQty, params.date, { allowExpired: true });
+    if (alloc.allocations.length > 0) {
+      next = deductBatchesFefo(next, alloc.allocations);
+    }
+  }
+  for (const s of params.surplusLines) {
+    if (s.diffQty <= 0.0001) continue;
+    const it = params.items.find((i) => i.code.trim().toUpperCase() === s.itemCode.trim().toUpperCase());
+    next = restoreBatchQty(next, {
+      itemCode: s.itemCode,
+      warehouseId: params.warehouseId,
+      qty: s.diffQty,
+      unitCost: it?.cost ?? 0,
+      date: params.date,
+      batchNo: `STK-${params.date.replace(/-/g, "")}`,
+    });
+  }
+  return next;
+}
+
+/** Returns remaining returnable quantity for an item against a specific original posted sale invoice. */
+export function computeRemainingReturnableQty(
+  entries: JEntry[],
+  originalEntryId: string,
+  itemCode: string,
+): number {
+  const code = itemCode.trim().toUpperCase();
+  const orig = entries.find((e) => e.id === originalEntryId && e.status === "posted" && !e.reversedBy);
+  if (!orig || !orig.document || orig.document.kind !== "sale") return 0;
+  const soldQty = round2(
+    orig.document.lines
+      .filter((l) => l.itemCode.trim().toUpperCase() === code)
+      .reduce((s, l) => s + l.quantity, 0),
+  );
+  const alreadyReturned = round2(
+    entries
+      .filter((e) => e.status === "posted" && !e.reversedBy && e.document?.kind === "salesReturn" && e.document.originalEntryId === originalEntryId)
+      .flatMap((e) => e.document?.lines ?? [])
+      .filter((l) => l.itemCode.trim().toUpperCase() === code)
+      .reduce((s, l) => s + l.quantity, 0),
+  );
+  return round2(Math.max(0, soldQty - alreadyReturned));
+}
+
+/** Lists batch allocations recorded on the original sale entry for a given item. */
+export function listOriginalSaleBatches(
+  entry: JEntry | undefined,
+  itemCode: string,
+): { batchId: string; batchNo: string; qty: number; unitCost: number }[] {
+  if (!entry?.document || entry.document.kind !== "sale") return [];
+  const code = itemCode.trim().toUpperCase();
+  return entry.document.lines
+    .filter((l) => l.itemCode.trim().toUpperCase() === code)
+    .flatMap((l) => l.batchAllocations ?? []);
+}
+
+/** Validates explicit batch selection and remaining quantity before posting a purchase return. */
+export function validatePurchaseReturnBatch(
+  batches: ItemBatch[],
+  params: { itemCode: string; warehouseId: string; batchId?: string; qty: number },
+): { ok: true; batch: ItemBatch | null } | { ok: false; error: string } {
+  const code = params.itemCode.trim().toUpperCase();
+  const activeForItem = batches.filter(
+    (b) => b.itemCode.trim().toUpperCase() === code && b.warehouseId === params.warehouseId && b.qtyRemaining > 0.0001,
+  );
+  if (activeForItem.length === 0) {
+    return { ok: true, batch: null };
+  }
+  if (!params.batchId?.trim()) {
+    return { ok: false, error: "اختر الدفعة المحددة المراد إرجاعها للمورد قبل ترحيل مرتجع المشتريات." };
+  }
+  const picked = activeForItem.find((b) => b.id === params.batchId);
+  if (!picked) {
+    return { ok: false, error: "الدفعة المحددة غير موجودة أو رصيدها صفر في هذا المستودع." };
+  }
+  if (params.qty > picked.qtyRemaining + 0.0001) {
+    return { ok: false, error: `الكمية المرتجعة (${params.qty}) تتجاوز الرصيد المتاح في الدفعة ${picked.batchNo} (${picked.qtyRemaining}).` };
+  }
+  return { ok: true, batch: picked };
 }
 
 export function buildSpoilageWriteOffEntry(input: {
@@ -714,8 +1427,13 @@ export function buildSalesReturnEntry(input: {
   date: string; warehouseId: string; partyId?: string; partyName?: string; itemCode: string; itemName: string; unit: string;
   quantity: number; unitPrice: number; unitCost: number; taxRate?: number; refundMode: "cash" | "credit";
   settlementAccount?: string; reason?: string; baseCurrency: CurCode; opKey?: string;
+  originalEntryId?: string; originalEntryNo?: string; batchId?: string; batchNo?: string;
+  remainingReturnableQty?: number;
 }): EntryInput | null {
   const qty = round2(Math.max(0, input.quantity));
+  if (input.remainingReturnableQty !== undefined && qty > input.remainingReturnableQty + 0.0001) {
+    return null;
+  }
   const price = round2(Math.max(0, input.unitPrice));
   const cost = round2(Math.max(0, input.unitCost));
   const netRevenue = round2(qty * price);
@@ -727,7 +1445,9 @@ export function buildSalesReturnEntry(input: {
   const settlementAcc = input.settlementAccount?.trim() || "1101";
   const code = input.itemCode.trim().toUpperCase();
   const isCredit = input.refundMode === "credit" && Boolean(input.partyId?.trim());
-  const desc = `مرتجع مبيعات: ${input.itemName} (${qty} ${input.unit})${input.partyName ? ` — ${input.partyName}` : ""}`;
+  const refHint = input.originalEntryNo?.trim() ? ` [فاتورة: ${input.originalEntryNo.trim()}]` : "";
+  const batchHint = input.batchNo?.trim() ? ` [دفعة: ${input.batchNo.trim()}]` : "";
+  const desc = `مرتجع مبيعات: ${input.itemName} (${qty} ${input.unit})${refHint}${batchHint}${input.partyName ? ` — ${input.partyName}` : ""}`;
 
   const lines: EntryInput["lines"] = [{ acc: "4102", dr: netRevenue, cr: 0, memo: desc }];
   if (taxAmount > 0) lines.push({ acc: "2103", dr: taxAmount, cr: 0, memo: `عكس ضريبة مبيعات (${taxPct}%)` });
@@ -737,7 +1457,7 @@ export function buildSalesReturnEntry(input: {
       : { acc: settlementAcc, dr: 0, cr: totalRefund, memo: "رد نقدي لمرتجع مبيعات" },
   );
   if (cogsTotal > 0) {
-    lines.push({ acc: "1131", dr: cogsTotal, cr: 0, memo: `إرجاع بضاعة للمخزون — ${input.itemName}` });
+    lines.push({ acc: "1131", dr: cogsTotal, cr: 0, memo: `إرجاع بضاعة للمخزون — ${input.itemName}${batchHint}` });
     lines.push({ acc: "5101", dr: 0, cr: cogsTotal, memo: `عكس تكلفة بضاعة مباعة — ${input.itemName}` });
   }
 
@@ -749,8 +1469,17 @@ export function buildSalesReturnEntry(input: {
       partyName: input.partyName?.trim() || "عميل نقدي",
       paidAmount: isCredit ? 0 : totalRefund, dueAmount: isCredit ? totalRefund : 0,
       settlementAccount: settlementAcc, warehouseId: input.warehouseId,
+      ...(input.originalEntryId?.trim() ? { originalEntryId: input.originalEntryId.trim() } : {}),
+      ...(input.originalEntryNo?.trim() ? { originalEntryNo: input.originalEntryNo.trim() } : {}),
+      ...(input.batchId?.trim() ? { batchId: input.batchId.trim() } : {}),
+      ...(input.batchNo?.trim() ? { batchNo: input.batchNo.trim() } : {}),
       subtotal: netRevenue, taxRate: taxPct, taxAmount, note: input.reason?.trim() || undefined,
-      lines: [{ itemCode: code, itemName: input.itemName, unit: input.unit || "حبة", quantity: qty, unitPrice: price, lineTotal: netRevenue, costTotal: cogsTotal }],
+      lines: [{
+        itemCode: code, itemName: input.itemName, unit: input.unit || "حبة", quantity: qty, unitPrice: price,
+        lineTotal: netRevenue, costTotal: cogsTotal,
+        ...(input.batchId?.trim() ? { batchId: input.batchId.trim() } : {}),
+        ...(input.batchNo?.trim() ? { batchNo: input.batchNo.trim() } : {}),
+      }],
     },
   };
 }
@@ -759,6 +1488,7 @@ export function buildPurchaseReturnEntry(input: {
   date: string; warehouseId: string; supplierId?: string; supplierName?: string; itemCode: string; itemName: string; unit: string;
   quantity: number; unitCost: number; taxRate?: number; refundMode: "cash" | "credit";
   settlementAccount?: string; reason?: string; baseCurrency: CurCode; opKey?: string;
+  batchId?: string; batchNo?: string; originalEntryId?: string; originalEntryNo?: string;
 }): EntryInput | null {
   const qty = round2(Math.max(0, input.quantity));
   const cost = round2(Math.max(0, input.unitCost));
@@ -770,13 +1500,14 @@ export function buildPurchaseReturnEntry(input: {
   const settlementAcc = input.settlementAccount?.trim() || "1101";
   const code = input.itemCode.trim().toUpperCase();
   const isCredit = input.refundMode === "credit" && Boolean(input.supplierId?.trim());
-  const desc = `مرتجع مشتريات: ${input.itemName} (${qty} ${input.unit})${input.supplierName ? ` — ${input.supplierName}` : ""}`;
+  const batchHint = input.batchNo?.trim() ? ` [دفعة: ${input.batchNo.trim()}]` : "";
+  const desc = `مرتجع مشتريات: ${input.itemName} (${qty} ${input.unit})${batchHint}${input.supplierName ? ` — ${input.supplierName}` : ""}`;
 
   const lines: EntryInput["lines"] = [
     isCredit
       ? { acc: "2101", dr: totalRefund, cr: 0, party: input.supplierId!.trim(), memo: `تخفيض ذمة مورد — ${input.supplierName || input.supplierId}` }
       : { acc: settlementAcc, dr: totalRefund, cr: 0, memo: "استرداد نقدي من مورد" },
-    { acc: "1131", dr: 0, cr: netCost, memo: `إخراج بضاعة مرتجعة للمورد — ${input.itemName}` },
+    { acc: "1131", dr: 0, cr: netCost, memo: `إخراج بضاعة مرتجعة للمورد — ${input.itemName}${batchHint}` },
   ];
   if (taxAmount > 0) lines.push({ acc: "2103", dr: 0, cr: taxAmount, memo: `عكس ضريبة مدخلات (${taxPct}%)` });
 
@@ -788,8 +1519,17 @@ export function buildPurchaseReturnEntry(input: {
       partyName: input.supplierName?.trim() || "مورد",
       paidAmount: isCredit ? 0 : totalRefund, dueAmount: isCredit ? totalRefund : 0,
       settlementAccount: settlementAcc, warehouseId: input.warehouseId,
+      ...(input.originalEntryId?.trim() ? { originalEntryId: input.originalEntryId.trim() } : {}),
+      ...(input.originalEntryNo?.trim() ? { originalEntryNo: input.originalEntryNo.trim() } : {}),
+      ...(input.batchId?.trim() ? { batchId: input.batchId.trim() } : {}),
+      ...(input.batchNo?.trim() ? { batchNo: input.batchNo.trim() } : {}),
       subtotal: netCost, taxRate: taxPct, taxAmount, note: input.reason?.trim() || undefined,
-      lines: [{ itemCode: code, itemName: input.itemName, unit: input.unit || "حبة", quantity: qty, unitPrice: cost, lineTotal: netCost, costTotal: netCost }],
+      lines: [{
+        itemCode: code, itemName: input.itemName, unit: input.unit || "حبة", quantity: qty, unitPrice: cost,
+        lineTotal: netCost, costTotal: netCost,
+        ...(input.batchId?.trim() ? { batchId: input.batchId.trim() } : {}),
+        ...(input.batchNo?.trim() ? { batchNo: input.batchNo.trim() } : {}),
+      }],
     },
   };
 }
@@ -922,11 +1662,14 @@ export function buildItemMovementReport(
         continue;
       }
       if (warehouseId && d.warehouseId && d.warehouseId !== warehouseId) continue;
-      const isIn = d.kind === "purchase" || d.kind === "salesReturn" || d.kind === "stockIn";
-      const isOut = d.kind === "sale" || d.kind === "purchaseReturn" || d.kind === "stockOut";
+      const defaultIn = d.kind === "purchase" || d.kind === "salesReturn" || d.kind === "stockIn";
+      const defaultOut = d.kind === "sale" || d.kind === "purchaseReturn" || d.kind === "stockOut";
+      const isIn = l.direction ? l.direction === "in" : defaultIn;
+      const isOut = l.direction ? l.direction === "out" : defaultOut;
       if (!isIn && !isOut) continue;
+      const label = l.direction ? (l.direction === "in" ? "فائض جرد" : "عجز جرد") : (MOVEMENT_LABELS[d.kind] ?? d.kind);
       running = round2(running + (isIn ? l.quantity : -l.quantity));
-      rows.push({ date: e.date, entryNo: e.no, kind: d.kind, label: MOVEMENT_LABELS[d.kind] ?? d.kind, partyName: d.partyName, warehouseId: d.warehouseId ?? "", qtyIn: isIn ? round2(l.quantity) : 0, qtyOut: isOut ? round2(l.quantity) : 0, runningBalance: running, unitPrice: l.unitPrice });
+      rows.push({ date: e.date, entryNo: e.no, kind: l.direction ? (l.direction === "in" ? "stockIn" : "stockOut") : d.kind, label, partyName: d.partyName, warehouseId: d.warehouseId ?? "", qtyIn: isIn ? round2(l.quantity) : 0, qtyOut: isOut ? round2(l.quantity) : 0, runningBalance: running, unitPrice: l.unitPrice });
     }
   }
   return rows;

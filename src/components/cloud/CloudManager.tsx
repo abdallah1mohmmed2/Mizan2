@@ -38,7 +38,8 @@ import {
   type WorkspaceDoc,
   type WorkspaceMemberDoc,
 } from "@/lib/cloud-sync";
-import type { SyncDiffState } from "@/lib/cloud-sync-utils";
+import { extractRetailCycleCounts, mergeSnapshotsForRetailSync, type SyncDiffState } from "@/lib/cloud-sync-utils";
+import { loadRetailCycleStateSafe, mergeRetailCycleStates } from "@/lib/retail-supply-engine";
 import type { UserRole } from "@/lib/demo-data";
 
 const ROLES: UserRole[] = ["admin", "accountant", "sales", "warehouse", "viewer"];
@@ -201,6 +202,13 @@ export function CloudManager() {
         setErrors(["توجد نسخة أحدث على السحابة؛ اسحبها أولاً أو اختر استبدال السحابة صراحةً."]);
         return;
       }
+      const localRetail = loadRetailCycleStateSafe(activeCompanyId);
+      if (!forceOverwrite && localRetail.status === "corrupt_blocked") {
+        setErrors([
+          "تم إيقاف الرفع إلى السحابة لأن سجل الدفعات/العروض المحلي تالف؛ استعد النسخة الاحتياطية أو صدّر السجل التالف من شاشة التجزئة أولاً حتى لا تُستبدل البيانات السحابية.",
+        ]);
+        return;
+      }
       const pushed = await pushSnapshotToWorkspace({
         user,
         workspaceId: workspace.id,
@@ -218,6 +226,52 @@ export function CloudManager() {
       toast("success", "اكتمل الرفع إلى السحابة", `الإصدار الحالي: v${pushed.version}`);
     } catch (err) {
       setErrors([err instanceof Error ? err.message : "تعذر رفع البيانات إلى السحابة."]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSmartMergeRetail = async () => {
+    if (!user || !workspace) return;
+    setBusy(true);
+    setErrors([]);
+    try {
+      const localSnap = getCurrentSnapshot();
+      const pulled = await pullSnapshotFromWorkspace(workspace.id);
+      const mergedSnap = mergeSnapshotsForRetailSync(
+        localSnap,
+        pulled.snapshot,
+        null,
+        (localRc, remoteRc, baseRc) => mergeRetailCycleStates(localRc, remoteRc, baseRc),
+      );
+      const applied = await restoreBackup(mergedSnap);
+      if (!applied.ok) {
+        setErrors([applied.error ?? "تعذر تطبيق النسخة المدمجة محلياً."]);
+        return;
+      }
+      const counts = extractRetailCycleCounts(mergedSnap);
+      const pushed = await pushSnapshotToWorkspace({
+        user,
+        workspaceId: workspace.id,
+        snapshot: mergedSnap,
+        expectedCloudVersion: pulled.workspace.version,
+        isConflictOverwrite: false,
+        note: `دمج ذكي للدفعات (${counts.batches}) والعروض (${counts.promos}) والولاء (${counts.loyaltyAccounts}) دون فقدان تحديثات الأجهزة.`,
+      });
+      saveSyncAnchor(activeCompanyId, {
+        workspaceId: workspace.id,
+        version: pushed.version,
+        contentHash: pushed.contentHash,
+        syncedAt: new Date().toISOString(),
+      });
+      await loadWorkspaceDetails(workspace.id);
+      toast(
+        "success",
+        "تم دمج الدفعات والعروض والولاء بنجاح",
+        `الإصدار الجديد: v${pushed.version} (${counts.batches} دفعة · ${counts.promos} عرض · ${counts.loyaltyAccounts} عميل ولاء)`,
+      );
+    } catch (err) {
+      setErrors([err instanceof Error ? err.message : "تعذر تنفيذ الدمج الذكي بين الجهاز والسحابة."]);
     } finally {
       setBusy(false);
     }
@@ -571,6 +625,11 @@ export function CloudManager() {
                 <Btn disabled={busy} onClick={() => void handlePull()}>
                   <ArrowDownToLine size={15} /> سحب السحابة (مع نسخة أمان محلية)
                 </Btn>
+                {diff.status === "conflict" && canPush && (
+                  <Btn variant="outline" disabled={busy} onClick={() => void handleSmartMergeRetail()}>
+                    <RefreshCw size={15} /> دمج ذكي للدفعات والعروض والولاء ورفع المدمج
+                  </Btn>
+                )}
                 {diff.status === "conflict" && canPush && (
                   <Btn variant="danger" disabled={busy} onClick={() => void handlePush(true)}>
                     <AlertTriangle size={15} /> اعتماد المحلي واستبدال السحابة

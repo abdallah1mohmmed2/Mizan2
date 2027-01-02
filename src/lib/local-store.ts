@@ -44,6 +44,7 @@ export interface LocalSnapshot {
   boms?: import("@/lib/demo-data").BillOfMaterial[];
   productionOrders?: import("@/lib/demo-data").ProductionOrder[];
   localUsers?: import("@/lib/demo-data").LocalUser[];
+  retailCycle?: import("@/lib/retail-supply-engine").RetailCycleState;
   entries: JEntry[];
   rates: Record<CurCode, number>;
   displayCur: CurCode;

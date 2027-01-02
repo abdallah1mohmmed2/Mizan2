@@ -12,6 +12,7 @@ import { localISODate, round2 } from "@/lib/format";
 import { getEffectiveAltUnits, type ItemExtendedMeta } from "@/lib/items-pos-store";
 import type { Item } from "@/lib/demo-data";
 import {
+  applyStocktakeToBatches,
   buildCustomerSummaryReport,
   buildItemMovementReport,
   buildItemProfitabilityReport,
@@ -22,12 +23,19 @@ import {
   buildSupplierPurchasePlan,
   buildSupplierSummaryReport,
   classifyBatchAlerts,
+  computeRemainingReturnableQty,
   deductSpecificBatch,
-  loadRetailCycleState,
+  exportCorruptRetailPayloads,
+  listOriginalSaleBatches,
+  loadRetailCycleStateSafe,
+  mergeRetailCycleStates,
   restoreBatchQty,
-  saveRetailCycleState,
+  restoreRetailCycleFromBackup,
+  saveRetailCycleStateChecked,
+  validatePurchaseReturnBatch,
   type ItemBatch,
   type PromoRule,
+  type RetailCycleLoadResult,
   type RetailCycleState,
 } from "@/lib/retail-supply-engine";
 
@@ -59,25 +67,126 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
     submitEntry, money, toast,
   } = useApp();
 
-  const [cycle, setCycle] = useState<RetailCycleState>(() => loadRetailCycleState(activeCompanyId));
+  const [loadInfo, setLoadInfo] = useState<RetailCycleLoadResult>(() => loadRetailCycleStateSafe(activeCompanyId));
+  const [syncConflictNote, setSyncConflictNote] = useState<string | null>(null);
+  const cycle = loadInfo.state;
+
   useEffect(() => {
-    const sync = () => setCycle(loadRetailCycleState(activeCompanyId));
+    const sync = () => {
+      setLoadInfo(loadRetailCycleStateSafe(activeCompanyId));
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (!ev.key || ev.key.includes("mizan-retail-cycle")) sync();
+    };
     const t = window.setTimeout(sync, 0);
     window.addEventListener("mizan-retail-cycle-updated", sync);
+    window.addEventListener("storage", onStorage);
     return () => {
       window.clearTimeout(t);
       window.removeEventListener("mizan-retail-cycle-updated", sync);
+      window.removeEventListener("storage", onStorage);
     };
   }, [activeCompanyId]);
 
   const persistCycle = (next: RetailCycleState): boolean => {
-    setCycle(next);
-    const ok = saveRetailCycleState(activeCompanyId, next);
-    if (!ok) {
-      toast("warn", "تعذر حفظ بيانات الدفعات/العروض محلياً", "قد تكون مساحة التخزين ممتلئة.");
+    const expectedRev = loadInfo.status === "ok" ? loadInfo.revision : undefined;
+    const res = saveRetailCycleStateChecked(activeCompanyId, next, { expectedRevision: expectedRev });
+    if (res.ok && res.state) {
+      setSyncConflictNote(null);
+      setLoadInfo({ state: res.state, status: "ok", revision: res.revision ?? 0, backupAvailable: true });
+      return true;
     }
-    return ok;
+    if (res.reason === "corrupt_blocked") {
+      setLoadInfo(loadRetailCycleStateSafe(activeCompanyId));
+      toast("error", "تم إيقاف الحفظ لحماية البيانات القديمة", res.error ?? "راجع تنبيه التلف أعلى الشاشة.");
+      return false;
+    }
+    if (res.reason === "conflict" && res.latestState) {
+      const merged = mergeRetailCycleStates(next, res.latestState);
+      const retry = saveRetailCycleStateChecked(activeCompanyId, merged, {
+        expectedRevision: res.currentRevision,
+      });
+      if (retry.ok && retry.state) {
+        setSyncConflictNote(null);
+        setLoadInfo({ state: retry.state, status: "ok", revision: retry.revision ?? 0, backupAvailable: true });
+        toast("info", "تم دمج تعديل متزامن من تبويب/جهاز آخر تلقائياً", `الإصدار الحالي: ${retry.revision}`);
+        return true;
+      }
+      setLoadInfo(loadRetailCycleStateSafe(activeCompanyId));
+      setSyncConflictNote(res.error ?? "تعارض مع تعديل أحدث؛ أُعيد تحميل أحدث نسخة.");
+      toast("warn", "تعارض حفظ مع نسخة أحدث", "تم تحديث الشاشة بأحدث بيانات؛ أعد المحاولة.");
+      return false;
+    }
+    toast("warn", "تعذر حفظ بيانات الدفعات/العروض محلياً", res.error ?? "قد تكون مساحة التخزين ممتلئة.");
+    return false;
   };
+
+  const handleRestoreFromBackup = () => {
+    const res = restoreRetailCycleFromBackup(activeCompanyId);
+    if (res.ok && res.state) {
+      setLoadInfo({ state: res.state, status: "ok", revision: res.revision ?? 0, backupAvailable: true });
+      setSyncConflictNote(null);
+      toast("success", "تمت استعادة سجل الدفعات والعروض من النسخة الاحتياطية");
+    } else {
+      toast("error", "تعذرت الاستعادة من النسخة الاحتياطية", res.error);
+    }
+  };
+
+  const handleDownloadCorruptRaw = () => {
+    const dumps = exportCorruptRetailPayloads(activeCompanyId);
+    if (dumps.length === 0) {
+      toast("info", "لا توجد بيانات تالفة معزولة للتصدير.");
+      return;
+    }
+    try {
+      const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), companyId: activeCompanyId, payloads: dumps }, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `mizan-corrupt-retail-${activeCompanyId}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast("success", "تم تنزيل السجل التالف الخام للمراجعة");
+    } catch {
+      toast("warn", "تعذر تنزيل الملف", "حاول إعادة المحاولة من متصفح آخر.");
+    }
+  };
+
+  const protectionBanner = (loadInfo.status === "corrupt_blocked" || loadInfo.status === "recovered_backup" || syncConflictNote) ? (
+    <div
+      role="alert"
+      data-testid="retail-cycle-protection-banner"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-bad-soft p-3 text-xs text-bad"
+    >
+      <div className="flex min-w-0 items-start gap-2">
+        <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+        <div className="space-y-0.5">
+          <div className="font-extrabold">
+            {loadInfo.status === "corrupt_blocked"
+              ? "حماية البيانات: تم إيقاف الكتابة فوق سجل تالف"
+              : loadInfo.status === "recovered_backup"
+                ? "تنبيه استعادة: تم تحميل النسخة الاحتياطية مؤقتاً"
+                : "تنبيه تزامن بين تبويبات/أجهزة"}
+          </div>
+          <div className="opacity-90">{loadInfo.error ?? syncConflictNote}</div>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {loadInfo.backupAvailable && (
+          <Btn size="sm" variant="primary" onClick={handleRestoreFromBackup}>
+            <RotateCcw size={13} /> استعادة من النسخة الاحتياطية
+          </Btn>
+        )}
+        {(loadInfo.status === "corrupt_blocked" || loadInfo.rawCorruptKey) && (
+          <Btn size="sm" variant="outline" onClick={handleDownloadCorruptRaw}>
+            تنزيل السجل الخام التالف
+          </Btn>
+        )}
+      </div>
+    </div>
+  ) : null;
 
   const todayIso = localISODate();
   const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
@@ -191,26 +300,23 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
 
   const handlePostStocktake = () => {
     const built = buildStocktakeVarianceEntries({ date: stkDate, warehouseId: effStkWhId, baseCurrency: company.baseCurrency, note: stkNote, lines: stkVarianceRows });
-    if (!built.shortageEntry && !built.surplusEntry) { toast("info", "لا توجد فروقات جرد لترحيلها."); return; }
-    const postedNos: string[] = [];
-    let nextBatches = cycle.batches;
-    if (built.shortageEntry) {
-      const r = submitEntry(built.shortageEntry, "post");
-      if (!r.ok) { toast("error", "تعذر ترحيل قيد عجز الجرد", r.errors.join(" — ")); return; }
-      if (r.entry) postedNos.push(r.entry.no);
-    }
-    if (built.surplusEntry) {
-      const r = submitEntry(built.surplusEntry, "post");
-      if (!r.ok) { toast("error", "تعذر ترحيل قيد فائض الجرد", r.errors.join(" — ")); return; }
-      if (r.entry) postedNos.push(r.entry.no);
-      for (const s of built.surplusLines) {
-        const it = activeItems.find((i) => i.code === s.itemCode);
-        nextBatches = restoreBatchQty(nextBatches, { itemCode: s.itemCode, warehouseId: effStkWhId, qty: s.diffQty, unitCost: it?.cost ?? 0, date: stkDate, batchNo: `STK-${stkDate.replace(/-/g, "")}` });
-      }
-    }
+    if (!built.combinedEntry) { toast("info", "لا توجد فروقات جرد لترحيلها."); return; }
+    const r = submitEntry(built.combinedEntry, "post");
+    if (!r.ok) { toast("error", "تعذر ترحيل قيد تسوية الجرد الموحّد", r.errors.join(" — ")); return; }
+    const nextBatches = applyStocktakeToBatches(cycle.batches, {
+      warehouseId: effStkWhId,
+      date: stkDate,
+      shortageLines: built.shortageLines,
+      surplusLines: built.surplusLines,
+      items: activeItems,
+    });
     if (nextBatches !== cycle.batches) persistCycle({ ...cycle, batches: nextBatches });
     setStkCounts({}); setStkNote("");
-    toast("success", "تم ترحيل تسوية فروقات الجرد", postedNos.join(" • "));
+    toast(
+      "success",
+      `تم ترحيل تسوية الجرد بقيد موحّد (${r.entry?.no ?? ""})`,
+      `عجز: ${built.shortageLines.length} • فائض: ${built.surplusLines.length}`,
+    );
   };
 
   const [splBatchId, setSplBatchId] = useState("");
@@ -239,6 +345,8 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
 
   const [retKind, setRetKind] = useState<"sales" | "purchase">("sales");
   const [retDate, setRetDate] = useState(localISODate);
+  const [retOrigEntryId, setRetOrigEntryId] = useState("");
+  const [retBatchId, setRetBatchId] = useState("");
   const [retPartyId, setRetPartyId] = useState("");
   const [retItemCode, setRetItemCode] = useState("");
   const [retQty, setRetQty] = useState("1");
@@ -247,8 +355,72 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
   const [retMode, setRetMode] = useState<"cash" | "credit">("cash");
   const [retReason, setRetReason] = useState("");
 
+  const postedSales = useMemo(
+    () =>
+      entries
+        .filter((e) => e.status === "posted" && !e.reversedBy && e.document?.kind === "sale")
+        .slice()
+        .sort((a, b) => b.date.localeCompare(a.date) || b.no.localeCompare(a.no)),
+    [entries],
+  );
+  const selectedOrigSale = useMemo(
+    () => (retKind === "sales" && retOrigEntryId ? postedSales.find((e) => e.id === retOrigEntryId) : undefined),
+    [postedSales, retKind, retOrigEntryId],
+  );
+  const retWhId = selectedOrigSale?.document?.warehouseId || defaultWhId;
+  const origSaleBatches = useMemo(
+    () => (selectedOrigSale && retItemCode ? listOriginalSaleBatches(selectedOrigSale, retItemCode) : []),
+    [retItemCode, selectedOrigSale],
+  );
+  const itemWhBatches = useMemo(
+    () =>
+      retItemCode
+        ? cycle.batches.filter(
+            (b) => b.itemCode.trim().toUpperCase() === retItemCode.trim().toUpperCase() && b.warehouseId === retWhId && b.qtyRemaining > 0.0001,
+          )
+        : [],
+    [cycle.batches, retItemCode, retWhId],
+  );
+  const salesRemainingQty = useMemo(
+    () =>
+      retKind === "sales" && selectedOrigSale && retItemCode
+        ? computeRemainingReturnableQty(entries, selectedOrigSale.id, retItemCode)
+        : null,
+    [entries, retItemCode, retKind, selectedOrigSale],
+  );
+
+  const handlePickOrigSale = (entryId: string) => {
+    setRetOrigEntryId(entryId);
+    setRetBatchId("");
+    const orig = postedSales.find((e) => e.id === entryId);
+    if (!orig?.document) return;
+    if (orig.document.partyId) setRetPartyId(orig.document.partyId);
+    const keepLine = orig.document.lines.find((l) => l.itemCode.trim().toUpperCase() === retItemCode.trim().toUpperCase());
+    const targetLine = keepLine ?? orig.document.lines[0];
+    if (targetLine) {
+      setRetItemCode(targetLine.itemCode);
+      setRetPrice(String(targetLine.unitPrice));
+      const rem = computeRemainingReturnableQty(entries, orig.id, targetLine.itemCode);
+      if (rem > 0) setRetQty(String(Math.min(1, rem)));
+      const bAlloc = listOriginalSaleBatches(orig, targetLine.itemCode);
+      if (bAlloc.length === 1) setRetBatchId(bAlloc[0].batchId);
+    }
+  };
+
   const handlePickRetItem = (code: string) => {
     setRetItemCode(code);
+    setRetBatchId("");
+    if (retKind === "sales" && selectedOrigSale?.document) {
+      const origLine = selectedOrigSale.document.lines.find((l) => l.itemCode.trim().toUpperCase() === code.trim().toUpperCase());
+      if (origLine) {
+        setRetPrice(String(origLine.unitPrice));
+        const rem = computeRemainingReturnableQty(entries, selectedOrigSale.id, code);
+        if (rem > 0) setRetQty(String(Math.min(1, rem)));
+        const bAlloc = listOriginalSaleBatches(selectedOrigSale, code);
+        if (bAlloc.length === 1) setRetBatchId(bAlloc[0].batchId);
+        return;
+      }
+    }
     const it = activeItems.find((i) => i.code === code);
     if (it) setRetPrice(String(retKind === "sales" ? it.price : it.cost));
   };
@@ -262,28 +434,82 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
     const party = (retKind === "sales" ? customers : suppliers).find((p) => p.id === retPartyId);
     if (retMode === "credit" && !party) { toast("warn", retKind === "sales" ? "اختر العميل لرد الآجل." : "اختر المورد لتخفيض ذمته."); return; }
 
-    const entryInp =
-      retKind === "sales"
-        ? buildSalesReturnEntry({ date: retDate, warehouseId: defaultWhId, partyId: party?.id, partyName: party?.name, itemCode: it.code, itemName: it.name, unit: it.unit, quantity: qty, unitPrice: price, unitCost: it.cost, taxRate: Number(retTax) || 0, refundMode: retMode, reason: retReason, baseCurrency: company.baseCurrency })
-        : buildPurchaseReturnEntry({ date: retDate, warehouseId: defaultWhId, supplierId: party?.id, supplierName: party?.name, itemCode: it.code, itemName: it.name, unit: it.unit, quantity: qty, unitCost: price, taxRate: Number(retTax) || 0, refundMode: retMode, reason: retReason, baseCurrency: company.baseCurrency });
+    if (retKind === "sales") {
+      if (selectedOrigSale && salesRemainingQty !== null && qty > salesRemainingQty + 0.0001) {
+        toast("warn", `الكمية المرتجعة (${qty}) تتجاوز المتبقي القابل للإرجاع (${salesRemainingQty}) من الفاتورة ${selectedOrigSale.no}.`);
+        return;
+      }
+      const pickedOrigBatch = origSaleBatches.find((b) => b.batchId === retBatchId);
+      const pickedFallbackBatch = !pickedOrigBatch && retBatchId ? cycle.batches.find((b) => b.id === retBatchId) : undefined;
+      const origLine = selectedOrigSale?.document?.lines.find((l) => l.itemCode.trim().toUpperCase() === it.code.trim().toUpperCase());
+      const exactUnitCost = pickedOrigBatch
+        ? pickedOrigBatch.unitCost
+        : pickedFallbackBatch
+          ? pickedFallbackBatch.unitCost
+          : origLine && origLine.quantity > 0 && origLine.costTotal !== undefined
+            ? round2(origLine.costTotal / origLine.quantity)
+            : it.cost;
+      const targetBatchId = pickedOrigBatch?.batchId ?? pickedFallbackBatch?.id;
+      const targetBatchNo = pickedOrigBatch?.batchNo ?? pickedFallbackBatch?.batchNo;
+
+      const entryInp = buildSalesReturnEntry({
+        date: retDate, warehouseId: retWhId, partyId: party?.id, partyName: party?.name,
+        itemCode: it.code, itemName: it.name, unit: it.unit, quantity: qty, unitPrice: price,
+        unitCost: exactUnitCost, taxRate: Number(retTax) || 0, refundMode: retMode, reason: retReason,
+        baseCurrency: company.baseCurrency,
+        originalEntryId: selectedOrigSale?.id,
+        originalEntryNo: selectedOrigSale?.no,
+        batchId: targetBatchId,
+        batchNo: targetBatchNo,
+        remainingReturnableQty: salesRemainingQty ?? undefined,
+      });
+      if (!entryInp) { toast("warn", "تعذر بناء قيد مرتجع المبيعات — تحقق من الكمية المتبقية."); return; }
+      const res = submitEntry(entryInp, "post");
+      if (!res.ok) { toast("error", "تعذر ترحيل سند المرتجع", res.errors.join(" — ")); return; }
+      const nextBatches = restoreBatchQty(cycle.batches, {
+        batchId: targetBatchId,
+        itemCode: it.code,
+        warehouseId: retWhId,
+        qty,
+        unitCost: exactUnitCost,
+        date: retDate,
+        batchNo: targetBatchNo,
+      });
+      persistCycle({ ...cycle, batches: nextBatches });
+      setRetQty("1"); setRetReason(""); setRetBatchId("");
+      toast("success", "تم ترحيل مرتجع المبيعات وإرجاع الكمية لنفس الدفعة", res.entry?.no);
+      return;
+    }
+
+    const batchCheck = validatePurchaseReturnBatch(cycle.batches, {
+      itemCode: it.code, warehouseId: defaultWhId, batchId: retBatchId, qty,
+    });
+    if (!batchCheck.ok) {
+      toast("warn", "تحقق من الدفعة المرتجعة للمورد", batchCheck.error);
+      return;
+    }
+    const entryInp = buildPurchaseReturnEntry({
+      date: retDate, warehouseId: defaultWhId, supplierId: party?.id, supplierName: party?.name,
+      itemCode: it.code, itemName: it.name, unit: it.unit, quantity: qty, unitCost: price,
+      taxRate: Number(retTax) || 0, refundMode: retMode, reason: retReason, baseCurrency: company.baseCurrency,
+      batchId: batchCheck.batch?.id,
+      batchNo: batchCheck.batch?.batchNo,
+    });
     if (!entryInp) return;
     const res = submitEntry(entryInp, "post");
     if (!res.ok) { toast("error", "تعذر ترحيل سند المرتجع", res.errors.join(" — ")); return; }
-    const nextBatches =
-      retKind === "sales"
-        ? restoreBatchQty(cycle.batches, { itemCode: it.code, warehouseId: defaultWhId, qty, unitCost: it.cost, date: retDate })
-        : (() => {
-            const target = cycle.batches.find((b) => b.itemCode === it.code && b.warehouseId === defaultWhId && b.qtyRemaining > 0);
-            return target ? deductSpecificBatch(cycle.batches, target.id, qty) : cycle.batches;
-          })();
+    const nextBatches = batchCheck.batch
+      ? deductSpecificBatch(cycle.batches, batchCheck.batch.id, qty)
+      : cycle.batches;
     persistCycle({ ...cycle, batches: nextBatches });
-    setRetQty("1"); setRetReason("");
-    toast("success", retKind === "sales" ? "تم ترحيل مرتجع المبيعات وإرجاع المخزون" : "تم ترحيل مرتجع المشتريات وتخفيض المخزون", res.entry?.no);
+    setRetQty("1"); setRetReason(""); setRetBatchId("");
+    toast("success", "تم ترحيل مرتجع المشتريات وتخفيض الدفعة المحددة", res.entry?.no);
   };
 
   // TAB 3: PROMOTIONS & LOYALTY
   const [promoName, setPromoName] = useState("");
   const [promoType, setPromoType] = useState<"percent" | "buy_x_get_y">("percent");
+  const [promoBonusMode, setPromoBonusMode] = useState<"extra_bonus" | "included_in_qty">("extra_bonus");
   const [promoScope, setPromoScope] = useState<"all" | "category" | "item">("all");
   const [promoTarget, setPromoTarget] = useState("");
   const [promoPct, setPromoPct] = useState("10");
@@ -301,7 +527,9 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
       percent: promoType === "percent" ? Math.max(0, Math.min(100, Number(promoPct) || 0)) : undefined,
       buyX: promoType === "buy_x_get_y" ? Math.max(1, Math.floor(Number(promoBuyX) || 2)) : undefined,
       getY: promoType === "buy_x_get_y" ? Math.max(1, Math.floor(Number(promoGetY) || 1)) : undefined,
+      bonusMode: promoType === "buy_x_get_y" ? promoBonusMode : undefined,
       startDate: promoStart || undefined, endDate: promoEnd || undefined,
+      updatedAt: new Date().toISOString(),
     };
     persistCycle({ ...cycle, promos: [rule, ...cycle.promos] });
     setPromoName("");
@@ -320,6 +548,7 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
   if (activeTab === "purchases") {
     return (
       <div className="space-y-4">
+        {protectionBanner}
         <div className="surface-card space-y-4 p-4 sm:p-5">
           <div>
             <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
@@ -430,11 +659,12 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
   if (activeTab === "stocktake_returns") {
     return (
       <div className="space-y-4">
+        {protectionBanner}
         <div className="surface-card space-y-3 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900"><ClipboardCheck size={16} className="text-blue-mid" /> الجرد الفعلي وتسوية الفروقات</h2>
-              <p className="text-xs text-muted">العجز يُرحّل (5210 ← 1131)، والفائض يُرحّل (1131 ← 4202) مع تحديث أرصدة المستودعات مباشرة.</p>
+              <p className="text-xs text-muted">تُرحّل تسوية العجز (5210 ← 1131) والفائض (1131 ← 4202) في قيد موحّد متوازن مع تحديث كميات الدفعات والمستودع مباشرة.</p>
             </div>
             <Btn variant="primary" size="sm" onClick={handlePostStocktake}><CheckCircle2 size={14} /> ترحيل تسوية الفروقات</Btn>
           </div>
@@ -480,16 +710,76 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
             <div className="flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-sm font-extrabold text-navy-900"><RotateCcw size={15} className="text-blue-mid" /> المرتجعات (مبيعات / مشتريات)</h3>
               <div className="flex gap-1 text-[11px]">
-                <button type="button" onClick={() => { setRetKind("sales"); setRetPartyId(""); }} className={`rounded-full border px-2.5 py-0.5 font-bold ${retKind === "sales" ? "border-accent bg-accent text-accent-ink" : "border-line"}`}>مرتجع مبيعات</button>
-                <button type="button" onClick={() => { setRetKind("purchase"); setRetPartyId(""); }} className={`rounded-full border px-2.5 py-0.5 font-bold ${retKind === "purchase" ? "border-accent bg-accent text-accent-ink" : "border-line"}`}>مرتجع مشتريات</button>
+                <button type="button" onClick={() => { setRetKind("sales"); setRetPartyId(""); setRetOrigEntryId(""); setRetBatchId(""); }} className={`rounded-full border px-2.5 py-0.5 font-bold ${retKind === "sales" ? "border-accent bg-accent text-accent-ink" : "border-line"}`}>مرتجع مبيعات</button>
+                <button type="button" onClick={() => { setRetKind("purchase"); setRetPartyId(""); setRetOrigEntryId(""); setRetBatchId(""); }} className={`rounded-full border px-2.5 py-0.5 font-bold ${retKind === "purchase" ? "border-accent bg-accent text-accent-ink" : "border-line"}`}>مرتجع مشتريات</button>
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <Field label="التاريخ"><input type="date" value={retDate} onChange={(e) => setRetDate(e.target.value)} className={inputCls} /></Field>
               <Field label="طريقة التسوية"><select value={retMode} onChange={(e) => setRetMode(e.target.value as "cash" | "credit")} className={inputCls}><option value="cash">نقدي</option><option value="credit">{retKind === "sales" ? "خصم من ذمة عميل (1121)" : "خصم من ذمة مورد (2101)"}</option></select></Field>
+              {retKind === "sales" && (
+                <Field label="فاتورة البيع الأصلية" className="col-span-2">
+                  <select value={retOrigEntryId} onChange={(e) => handlePickOrigSale(e.target.value)} className={inputCls}>
+                    <option value="">اختر فاتورة البيع الأصلية (مستحسن لربط التكلفة والدفعة)…</option>
+                    {postedSales.slice(0, 60).map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.no} — {e.date} — {e.document?.partyName || "عميل نقدي"} ({e.document?.lines.length ?? 0} أصناف)
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
               <Field label={retKind === "sales" ? "العميل" : "المورد"}><select value={retPartyId} onChange={(e) => setRetPartyId(e.target.value)} className={inputCls}><option value="">{retKind === "sales" ? "عميل نقدي" : "مورد نقدي"}</option>{(retKind === "sales" ? customers : suppliers).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
-              <Field label="الصنف"><select value={retItemCode} onChange={(e) => handlePickRetItem(e.target.value)} className={inputCls}><option value="">اختر الصنف…</option>{activeItems.map((i) => <option key={i.code} value={i.code}>{i.name}</option>)}</select></Field>
-              <Field label="الكمية"><input type="number" min="0.01" step="any" value={retQty} onChange={(e) => setRetQty(e.target.value)} className={`${inputCls} num`} /></Field>
+              <Field label="الصنف">
+                <select value={retItemCode} onChange={(e) => handlePickRetItem(e.target.value)} className={inputCls}>
+                  <option value="">اختر الصنف…</option>
+                  {selectedOrigSale?.document
+                    ? selectedOrigSale.document.lines.map((l, idx) => (
+                        <option key={`${l.itemCode}-${idx}`} value={l.itemCode}>{l.itemName} (مباع {l.quantity})</option>
+                      ))
+                    : activeItems.map((i) => <option key={i.code} value={i.code}>{i.name}</option>)}
+                </select>
+              </Field>
+              {retKind === "sales" && retItemCode && (origSaleBatches.length > 0 || itemWhBatches.length > 0) && (
+                <Field label="الدفعة الأصلية للإرجاع" className="col-span-2">
+                  <select value={retBatchId} onChange={(e) => setRetBatchId(e.target.value)} className={inputCls}>
+                    <option value="">اختر الدفعة…</option>
+                    {origSaleBatches.length > 0
+                      ? origSaleBatches.map((b, idx) => (
+                          <option key={`${b.batchId}-${idx}`} value={b.batchId}>
+                            {b.batchNo} — مباع {b.qty} @ {money(b.unitCost)}
+                          </option>
+                        ))
+                      : itemWhBatches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.batchNo} — متاح {b.qtyRemaining} {b.expiryDate ? `[${b.expiryDate}]` : ""} @ {money(b.unitCost)}
+                          </option>
+                        ))}
+                  </select>
+                </Field>
+              )}
+              {retKind === "purchase" && retItemCode && itemWhBatches.length > 0 && (
+                <Field label="الدفعة المرتجعة للمورد (إلزامي)" className="col-span-2">
+                  <select
+                    value={retBatchId}
+                    onChange={(e) => {
+                      const bid = e.target.value;
+                      setRetBatchId(bid);
+                      const picked = itemWhBatches.find((b) => b.id === bid);
+                      if (picked) setRetPrice(String(picked.unitCost));
+                    }}
+                    className={inputCls}
+                  >
+                    <option value="">اختر الدفعة المحددة…</option>
+                    {itemWhBatches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.batchNo} — متاح {b.qtyRemaining} {b.expiryDate ? `[${b.expiryDate}]` : ""} @ {money(b.unitCost)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              <Field label={salesRemainingQty !== null ? `الكمية (المتبقي للإرجاع: ${salesRemainingQty})` : "الكمية"}><input type="number" min="0.01" step="any" value={retQty} onChange={(e) => setRetQty(e.target.value)} className={`${inputCls} num`} /></Field>
               <Field label={retKind === "sales" ? "سعر البيع" : "سعر الشراء"}><input type="number" min="0" step="any" value={retPrice} onChange={(e) => setRetPrice(e.target.value)} className={`${inputCls} num`} /></Field>
               <Field label="الضريبة %"><input type="number" min="0" max="100" value={retTax} onChange={(e) => setRetTax(e.target.value)} className={`${inputCls} num`} /></Field>
               <Field label="سبب المرتجع"><input value={retReason} onChange={(e) => setRetReason(e.target.value)} className={inputCls} /></Field>
@@ -504,7 +794,9 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
   if (activeTab === "promos_loyalty") {
     const lylList = Object.values(cycle.loyaltyAccounts);
     return (
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="space-y-4">
+        {protectionBanner}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="surface-card space-y-3 p-4">
           <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900"><Percent size={16} className="text-blue-mid" /> قواعد العروض المربوطة مباشرة بالكاشير</h2>
           <div className="grid grid-cols-2 gap-2">
@@ -519,6 +811,12 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
               <>
                 <Field label="اشتري (X)"><input type="number" min="1" value={promoBuyX} onChange={(e) => setPromoBuyX(e.target.value)} className={`${inputCls} num`} /></Field>
                 <Field label="مجاناً (Y)"><input type="number" min="1" value={promoGetY} onChange={(e) => setPromoGetY(e.target.value)} className={`${inputCls} num`} /></Field>
+                <Field label="آلية الكمية المجانية" className="col-span-2">
+                  <select value={promoBonusMode} onChange={(e) => setPromoBonusMode(e.target.value as "extra_bonus" | "included_in_qty")} className={inputCls}>
+                    <option value="extra_bonus">إضافة البونص فوق الكمية المشتراة (يُخصم من المخزون والدفعات)</option>
+                    <option value="included_in_qty">البونص ضمن الكمية الممسوحة بالفاتورة (خصم قيمة المجاني)</option>
+                  </select>
+                </Field>
               </>
             )}
             <Field label="من تاريخ (اختياري)"><input type="date" value={promoStart} onChange={(e) => setPromoStart(e.target.value)} className={inputCls} /></Field>
@@ -530,10 +828,10 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
               <div key={p.id} className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-2/40 p-2.5 text-xs">
                 <div className="min-w-0">
                   <div className="font-bold text-navy-900">{p.name}</div>
-                  <div className="text-[11px] text-muted">{p.promoType === "percent" ? `خصم ${p.percent}%` : `اشتري ${p.buyX} + ${p.getY} مجاناً`}{p.scope === "all" ? " • كل الأصناف" : p.scope === "category" ? ` • فئة: ${p.targetCode}` : ` • صنف: ${p.targetCode}`}</div>
+                  <div className="text-[11px] text-muted">{p.promoType === "percent" ? `خصم ${p.percent}%` : `اشتري ${p.buyX} + ${p.getY} مجاناً (${p.bonusMode === "extra_bonus" ? "بونص مضاف للمخزون" : "ضمن الكمية الممسوحة"})`}{p.scope === "all" ? " • كل الأصناف" : p.scope === "category" ? ` • فئة: ${p.targetCode}` : ` • صنف: ${p.targetCode}`}</div>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <button type="button" onClick={() => persistCycle({ ...cycle, promos: cycle.promos.map((x) => (x.id === p.id ? { ...x, active: !x.active } : x)) })} className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${p.active ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-line bg-surface text-muted"}`}>{p.active ? "مفعّل" : "متوقف"}</button>
+                  <button type="button" onClick={() => persistCycle({ ...cycle, promos: cycle.promos.map((x) => (x.id === p.id ? { ...x, active: !x.active, updatedAt: new Date().toISOString() } : x)) })} className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${p.active ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-line bg-surface text-muted"}`}>{p.active ? "مفعّل" : "متوقف"}</button>
                   <button type="button" onClick={() => persistCycle({ ...cycle, promos: cycle.promos.filter((x) => x.id !== p.id) })} className="rounded p-1 text-bad hover:bg-bad-soft" aria-label="حذف العرض"><Trash2 size={13} /></button>
                 </div>
               </div>
@@ -556,12 +854,15 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
             <div className="space-y-2 border-t border-line pt-2">{lylList.map((a) => (<div key={a.partyId} className="flex items-center justify-between rounded-xl border border-line bg-surface-2/40 p-2.5 text-xs"><div><div className="font-bold text-navy-900">{a.partyName}</div><div className="text-[11px] text-muted">مكتسب: {a.pointsEarned} • مستبدل: {a.pointsRedeemed}</div></div><Badge tone="green">{a.pointsBalance} نقطة</Badge></div>))}</div>
           )}
         </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="surface-card space-y-4 p-4 sm:p-5">
+    <div className="space-y-4">
+      {protectionBanner}
+      <div className="surface-card space-y-4 p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-sm font-extrabold text-navy-900"><BarChart3 size={16} className="text-blue-mid" /> التقارير المطابقة لدفتر الأستاذ</h2>
         <div className="flex flex-wrap gap-1.5 text-xs">
@@ -616,6 +917,7 @@ export function RetailSupplyCyclePanel({ activeTab, activeItems, itemMeta }: Pro
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }
